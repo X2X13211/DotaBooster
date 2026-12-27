@@ -261,6 +261,17 @@ mod win32_overlay {
     const DOCK_H: f32 = 118.0;
     const HOTKEY_ROSHAN_ID: i32 = 1;
     const HOTKEY_BOARD_ID: i32 = 2;
+    const DB_AVATAR_PNG: &[u8] = include_bytes!("../../assets/db_avatar.png");
+
+    fn load_db_avatar() -> Option<DecodedIcon> {
+        let img = image::load_from_memory(DB_AVATAR_PNG).ok()?.to_rgba8();
+        let (w, h) = img.dimensions();
+        Some(DecodedIcon {
+            w,
+            h,
+            rgba: img.into_raw(),
+        })
+    }
 
     #[derive(Default)]
     struct DockBridge {
@@ -320,10 +331,11 @@ mod win32_overlay {
 
     pub fn run_overlay_loop(rx: Receiver<OverlayCmd>, hk_tx: Sender<HotkeyEvent>) {
         let fonts = Fonts::load();
+        let db_avatar = load_db_avatar();
 
-        let toast_class: Vec<u16> = "DotaBusterOverlayWnd\0".encode_utf16().collect();
-        let board_class: Vec<u16> = "DotaBusterBoardWnd\0".encode_utf16().collect();
-        let dock_class: Vec<u16> = "DotaBusterDockWnd\0".encode_utf16().collect();
+        let toast_class: Vec<u16> = "DotaBoosterOverlayWnd\0".encode_utf16().collect();
+        let board_class: Vec<u16> = "DotaBoosterBoardWnd\0".encode_utf16().collect();
+        let dock_class: Vec<u16> = "DotaBoosterDockWnd\0".encode_utf16().collect();
         let empty_title: Vec<u16> = "\0".encode_utf16().collect();
         let hinstance = unsafe { GetModuleHandleW(null_mut()) };
 
@@ -654,6 +666,7 @@ mod win32_overlay {
                 render_overlay_frame(
                     &mut canvas,
                     &fonts,
+                    db_avatar.as_ref(),
                     scale,
                     active_toast.as_ref(),
                     active_skill.as_ref(),
@@ -692,7 +705,13 @@ mod win32_overlay {
                             let bw = (BOARD_W * scale).round() as i32;
                             let bh = (BOARD_H * scale).round() as i32;
                             let mut bcanvas = Canvas::new(bw as usize, bh as usize);
-                            render_coach_board(&mut bcanvas, &fonts, scale, &board_data);
+                            render_coach_board(
+                                &mut bcanvas,
+                                &fonts,
+                                db_avatar.as_ref(),
+                                scale,
+                                &board_data,
+                            );
                             let bx = vp.0 + (vp.2 - bw) / 2;
                             let by = vp.1 + ((vp.3 as f32 * 0.24).round() as i32).max(80);
                             present_layered(
@@ -767,6 +786,7 @@ mod win32_overlay {
                         let mut dcanvas = Canvas::new(dw as usize, dh as usize);
                         render_dock_pill(
                             &mut dcanvas,
+                            db_avatar.as_ref(),
                             dock_scale,
                             hud_enabled,
                             audio_muted,
@@ -872,6 +892,7 @@ mod win32_overlay {
 
     fn render_dock_pill(
         c: &mut Canvas,
+        avatar: Option<&DecodedIcon>,
         scale: f32,
         hud_enabled: bool,
         audio_muted: bool,
@@ -958,25 +979,37 @@ mod win32_overlay {
             c.draw_line_thick(cx + 8.5 * scale, y1 - 5.5 * scale, cx + 9.5 * scale, y1 + 5.5 * scale, 0.9 * scale, [68, 186, 130, 255]);
         }
 
-        // 2: Bottom Coach Board Toggle Button (Screenshot #12 wave `~` button!)
+        // 2: Bottom Coach Board Toggle Button with crisp DotaBooster DB hex avatar
         let btn_x = pad + 4.0 * scale;
         let btn_y = 78.0 * scale;
         let btn_w = w - 8.0 * scale;
         let btn_h = 28.0 * scale;
         let (btn_bg, btn_border) = if board_visible {
-            ([118, 42, 58, 250], [224, 70, 94, 255])
+            ([40, 62, 84, 250], [88, 178, 212, 255])
         } else if hovered == 2 {
-            ([54, 48, 62, 248], [160, 140, 108, 245])
+            ([42, 48, 60, 248], [116, 168, 196, 245])
         } else {
-            ([38, 34, 42, 245], [84, 76, 92, 240])
+            ([28, 30, 38, 245], [64, 72, 92, 240])
         };
         c.draw_card(btn_x, btn_y, btn_w, btn_h, 7.0 * scale, btn_bg, btn_border);
 
-        // Crisp `~` coach wave glyph inside button
         let y2 = btn_y + btn_h * 0.5;
-        c.draw_line_thick(cx - 7.5 * scale, y2 + 1.5 * scale, cx - 3.0 * scale, y2 - 2.5 * scale, 1.3 * scale, [242, 240, 245, 255]);
-        c.draw_line_thick(cx - 3.0 * scale, y2 - 2.5 * scale, cx + 3.0 * scale, y2 + 2.5 * scale, 1.3 * scale, [242, 240, 245, 255]);
-        c.draw_line_thick(cx + 3.0 * scale, y2 + 2.5 * scale, cx + 7.5 * scale, y2 - 1.5 * scale, 1.3 * scale, [242, 240, 245, 255]);
+        if let Some(av) = avatar {
+            let av_sz = 21.0 * scale;
+            c.blit_icon_rounded(
+                cx - av_sz * 0.5,
+                y2 - av_sz * 0.5,
+                av_sz,
+                av_sz,
+                0.0,
+                av,
+                1.0,
+            );
+        } else {
+            c.draw_line_thick(cx - 7.5 * scale, y2 + 1.5 * scale, cx - 3.0 * scale, y2 - 2.5 * scale, 1.3 * scale, [242, 240, 245, 255]);
+            c.draw_line_thick(cx - 3.0 * scale, y2 - 2.5 * scale, cx + 3.0 * scale, y2 + 2.5 * scale, 1.3 * scale, [242, 240, 245, 255]);
+            c.draw_line_thick(cx + 3.0 * scale, y2 + 2.5 * scale, cx + 7.5 * scale, y2 - 1.5 * scale, 1.3 * scale, [242, 240, 245, 255]);
+        }
     }
 
     fn target_viewport_rect() -> (i32, i32, i32, i32) {
@@ -1153,6 +1186,7 @@ mod win32_overlay {
     fn render_overlay_frame(
         c: &mut Canvas,
         fonts: &Fonts,
+        avatar: Option<&DecodedIcon>,
         scale: f32,
         toast: Option<&ActiveToast>,
         skill: Option<&ActiveSkillPill>,
@@ -1162,7 +1196,7 @@ mod win32_overlay {
         let card_w = LOGICAL_W * scale - pad * 2.0;
         let mut cursor_y = pad;
 
-        // 1. Compact In-Game Mini-HUD strip (Timers + Live KDA / Creeps / Farm Pace)
+        // 1. Compact In-Game Mini-HUD strip (Avatar + Timers + Live KDA / Creeps / Farm Pace)
         if let Some(h) = hud {
             let hud_h = 58.0 * scale;
             c.draw_card(
@@ -1175,9 +1209,14 @@ mod win32_overlay {
                 [58, 50, 64, 240],
             );
 
-            // Top Row: Match Clock + 2 Timers + Buyback/Roshan status
+            // Top Row: Brand DB Avatar + Match Clock + 2 Timers + Buyback/Roshan status
             let cy1 = cursor_y + 17.0 * scale;
-            let mut x = pad + 14.0 * scale;
+            let mut x = pad + 11.0 * scale;
+            if let Some(av) = avatar {
+                let av_sz = 20.0 * scale;
+                c.blit_icon_rounded(x, cy1 - av_sz * 0.5, av_sz, av_sz, 0.0, av, 1.0);
+                x += 25.0 * scale;
+            }
 
             c.draw_text(
                 fonts.bold(),
@@ -1187,7 +1226,7 @@ mod win32_overlay {
                 13.0 * scale,
                 [230, 172, 78, 255],
             );
-            x += 54.0 * scale;
+            x += 48.0 * scale;
 
             let t1_col = if h.timer1_hot {
                 [230, 172, 78, 255]
@@ -1201,9 +1240,9 @@ mod win32_overlay {
                 cy1,
                 12.0 * scale,
                 t1_col,
-                134.0 * scale,
+                122.0 * scale,
             );
-            x += 138.0 * scale;
+            x += 124.0 * scale;
 
             let t2_col = if h.timer2_hot {
                 [230, 172, 78, 255]
@@ -1217,7 +1256,7 @@ mod win32_overlay {
                 cy1,
                 12.0 * scale,
                 t2_col,
-                134.0 * scale,
+                122.0 * scale,
             );
 
             let status_col = if h.status_ready {
@@ -1225,7 +1264,7 @@ mod win32_overlay {
             } else {
                 [224, 70, 94, 255]
             };
-            let right_x = pad + card_w - 134.0 * scale;
+            let right_x = pad + card_w - 130.0 * scale;
             c.draw_text_clipped(
                 fonts.bold(),
                 &h.status_pill,
@@ -1233,7 +1272,7 @@ mod win32_overlay {
                 cy1,
                 11.6 * scale,
                 status_col,
-                122.0 * scale,
+                118.0 * scale,
             );
 
             // Subtle divider line between timers & farm telemetry row
@@ -1460,6 +1499,7 @@ mod win32_overlay {
     fn render_coach_board(
         c: &mut Canvas,
         fonts: &Fonts,
+        avatar: Option<&DecodedIcon>,
         scale: f32,
         data: &CoachBoardData,
     ) {
@@ -1478,23 +1518,31 @@ mod win32_overlay {
             [68, 56, 74, 245],
         );
 
-        // Header strip: Brand + Hero KDA Pill + Status & Hotkey
+        // Header strip: DB Avatar + Coach Board Title + Hero KDA Pill
         let hy = pad + 21.0 * scale;
-        c.fill_circle(pad + 20.0 * scale, hy, 5.0 * scale, [224, 70, 94, 255]);
+        let title_x = if let Some(av) = avatar {
+            let av_sz = 22.0 * scale;
+            c.blit_icon_rounded(pad + 14.0 * scale, hy - av_sz * 0.5, av_sz, av_sz, 0.0, av, 1.0);
+            pad + 42.0 * scale
+        } else {
+            c.fill_circle(pad + 20.0 * scale, hy, 5.0 * scale, [224, 70, 94, 255]);
+            pad + 32.0 * scale
+        };
         c.draw_text(
             fonts.bold(),
             "Доска тренера",
-            pad + 32.0 * scale,
+            title_x,
             hy,
             14.0 * scale,
             [242, 240, 245, 255],
         );
         if !data.hero_kda_badge.is_empty() {
-            let max_badge_w = (w - 172.0 * scale).max(160.0 * scale);
+            let badge_x = title_x + 122.0 * scale;
+            let max_badge_w = (w - (badge_x - pad) - 18.0 * scale).max(160.0 * scale);
             let txt_w = c.measure_text(fonts.bold(), &data.hero_kda_badge, 11.8 * scale);
             let badge_w = (txt_w + 22.0 * scale).clamp(90.0 * scale, max_badge_w);
             c.fill_rounded_rect(
-                pad + 154.0 * scale,
+                badge_x,
                 pad + 9.0 * scale,
                 badge_w,
                 24.0 * scale,
@@ -1504,7 +1552,7 @@ mod win32_overlay {
             c.draw_text_clipped(
                 fonts.bold(),
                 &data.hero_kda_badge,
-                pad + 165.0 * scale,
+                badge_x + 11.0 * scale,
                 hy,
                 11.8 * scale,
                 [230, 172, 78, 255],
@@ -2205,13 +2253,49 @@ mod win32_overlay {
                         continue;
                     }
                     let cov = (0.5 - dist).clamp(0.0, 1.0) * alpha_mul.clamp(0.0, 1.0);
-                    let u = (((px as f32 + 0.5) - x) / w).clamp(0.0, 0.9999);
-                    let v = (((py as f32 + 0.5) - y) / h).clamp(0.0, 0.9999);
-                    let sx = ((u * icon.w as f32) as usize).min(icon.w as usize - 1);
-                    let sy = ((v * icon.h as f32) as usize).min(icon.h as usize - 1);
-                    let i = (sy * icon.w as usize + sx) * 4;
-                    let a = ((icon.rgba[i + 3] as f32) * cov).round() as u8;
-                    self.blend_pixel(px, py, [icon.rgba[i], icon.rgba[i + 1], icon.rgba[i + 2], a]);
+                    let fx = ((((px as f32 + 0.5) - x) / w) * icon.w as f32 - 0.5)
+                        .clamp(0.0, (icon.w as f32 - 1.0).max(0.0));
+                    let fy = ((((py as f32 + 0.5) - y) / h) * icon.h as f32 - 0.5)
+                        .clamp(0.0, (icon.h as f32 - 1.0).max(0.0));
+                    let sx0 = (fx.floor() as usize).min(icon.w as usize - 1);
+                    let sy0 = (fy.floor() as usize).min(icon.h as usize - 1);
+                    let sx1 = (sx0 + 1).min(icon.w as usize - 1);
+                    let sy1 = (sy0 + 1).min(icon.h as usize - 1);
+                    let tx = fx - sx0 as f32;
+                    let ty = fy - sy0 as f32;
+                    let coords = [
+                        (sx0, sy0, (1.0 - tx) * (1.0 - ty)),
+                        (sx1, sy0, tx * (1.0 - ty)),
+                        (sx0, sy1, (1.0 - tx) * ty),
+                        (sx1, sy1, tx * ty),
+                    ];
+                    let mut sum_a = 0.0_f32;
+                    let mut sum_r = 0.0_f32;
+                    let mut sum_g = 0.0_f32;
+                    let mut sum_b = 0.0_f32;
+                    for (sx, sy, wt) in coords {
+                        let i = (sy * icon.w as usize + sx) * 4;
+                        let sa = icon.rgba[i + 3] as f32 * wt;
+                        sum_a += sa;
+                        sum_r += icon.rgba[i] as f32 * sa;
+                        sum_g += icon.rgba[i + 1] as f32 * sa;
+                        sum_b += icon.rgba[i + 2] as f32 * sa;
+                    }
+                    if sum_a <= 0.01 {
+                        continue;
+                    }
+                    let inv = 1.0 / sum_a;
+                    let a = (sum_a * cov).round().clamp(0.0, 255.0) as u8;
+                    self.blend_pixel(
+                        px,
+                        py,
+                        [
+                            (sum_r * inv).round().clamp(0.0, 255.0) as u8,
+                            (sum_g * inv).round().clamp(0.0, 255.0) as u8,
+                            (sum_b * inv).round().clamp(0.0, 255.0) as u8,
+                            a,
+                        ],
+                    );
                 }
             }
         }
@@ -2342,6 +2426,32 @@ mod win32_overlay {
                 pen_x += adv;
                 prev_id = Some(gid);
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn embeds_and_draws_db_avatar_in_dock_hud_and_board() {
+            let av = load_db_avatar().expect("embedded db_avatar.png should decode");
+            assert_eq!((av.w, av.h), (128, 128));
+            assert_eq!(av.rgba.len(), 128 * 128 * 4);
+
+            let fonts = Fonts::load();
+            let mut dock = Canvas::new(DOCK_W as usize, DOCK_H as usize);
+            render_dock_pill(&mut dock, Some(&av), 1.0, true, false, true, -1);
+            assert!(dock.bgra.iter().skip(3).step_by(4).any(|&a| a > 200));
+
+            let mut board = Canvas::new(BOARD_W as usize, BOARD_H as usize);
+            let data = CoachBoardData {
+                hero_kda_badge: "Juggernaut · 5/1/4".to_string(),
+                advice_title: "Проверь тайминги".to_string(),
+                ..Default::default()
+            };
+            render_coach_board(&mut board, &fonts, Some(&av), 1.0, &data);
+            assert!(board.bgra.iter().skip(3).step_by(4).any(|&a| a > 200));
         }
     }
 }

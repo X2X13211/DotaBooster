@@ -54,7 +54,7 @@ impl SteamDiagnostics {
 
 pub fn build_gsi_cfg_content(port: u16, token: &str) -> String {
     format!(
-        r#""DotaBuster Integration"
+        r#""DotaBooster Integration"
 {{
     "uri"           "http://127.0.0.1:{port}/gsi"
     "timeout"       "5.0"

@@ -283,7 +283,7 @@ impl NotificationDispatch {
                 alerts.push(OutgoingAlert {
                     category: AlertCategory::Draft,
                     title: format!("Драфт · {}", role.label()),
-                    detail: "Выбери вражеских героев в окне DotaBuster для точного контрпика."
+                    detail: "Выбери вражеских героев в окне DotaBooster для точного контрпика."
                         .to_string(),
                     severity: TipSeverity::Neutral,
                     tone: CueTone::Info,

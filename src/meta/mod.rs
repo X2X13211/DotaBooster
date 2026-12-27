@@ -289,6 +289,10 @@ impl MetaService {
             "famango",
             "aghanims_shard",
             "aegis",
+            "bottle_bounty",
+            "bottle_water",
+            "bottle_doubledamage",
+            "tome_of_knowledge",
             "tpscroll",
             "ward_observer",
             "black_king_bar",
@@ -1202,7 +1206,7 @@ fn winhttp_get_bytes(host_str: &str, path: &str) -> Result<Vec<u8>, String> {
         WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
     };
 
-    let agent: Vec<u16> = "DotaBuster/0.3\0".encode_utf16().collect();
+    let agent: Vec<u16> = "DotaBooster/0.3\0".encode_utf16().collect();
     let host: Vec<u16> = format!("{host_str}\0").encode_utf16().collect();
     let verb: Vec<u16> = "GET\0".encode_utf16().collect();
     let obj: Vec<u16> = format!("{path}\0").encode_utf16().collect();
