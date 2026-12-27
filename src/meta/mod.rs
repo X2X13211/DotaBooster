@@ -240,7 +240,7 @@ impl MetaService {
         let (icon_tx, icon_rx) = std::sync::mpsc::channel::<IconJob>();
         let shared_rx = Arc::new(Mutex::new(icon_rx));
 
-        for _ in 0..4 {
+        for _ in 0..8 {
             let rx_ref = Arc::clone(&shared_rx);
             let icons_ref = Arc::clone(&icons);
             let ctx_ref = egui_ctx.clone();
@@ -272,7 +272,60 @@ impl MetaService {
         };
         svc.load_cached_and_refresh(false);
         svc.prewarm_overlay_icons();
+        svc.prewarm_all_hero_recognition_assets();
         svc
+    }
+
+    #[cfg(test)]
+    pub fn new_offline_for_test() -> Self {
+        let (icon_tx, _icon_rx) = std::sync::mpsc::channel::<IconJob>();
+        Self {
+            db: Arc::new(Mutex::new(MetaDatabase::default())),
+            egui_ctx: egui::Context::default(),
+            icons: Arc::new(Mutex::new(HashMap::new())),
+            icon_tx: Mutex::new(icon_tx),
+        }
+    }
+
+    fn prewarm_all_hero_recognition_assets(&self) {
+        let icons = Arc::clone(&self.icons);
+        std::thread::spawn(move || {
+            let heroes = crate::coach::heroes::ALL_HEROES;
+            let workers = 8usize;
+            let chunk_size = (heroes.len() + workers - 1) / workers;
+            let mut handles = Vec::with_capacity(workers);
+            for chunk in heroes.chunks(chunk_size) {
+                let icons_ref = Arc::clone(&icons);
+                let items: Vec<&'static str> = chunk.iter().map(|h| h.key).collect();
+                handles.push(std::thread::spawn(move || {
+                    for key in &items {
+                        let portrait_path =
+                            format!("/apps/dota2/images/dota_react/heroes/{key}.png");
+                        if let Some(ic) = load_or_fetch_cached_icon("heroes", key, &portrait_path)
+                        {
+                            if let Ok(mut map) = icons_ref.lock() {
+                                map.entry(format!("heroes:{key}"))
+                                    .or_insert_with(|| IconState::Ready(Arc::new(ic)));
+                            }
+                        }
+                    }
+                    for key in &items {
+                        let mini_path =
+                            format!("/apps/dota2/images/dota_react/heroes/icons/{key}.png");
+                        if let Some(ic) = load_or_fetch_cached_icon("hero_icons", key, &mini_path)
+                        {
+                            if let Ok(mut map) = icons_ref.lock() {
+                                map.entry(format!("hero_icons:{key}"))
+                                    .or_insert_with(|| IconState::Ready(Arc::new(ic)));
+                            }
+                        }
+                    }
+                }));
+            }
+            for h in handles {
+                let _ = h.join();
+            }
+        });
     }
 
     /// Pre-loads common item, hero, ability and rune icons used by instant in-game popups and the board.
@@ -289,6 +342,10 @@ impl MetaService {
             "famango",
             "aghanims_shard",
             "aegis",
+            "bottle_bounty",
+            "bottle_water",
+            "bottle_doubledamage",
+            "tome_of_knowledge",
             "tpscroll",
             "ward_observer",
             "black_king_bar",
@@ -340,6 +397,35 @@ impl MetaService {
             .map(|db| db.hero_img_path(&clean))
             .unwrap_or_else(|| format!("/apps/dota2/images/dota_react/heroes/{clean}.png"));
         self.request_cached_icon("heroes", &clean, img_path)
+    }
+
+    pub fn request_hero_minimap_icon(&self, raw_key: &str) -> Option<Arc<DecodedIcon>> {
+        let clean = normalize_hero_key(raw_key);
+        if clean.is_empty() || clean == "empty" {
+            return None;
+        }
+        let img_path = format!("/apps/dota2/images/dota_react/heroes/icons/{clean}.png");
+        self.request_cached_icon("hero_icons", &clean, img_path)
+    }
+
+    pub fn cached_hero_portrait_if_ready(&self, raw_key: &str) -> Option<Arc<DecodedIcon>> {
+        let clean = normalize_hero_key(raw_key);
+        let cache_key = format!("heroes:{clean}");
+        let map = self.icons.lock().ok()?;
+        match map.get(&cache_key) {
+            Some(IconState::Ready(ic)) => Some(Arc::clone(ic)),
+            _ => None,
+        }
+    }
+
+    pub fn cached_hero_minimap_icon_if_ready(&self, raw_key: &str) -> Option<Arc<DecodedIcon>> {
+        let clean = normalize_hero_key(raw_key);
+        let cache_key = format!("hero_icons:{clean}");
+        let map = self.icons.lock().ok()?;
+        match map.get(&cache_key) {
+            Some(IconState::Ready(ic)) => Some(Arc::clone(ic)),
+            _ => None,
+        }
     }
 
     pub fn request_hero_model(&self, raw_key: &str) -> Option<Arc<DecodedIcon>> {
@@ -1028,41 +1114,75 @@ pub fn is_meaningful_build_item(key: &str, db: &MetaDatabase, allow_consumables:
 
 fn fallback_item_cost(clean_key: &str) -> i32 {
     match clean_key {
-        "power_treads" => 1400,
-        "phase_boots" => 1500,
-        "arcane_boots" => 1400,
-        "travel_boots" => 2500,
+        "ward_observer" => 0,
+        "clarity" | "branches" | "blood_grenade" | "ward_sentry" | "ward_dispenser" | "smoke_of_deceit" => 50,
+        "enchanted_mango" | "faerie_fire" => 65,
+        "dust" => 80,
+        "tango" => 90,
+        "quelling_blade" => 100,
+        "flask" => 110,
+        "gauntlets" | "slippers" | "mantle" => 140,
+        "circlet" => 155,
+        "ring_of_protection" => 175,
+        "magic_stick" => 200,
+        "wind_lace" => 225,
+        "orb_of_venom" => 250,
+        "blight_stone" => 300,
         "magic_wand" => 450,
-        "blink" => 2250,
-        "bfury" => 4100,
-        "manta" => 4600,
-        "black_king_bar" => 4050,
-        "monkey_king_bar" => 4700,
-        "silver_edge" => 5450,
-        "pipe" => 3725,
-        "crimson_guard" => 3725,
-        "lotus_orb" => 3850,
-        "spirit_vessel" => 2780,
-        "force_staff" => 2200,
+        "boots" => 500,
+        "wraith_band" | "bracer" | "null_talisman" => 505,
+        "bottle" => 675,
+        "soul_ring" => 805,
+        "urn_of_shadows" => 880,
+        "tranquil_boots" => 900,
+        "orb_of_corrosion" => 925,
+        "falcon_blade" => 1125,
+        "power_treads" | "arcane_boots" => 1400,
+        "aghanims_shard" => 1400,
+        "phase_boots" | "ghost" => 1500,
+        "mask_of_madness" => 1775,
+        "dragon_lance" => 1900,
+        "blade_mail" => 2100,
         "glimmer_cape" => 2150,
-        "sphere" => 4800,
-        "skadi" => 5300,
-        "shivas_guard" => 5175,
-        "sheepstick" => 5200,
+        "force_staff" | "vladmir" | "hand_of_midas" => 2200,
+        "blink" | "rod_of_atos" | "holy_locket" => 2250,
+        "aether_lens" => 2275,
+        "phylactery" => 2400,
+        "travel_boots" | "armlet" | "diffusal_blade" => 2500,
+        "cyclone" | "solar_crest" => 2600,
+        "echo_sabre" => 2700,
+        "witch_blade" => 2775,
+        "spirit_vessel" => 2780,
+        "maelstrom" => 2950,
+        "aeon_disk" => 3000,
         "orchid" => 3275,
-        "bloodthorn" => 6625,
-        "mjollnir" => 5500,
+        "desolator" => 3500,
+        "pipe" | "crimson_guard" => 3725,
+        "lotus_orb" => 3850,
+        "black_king_bar" => 4050,
+        "bfury" | "sange_and_yasha" | "kaya_and_sange" | "yasha_and_kaya" => 4100,
+        "ultimate_scepter" => 4200,
+        "boots_of_bearing" => 4275,
+        "nullifier" => 4375,
+        "hurricane_pike" => 4450,
+        "manta" => 4600,
+        "monkey_king_bar" | "radiance" | "harpoon" => 4700,
+        "sphere" | "octarine_core" => 4800,
+        "guardian_greaves" => 4950,
+        "refresher" => 5000,
         "greater_crit" => 5100,
         "assault" => 5125,
-        "abyssal_blade" => 6250,
-        "aghanims_shard" => 1400,
-        "ultimate_scepter" => 4200,
-        "aeon_disk" => 3000,
-        "ghost" => 1500,
-        "cyclone" => 2600,
         "gungir" => 5150,
-        "guardian_greaves" => 4950,
-        "solar_crest" => 2600,
+        "shivas_guard" => 5175,
+        "sheepstick" | "heart" => 5200,
+        "skadi" => 5300,
+        "devastator" => 5325,
+        "silver_edge" => 5450,
+        "mjollnir" => 5500,
+        "disperser" => 6100,
+        "abyssal_blade" => 6250,
+        "bloodthorn" => 6625,
+        "wind_waker" => 6825,
         _ => 0,
     }
 }
@@ -1202,7 +1322,7 @@ fn winhttp_get_bytes(host_str: &str, path: &str) -> Result<Vec<u8>, String> {
         WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
     };
 
-    let agent: Vec<u16> = "DotaBuster/0.3\0".encode_utf16().collect();
+    let agent: Vec<u16> = "DotaBooster/0.3\0".encode_utf16().collect();
     let host: Vec<u16> = format!("{host_str}\0").encode_utf16().collect();
     let verb: Vec<u16> = "GET\0".encode_utf16().collect();
     let obj: Vec<u16> = format!("{path}\0").encode_utf16().collect();

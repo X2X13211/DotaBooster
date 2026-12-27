@@ -149,15 +149,8 @@ impl HeroPoolPrefs {
 }
 
 #[derive(Debug, Clone)]
-pub struct ThreatWarning {
-    pub enemy_name: String,
-    pub note: String,
-}
-
-#[derive(Debug, Clone)]
 pub struct DraftAdvice {
     pub recommendations: Vec<DraftRecommendation>,
-    pub threats: Vec<ThreatWarning>,
     pub strategy_headline: String,
     pub strategy_detail: String,
 }
@@ -263,6 +256,17 @@ pub const HERO_POOL: &[HeroProfile] = &[
         counters: &["pudge", "centaur", "tidehunter", "bristleback", "earthshaker"],
         weak_to: &["slark", "ursa", "razor"],
     },
+    HeroProfile {
+        id: "npc_dota_hero_slark",
+        name: "Slark",
+        short_code: "SL",
+        attr: HeroAttr::Agility,
+        roles: &[Role::Carry],
+        style_tag: "Ловит соло · Крадёт ловкость",
+        starter_tip: "Сбивай варды пассивкой ульты, цепляй тонких саппортов через Shadow Blade / Aghanim.",
+        counters: &["lifestealer", "pudge", "medusa", "drow_ranger"],
+        weak_to: &["bloodseeker", "grimstroke", "earthshaker"],
+    },
     // Mid
     HeroProfile {
         id: "npc_dota_hero_storm_spirit",
@@ -329,6 +333,39 @@ pub const HERO_POOL: &[HeroProfile] = &[
         starter_tip: "Харась кинжалом на 1–3 уровнях, не прыгай в центр драки без BKB или Kay/Eul.",
         counters: &["zuus", "drow_ranger", "sniper", "invoker"],
         weak_to: &["puck", "antimage", "silencer"],
+    },
+    HeroProfile {
+        id: "npc_dota_hero_invoker",
+        name: "Invoker",
+        short_code: "IN",
+        attr: HeroAttr::Intelligence,
+        roles: &[Role::Mid],
+        style_tag: "Контроль · Глобал Sun Strike",
+        starter_tip: "Помогай боковым линиям через Sun Strike, держи Tornado/EMP под инициацию команды.",
+        counters: &["medusa", "tinker", "templar_assassin", "juggernaut"],
+        weak_to: &["antimage", "nyx_assassin", "storm_spirit"],
+    },
+    HeroProfile {
+        id: "npc_dota_hero_zuus",
+        name: "Zeus",
+        short_code: "ZS",
+        attr: HeroAttr::Intelligence,
+        roles: &[Role::Mid],
+        style_tag: "Маг-урон · Вижн по вардам",
+        starter_tip: "Держи дистанцию в драке с Aghanim/Phylactery, сбивай вражеские варды молнией.",
+        counters: &["tinker", "puck", "phantom_lancer", "nevermore"],
+        weak_to: &["antimage", "storm_spirit", "spectre"],
+    },
+    HeroProfile {
+        id: "npc_dota_hero_lina",
+        name: "Lina",
+        short_code: "LN",
+        attr: HeroAttr::Intelligence,
+        roles: &[Role::Mid, Role::Carry],
+        style_tag: "Берст · Темп с Fiery Soul",
+        starter_tip: "Набивай стаки Fiery Soul спамом скиллов, быстро забирай вышки после Travel/Gleipnir.",
+        counters: &["phantom_lancer", "naga_siren", "puck", "templar_assassin"],
+        weak_to: &["nyx_assassin", "spirit_breaker", "axe"],
     },
     // Offlane
     HeroProfile {
@@ -397,6 +434,28 @@ pub const HERO_POOL: &[HeroProfile] = &[
         counters: &["antimage", "weaver", "storm_spirit", "ember_spirit", "puck"],
         weak_to: &["dazzle", "oracle", "ursa"],
     },
+    HeroProfile {
+        id: "npc_dota_hero_abyssal_underlord",
+        name: "Underlord",
+        short_code: "UL",
+        attr: HeroAttr::Strength,
+        roles: &[Role::Offlane],
+        style_tag: "Ауры · Глобал-портал",
+        starter_tip: "Дави пачками через Firestorm и собирай Pipe/Crimson + Guardian Greaves для команды.",
+        counters: &["spirit_breaker", "meepo", "chaos_knight", "slark"],
+        weak_to: &["ursa", "lifestealer", "juggernaut"],
+    },
+    HeroProfile {
+        id: "npc_dota_hero_doom_bringer",
+        name: "Doom",
+        short_code: "DM",
+        attr: HeroAttr::Strength,
+        roles: &[Role::Offlane],
+        style_tag: "Выключает кора · Фарм пассивкой",
+        starter_tip: "Жарь ключевого кастера или мобильного керри ультой сразу после Blink + BKB.",
+        counters: &["storm_spirit", "ember_spirit", "weaver", "puck"],
+        weak_to: &["lifestealer", "drow_ranger", "oracle"],
+    },
     // Support 4
     HeroProfile {
         id: "npc_dota_hero_spirit_breaker",
@@ -441,6 +500,61 @@ pub const HERO_POOL: &[HeroProfile] = &[
         starter_tip: "Ульт отключает пассивки (Bristleback, PA) — прячься в деревьях и сбивай телепорты.",
         counters: &["bristleback", "phantom_assassin", "spectre", "huskar"],
         weak_to: &["spirit_breaker", "storm_spirit", "zuus"],
+    },
+    HeroProfile {
+        id: "npc_dota_hero_tusk",
+        name: "Tusk",
+        short_code: "TS",
+        attr: HeroAttr::Strength,
+        roles: &[Role::Support4, Role::Support5],
+        style_tag: "Сейв в Снежке · Пробой через BKB",
+        starter_tip: "Прячь союзников под фокусом в Snowball и сбивай BKB-телепорты Walrus Punch.",
+        counters: &["enigma", "legion_commander", "faceless_void", "sniper"],
+        weak_to: &["razor", "oracle", "rubick"],
+    },
+    HeroProfile {
+        id: "npc_dota_hero_nyx_assassin",
+        name: "Nyx Assassin",
+        short_code: "NX",
+        attr: HeroAttr::Universal,
+        roles: &[Role::Support4],
+        style_tag: "Охота в инвизе · Выжигание маны",
+        starter_tip: "Контроль руны с 6-го уровня в Vendetta, наказывай магов с большим пулом маны.",
+        counters: &["invoker", "tinker", "lina", "skywrath_mage"],
+        weak_to: &["bounty_hunter", "slardar", "lifestealer"],
+    },
+    HeroProfile {
+        id: "npc_dota_hero_tiny",
+        name: "Tiny",
+        short_code: "TN",
+        attr: HeroAttr::Strength,
+        roles: &[Role::Support4, Role::Mid],
+        style_tag: "Бросок в команду · Прокаст",
+        starter_tip: "Гангай мид с Toss на ранних уровнях, после Blink лови загулявших коров.",
+        counters: &["drow_ranger", "sniper", "invoker", "hoodwink"],
+        weak_to: &["lifestealer", "viper", "necromancer"],
+    },
+    HeroProfile {
+        id: "npc_dota_hero_bounty_hunter",
+        name: "Bounty Hunter",
+        short_code: "BH",
+        attr: HeroAttr::Agility,
+        roles: &[Role::Support4],
+        style_tag: "Track-золото · Анти-инвиз",
+        starter_tip: "Вешай Track в каждой драке и сбивай курьеров в лесу на первых минутах.",
+        counters: &["nyx_assassin", "riki", "clinkz", "weaver"],
+        weak_to: &["slardar", "oracle", "abaddon"],
+    },
+    HeroProfile {
+        id: "npc_dota_hero_mirana",
+        name: "Mirana",
+        short_code: "MN",
+        attr: HeroAttr::Agility,
+        roles: &[Role::Support4],
+        style_tag: "Длинный стан · Командный инвиз",
+        starter_tip: "Подставляй стрелу под чужой контроль и отступай с ультой всей командой.",
+        counters: &["juggernaut", "lifestealer", "drow_ranger", "enigma"],
+        weak_to: &["slardar", "bounty_hunter", "storm_spirit"],
     },
     // Support 5
     HeroProfile {
@@ -498,13 +612,68 @@ pub const HERO_POOL: &[HeroProfile] = &[
         counters: &["meepo", "chaos_knight", "troll_warlord", "ursa"],
         weak_to: &["rubick", "oracle", "life_stealer"],
     },
+    HeroProfile {
+        id: "npc_dota_hero_warlock",
+        name: "Warlock",
+        short_code: "WL",
+        attr: HeroAttr::Intelligence,
+        roles: &[Role::Support5],
+        style_tag: "Fatal Bonds · Голем сквозь BKB",
+        starter_tip: "Держись далеко за спиной керри, давай связку + Рок на контр-инициацию.",
+        counters: &["phantom_lancer", "meepo", "chaos_knight", "enigma"],
+        weak_to: &["rubick", "nyx_assassin", "silencer"],
+    },
+    HeroProfile {
+        id: "npc_dota_hero_witch_doctor",
+        name: "Witch Doctor",
+        short_code: "WD",
+        attr: HeroAttr::Intelligence,
+        roles: &[Role::Support5],
+        style_tag: "Maledict · Огромный урон ульты",
+        starter_tip: "Ставь бочонок в двух врагов + Maledict, бери Glimmer/Shard для сейва на ульте.",
+        counters: &["huskar", "necrolyte", "axe", "lifestealer"],
+        weak_to: &["rubick", "nyx_assassin", "silencer"],
+    },
+    HeroProfile {
+        id: "npc_dota_hero_disruptor",
+        name: "Disruptor",
+        short_code: "DI",
+        attr: HeroAttr::Intelligence,
+        roles: &[Role::Support5],
+        style_tag: "Glimpse · Безмолвие по области",
+        starter_tip: "Возвращай врага на ТП или Blink через Glimpse, держи Aghanim под тимфайты.",
+        counters: &["antimage", "weaver", "storm_spirit", "ember_spirit"],
+        weak_to: &["lifestealer", "juggernaut", "oracle"],
+    },
+    HeroProfile {
+        id: "npc_dota_hero_shadow_shaman",
+        name: "Shadow Shaman",
+        short_code: "SH",
+        attr: HeroAttr::Intelligence,
+        roles: &[Role::Support5],
+        style_tag: "Долгий контроль · Снос вышек",
+        starter_tip: "Хватаешь мобильных коров в Hex + Shackles и закрываешь рошпит/вышки змейками.",
+        counters: &["storm_spirit", "weaver", "slark", "antimage"],
+        weak_to: &["rubick", "oracle", "abaddon"],
+    },
+    HeroProfile {
+        id: "npc_dota_hero_lich",
+        name: "Lich",
+        short_code: "LC",
+        attr: HeroAttr::Intelligence,
+        roles: &[Role::Support5],
+        style_tag: "Броня для коров · Анти-пуш",
+        starter_tip: "Вешай Frost Shield на фронтового кора или вышку, врывайся в кучу врагов с ультой.",
+        counters: &["meepo", "phantom_lancer", "chaos_knight", "ursa"],
+        weak_to: &["rubick", "nyx_assassin", "oracle"],
+    },
 ];
 
 pub fn role_pool_heroes(role: Role) -> Vec<&'static HeroProfile> {
     HERO_POOL
         .iter()
         .filter(|h| h.roles.contains(&role))
-        .take(5)
+        .take(10)
         .collect()
 }
 
@@ -686,15 +855,7 @@ fn score_draft_candidates(
     }
 
     scored.sort_by(|a, b| b.score.cmp(&a.score));
-    scored.truncate(6);
-
-    let threats = enemy_keys
-        .iter()
-        .map(|ek| ThreatWarning {
-            enemy_name: pretty_key(ek),
-            note: threat_note_for(ek).to_string(),
-        })
-        .collect();
+    scored.truncate(25);
 
     let (strategy_headline, strategy_detail) = if !picked_hero.is_empty() {
         if let Some(prof) = find_profile(picked_hero) {
@@ -731,7 +892,6 @@ fn score_draft_candidates(
 
     DraftAdvice {
         recommendations: scored,
-        threats,
         strategy_headline,
         strategy_detail,
     }
@@ -778,30 +938,6 @@ fn style_counter_bonus(
         }
     }
     (delta, good)
-}
-
-fn threat_note_for(key: &str) -> &'static str {
-    match key {
-        "bristleback" | "phantom_assassin" | "huskar" | "timbersaw" => {
-            "Возьми Magic Stick со старта и планируй Break / Silver Edge или Vessel."
-        }
-        "phantom_lancer" | "medusa" => {
-            "Нужен массовый урон по иллюзиям или выжигание маны; не затягивай в глубокий лейт."
-        }
-        "zuus" | "skywrath_mage" | "storm_spirit" => {
-            "Обязателен ранний Magic Wand / Raindrop и контроль рун на реке."
-        }
-        "pudge" | "axe" => {
-            "Ставь обзор на подходы в лес и держи позицию за крипами."
-        }
-        "slark" | "viper" => {
-            "Не затягивай размен на линии — уходи под вышку до накопления стаков."
-        }
-        "legion_commander" => {
-            "Держи Linken's/сейв-артефакт в голове и не фармь в одиночку без вижна."
-        }
-        _ => "Проверь тип урона и контролируй первые руны и лотосы.",
-    }
 }
 
 fn pretty_key(key: &str) -> String {
@@ -869,5 +1005,13 @@ mod tests {
         );
         assert_eq!(strict.recommendations.len(), 2);
         assert!(strict.recommendations.iter().all(|r| r.is_favorite));
+    }
+
+    #[test]
+    fn role_pool_returns_ten_heroes_for_every_role() {
+        for role in Role::ALL {
+            let pool = role_pool_heroes(role);
+            assert_eq!(pool.len(), 10, "expected 10 heroes for {:?}", role);
+        }
     }
 }
