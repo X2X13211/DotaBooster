@@ -49,14 +49,16 @@ pub enum CueTone {
 enum AudioCmd {
     PlayChime(CueTone),
     Speak(String, CueTone),
+    SpeakSample(String),
     ConfigureTts {
         rate: i32,
         volume: i32,
-        female: bool,
+        narrator: VoiceNarrator,
     },
 }
 
 /// Non-blocking audio dispatcher for gentle WAV chimes and Windows SAPI voice speech.
+#[derive(Clone)]
 pub struct AudioEngine {
     tx: Sender<AudioCmd>,
 }
@@ -75,11 +77,10 @@ impl AudioEngine {
             _ => base_rate.clamp(-10, 10),
         };
         let volume = volume_pct.clamp(0, 100);
-        let female = narrator != VoiceNarrator::Vasiliy;
         let _ = self.tx.send(AudioCmd::ConfigureTts {
             rate,
             volume,
-            female,
+            narrator,
         });
     }
 
@@ -88,9 +89,11 @@ impl AudioEngine {
         let line = match narrator {
             VoiceNarrator::Vasiliy => "Василий на связи. Следи за рунами и крипами.",
             VoiceNarrator::Irina => "Ирина на связи. Подскажу все тайминги матча.",
-            VoiceNarrator::Anime => "Вперёд к победе! Пора забирать карту.",
+            VoiceNarrator::Anime => {
+                "Приветик, семпай! Твоя аниме-тренерша на связи, тащим катку без фида!"
+            }
         };
-        let _ = self.tx.send(AudioCmd::Speak(line.to_string(), CueTone::Info));
+        let _ = self.tx.send(AudioCmd::SpeakSample(line.to_string()));
     }
 
     pub fn notify(&self, mode: AudioMode, tone: CueTone, text: &str) {
@@ -106,6 +109,173 @@ impl AudioEngine {
     }
 }
 
+/// Converts alert/notification headlines into clean, TTS-friendly Russian lines,
+/// adding playful anime-style phrasing when `VoiceNarrator::Anime` is active.
+pub fn format_tts_line(narrator: VoiceNarrator, raw_text: &str) -> String {
+    let clean = raw_text
+        .replace('·', ",")
+        .replace("Alt+R", "Альт Эр")
+        .replace("Alt + R", "Альт Эр")
+        .replace("BKB", "БКБ")
+        .replace("TP", "телепорт")
+        .replace("HP", "здоровья")
+        .replace("MKB", "МКБ")
+        .replace("Spirit Vessel", "Спирит Вессел")
+        .replace("Silver Edge", "Сильвер Эдж")
+        .replace("Shiva's Guard", "Шивас Гард")
+        .replace("Battle Fury", "Батл Фьюри")
+        .replace("Linken's Sphere", "Линку")
+        .replace("Lotus Orb", "Лотус Орб")
+        .replace("Heaven's Halberd", "Алебарду")
+        .replace("Pipe of Insight", "Пайп")
+        .replace("Crimson Guard", "Кримсон Гард")
+        .replace("Force Staff", "Форс Стафф")
+        .replace("Ghost Scepter", "Гост Скипетр")
+        .replace("Black King Bar", "БКБ")
+        .replace("Observer Ward", "обсервер вард")
+        .replace("Sentry Ward", "сентри вард")
+        .replace("Observer", "обсервер")
+        .replace("Quelling Blade", "Квелинг Блейд")
+        .replace("Magic Stick", "Мэджик Стик")
+        .replace("Magic Wand", "Мэджик Ванд")
+        .replace("Blood Grenade", "блад гранату")
+        .replace("Faerie Fire", "фейри фаер")
+        .replace("Iron Branch", "веточку")
+        .replace("Bottle", "ботл")
+        .replace("Circlet", "цирклетку")
+        .replace("Tango", "танго")
+        .replace("Clarity", "кларити")
+        .replace("Nullifier", "Нулифаер")
+        .replace("Mjollnir", "Мьёльнир")
+        .replace("Orchid", "Орчид")
+        .replace("Eul's", "Еул")
+        .replace("Blink", "Блинк")
+        .replace("Skadi", "Скади")
+        .replace("Dust", "Даст")
+        .replace("Sentry", "Сентри")
+        .replace("Juggernaut", "Джаггернаута")
+        .replace("Shadow Fiend", "Шэдоу Финда")
+        .replace("Huskar", "Хускара")
+        .replace("Bristleback", "Бристлбэка")
+        .replace("Necrophos", "Некрофоса")
+        .replace("Phantom Assassin", "Фантомку")
+        .replace("Phantom Lancer", "Пэ Эл")
+        .replace("Alchemist", "Алхимика")
+        .replace("Morphling", "Морфлинга")
+        .replace("Lifestealer", "Лайфстилера")
+        .replace("Oracle", "Оракла")
+        .replace("Dazzle", "Даззла")
+        .replace("Abaddon", "Абаддона")
+        .replace("Pudge", "Пуджа")
+        .replace("Riki", "Рики")
+        .replace("Bounty Hunter", "Баунти Хантера")
+        .replace("Nyx Assassin", "Никса")
+        .replace("Lion", "Лиона")
+        .replace("Axe", "Акса")
+        .replace("Ursa", "Урсу")
+        .replace("Slark", "Сларка")
+        .replace("Viper", "Вайпера")
+        .replace("Sniper", "Снайпера")
+        .replace(" з.", " золота")
+        .trim()
+        .to_string();
+
+    if narrator != VoiceNarrator::Anime {
+        return clean;
+    }
+
+    let lower = raw_text.to_lowercase();
+    if lower.contains("руны воды") && lower.contains("через") {
+        return format!("Семпай, {clean}! Не забудь наполнить бутылочку на миду, хлюп-хлюп!");
+    }
+    if lower.contains("руны воды") {
+        return "Водичка на реке появилась! Беги пить, иначе вражеский мидер всё выхлебает!".to_string();
+    }
+    if lower.contains("руна усиления") && lower.contains("через") {
+        return format!("Внимание, {clean}! Толкни пачку и готовься забрать хасту или двойной урон!");
+    }
+    if lower.contains("руна усиления") {
+        return "Руна усиления на реке! Хватай её быстрее и делай главный аниме-камбэк!".to_string();
+    }
+    if lower.contains("руны богатства") {
+        return format!("Золотишко само себя не подберёт, семпай! {clean}!");
+    }
+    if lower.contains("лотос") && lower.contains("через") {
+        return format!("Цветочки лотоса скоро расцветут! {clean}, забирай вкусняшку на линии!");
+    }
+    if lower.contains("лотос") {
+        return "Лотосы уже в пруду! Ням-ням, халявное лечение и мана ждут тебя!".to_string();
+    }
+    if lower.contains("мудрост") && lower.contains("через") {
+        return format!("Не прогуливай уроки, семпай! {clean}, беги за опытом!");
+    }
+    if lower.contains("мудрост") {
+        return "Руна мудрости появилась! Забирай опыт, чтобы стать самым умным на карте!".to_string();
+    }
+    if lower.contains("терзатель") && lower.contains("через") {
+        return format!("Босс скоро проснётся! {clean}, собирай пати на шард!");
+    }
+    if lower.contains("терзатель") {
+        return "Терзатель появился! Время собрать команду и выбить халявный шард!".to_string();
+    }
+    if lower.contains("рошан убит") {
+        return "Минус Рошан! Аегис на пять минут — теперь ты бессмертный протагонист!".to_string();
+    }
+    if lower.contains("аегис закончится") {
+        return "Ой-ой, Аегис протухнет через тридцать секунд! Не фидь под вышкой, семпай!".to_string();
+    }
+    if lower.contains("окно рошана") {
+        return "Окно Рошана открылось! Может, он уже прячется в логове, пора проверить!".to_string();
+    }
+    if lower.contains("гарантированно возродился") {
+        return "Рошан точно возродился! Хватай смок и покажи, кто тут главный!".to_string();
+    }
+    if lower.contains("контроль рошана") {
+        return "Пятнадцать минут на часах! Поглядывай на Рошана, если убьёте — жми Альт Эр!".to_string();
+    }
+    if lower.contains("стака") || lower.contains("стак") {
+        return "Скоро минута! Ударь лесных крипов на пятьдесят третьей секунде, будет жирный стак!".to_string();
+    }
+    if lower.contains("купи") && lower.contains("observer") {
+        return format!("Темно как в подземелье! {clean}! Точку я подсветила жёлтым!");
+    }
+    if lower.contains("поставь observer") || lower.contains("возьми observer") {
+        return format!("Пора обновить вижн, семпай! {clean}, смотри на жёлтую метку!");
+    }
+    if lower.contains("купи sentry") {
+        return format!("Кажется, враги подглядывают! {clean}, я отметила место синим!");
+    }
+    if lower.contains("поставь sentry") {
+        return format!("Пора сломать им глаза! {clean}, смотри на синюю метку!");
+    }
+    if lower.contains("bkb") || lower.contains("бкб") {
+        return "Ааа, жми БКБ скорее, иначе отправишься в таверну раньше времени!".to_string();
+    }
+    if lower.contains("мало hp") || lower.contains("мало здоровья") {
+        return "Осторожно, совсем мало здоровья! Отступай, герой аниме не должен так умирать!".to_string();
+    }
+    if lower.contains("телепорт") || lower.contains("tp") {
+        return "Куда без телепорта? Купи свиток телепорта, иначе не успеешь на важную драку!".to_string();
+    }
+    if lower.contains("хватает на") {
+        return format!("Ура-ура! {clean}! Пора закупаться и становиться сильнее!");
+    }
+    if lower.contains("осталось") && lower.contains("золот") {
+        return format!("Семпай, не забудь про карманные деньги! {clean}");
+    }
+    if lower.contains("собери") || lower.contains("носи") {
+        return format!("Хитрая тактика! {clean}!");
+    }
+    if lower.contains("пик:") || lower.contains("драфт") {
+        return format!("Отличный выбор! {clean}! Вперёд к лёгким пэтээсам!");
+    }
+    if lower.contains("звук включ") {
+        return "Хи-хи, звук снова с тобой, семпай!".to_string();
+    }
+
+    format!("Семпай, {clean}!")
+}
+
 fn worker_loop(rx: mpsc::Receiver<AudioCmd>) {
     let info_wav = build_chime_wav(&[(587.33, 0.14, 0.22), (880.0, 0.22, 0.18)]);
     let timing_wav = build_chime_wav(&[(523.25, 0.13, 0.20), (659.25, 0.14, 0.20), (783.99, 0.24, 0.18)]);
@@ -113,6 +283,7 @@ fn worker_loop(rx: mpsc::Receiver<AudioCmd>) {
 
     #[cfg(windows)]
     let mut tts: Option<WindowsTtsPipe> = None;
+    let mut active_narrator = VoiceNarrator::Vasiliy;
 
     for cmd in rx {
         match cmd {
@@ -123,26 +294,33 @@ fn worker_loop(rx: mpsc::Receiver<AudioCmd>) {
                     CueTone::Warning => &warn_wav,
                 };
                 play_wav_memory(buf);
+                std::thread::sleep(std::time::Duration::from_millis(120));
             }
             AudioCmd::ConfigureTts {
                 rate,
                 volume,
-                female,
+                narrator,
             } => {
+                active_narrator = narrator;
+                let (gender, pitch) = match narrator {
+                    VoiceNarrator::Vasiliy => ("Male", "-12%"),
+                    VoiceNarrator::Irina => ("Female", "+0%"),
+                    VoiceNarrator::Anime => ("Female", "+20%"),
+                };
                 #[cfg(windows)]
                 {
                     if tts.is_none() {
                         tts = WindowsTtsPipe::spawn().ok();
                     }
                     if let Some(ref mut engine) = tts {
-                        let gender = if female { "Female" } else { "Male" };
-                        let _ = engine.send_raw(&format!("__CFG__:{rate}:{volume}:{gender}"));
+                        let _ = engine.send_raw(&format!("__CFG__:{rate}:{volume}:{gender}:{pitch}"));
                     }
                 }
                 #[cfg(not(windows))]
-                let _ = (rate, volume, female);
+                let _ = (rate, volume, gender, pitch);
             }
             AudioCmd::Speak(text, tone) => {
+                let spoken_line = format_tts_line(active_narrator, &text);
                 #[cfg(windows)]
                 {
                     if tts.is_none() {
@@ -150,7 +328,7 @@ fn worker_loop(rx: mpsc::Receiver<AudioCmd>) {
                     }
                     let spoken = tts
                         .as_mut()
-                        .map(|engine| engine.speak(&text))
+                        .map(|engine| engine.speak(&spoken_line))
                         .unwrap_or(false);
                     if !spoken {
                         tts = None;
@@ -164,8 +342,24 @@ fn worker_loop(rx: mpsc::Receiver<AudioCmd>) {
                 }
                 #[cfg(not(windows))]
                 {
-                    let _ = (text, tone);
+                    let _ = (spoken_line, tone);
                 }
+            }
+            AudioCmd::SpeakSample(text) => {
+                #[cfg(windows)]
+                {
+                    if tts.is_none() {
+                        tts = WindowsTtsPipe::spawn().ok();
+                    }
+                    if let Some(ref mut engine) = tts {
+                        let clean = text.replace(['\r', '\n'], " ");
+                        if !engine.send_raw(&format!("__SAMPLE__:{clean}")) {
+                            tts = None;
+                        }
+                    }
+                }
+                #[cfg(not(windows))]
+                let _ = text;
             }
         }
     }
@@ -249,16 +443,29 @@ impl WindowsTtsPipe {
             "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; ",
             "$s.Rate = 1; ",
             "$s.Volume = 80; ",
+            "$ru = [System.Globalization.CultureInfo]'ru-RU'; ",
+            "$ruVoices = @($s.GetInstalledVoices($ru) | Where-Object { $_.Enabled }); ",
+            "if ($ruVoices.Count -gt 0) { $s.SelectVoice($ruVoices[0].VoiceInfo.Name) }; ",
+            "$pitch = '+0%'; ",
             "while (($line = [Console]::In.ReadLine()) -ne $null) { ",
             "  if ($line.StartsWith('__CFG__:')) { ",
             "    $p = $line.Split(':'); ",
             "    if ($p.Length -ge 4) { ",
             "      try { $s.Rate = [int]$p[1]; $s.Volume = [int]$p[2]; ",
-            "        if ($p[3] -eq 'Female') { $s.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::Female) } ",
-            "        else { $s.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::Male) } ",
+            "        if ($p.Length -ge 5) { $pitch = $p[4] } ",
+            "        $want = if ($p[3] -eq 'Female') { [System.Speech.Synthesis.VoiceGender]::Female } else { [System.Speech.Synthesis.VoiceGender]::Male }; ",
+            "        $matched = $ruVoices | Where-Object { $_.VoiceInfo.Gender -eq $want } | Select-Object -First 1; ",
+            "        if ($matched) { $s.SelectVoice($matched.VoiceInfo.Name) } elseif ($ruVoices.Count -gt 0) { $s.SelectVoice($ruVoices[0].VoiceInfo.Name) } ",
             "      } catch {} ",
             "    } ",
-            "  } elseif ($line.Trim().Length -gt 0) { $s.SpeakAsyncCancelAll(); $s.SpeakAsync($line) | Out-Null } ",
+            "  } elseif ($line.StartsWith('__SAMPLE__:')) { ",
+            "    $txt = $line.Substring(11).Trim(); ",
+            "    if ($txt.Length -gt 0) { ",
+            "      try { $esc = [System.Security.SecurityElement]::Escape($txt); $ssml = \"<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='ru-RU'><prosody pitch='$pitch'>$esc</prosody></speak>\"; $s.SpeakAsyncCancelAll(); $s.SpeakSsmlAsync($ssml) | Out-Null } catch { try { $s.SpeakAsync($txt) | Out-Null } catch {} } ",
+            "    } ",
+            "  } elseif ($line.Trim().Length -gt 0) { ",
+            "    try { $esc = [System.Security.SecurityElement]::Escape($line.Trim()); $ssml = \"<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='ru-RU'><prosody pitch='$pitch'>$esc</prosody></speak>\"; $s.SpeakSsml($ssml) } catch { try { $s.Speak($line.Trim()) } catch {} } ",
+            "  } ",
             "}"
         );
 
@@ -296,5 +503,59 @@ impl WindowsTtsPipe {
 impl Drop for WindowsTtsPipe {
     fn drop(&mut self) {
         let _ = self.child.kill();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anime_voice_lines_cover_all_categories_cleanly() {
+        let samples = [
+            "Руны воды через 15 секунд",
+            "Руны воды на реке!",
+            "Руна усиления через 20 секунд",
+            "Руна усиления появилась!",
+            "Руны богатства через 15 секунд",
+            "Лотосы созреют через 20 секунд",
+            "Лотосы готовы в пруду!",
+            "Руна мудрости через 20 секунд",
+            "Руна мудрости появилась!",
+            "Терзатель через 25 секунд",
+            "Терзатель появился (15:00)!",
+            "Рошан убит · Аегис 5:00",
+            "Аегис закончится через 30 секунд!",
+            "Окно Рошана открыто (5–8 мин)",
+            "Рошан гарантированно возродился!",
+            "Контроль Рошана (Alt+R после килла)",
+            "Окно стака — ударь на :53",
+            "Купи Observer Ward и поставь: Мид ХГ",
+            "Поставь Observer Ward: Руна мида",
+            "Купи Sentry Ward и поставь: Блок отвода бот",
+            "Поставь Sentry Ward: Утёс у реки",
+            "Прожми BKB или выходи!",
+            "Критически мало HP!",
+            "Нет свитка телепорта!",
+            "Хватает на Battle Fury (4100 з.)",
+            "Осталось 250 золота — накопи на быстрый Bottle",
+            "Собери Spirit Vessel против Huskar — у него много лечения",
+            "Пик: Juggernaut",
+            "Звук включён",
+        ];
+
+        for raw in samples {
+            let anime = format_tts_line(VoiceNarrator::Anime, raw);
+            let normal = format_tts_line(VoiceNarrator::Irina, raw);
+            assert!(!anime.is_empty(), "empty anime line for {raw}");
+            assert!(!normal.is_empty(), "empty normal line for {raw}");
+            assert!(!anime.contains('·'), "uncleaned dot in {anime}");
+            assert!(!anime.contains("Alt+R"), "uncleaned Alt+R in {anime}");
+            assert_ne!(
+                anime,
+                format!("Семпай, {normal}!"),
+                "expected dedicated anime phrasing for {raw}, got fallback: {anime}"
+            );
+        }
     }
 }

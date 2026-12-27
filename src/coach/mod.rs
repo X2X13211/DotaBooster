@@ -1,6 +1,7 @@
 pub mod build;
 pub mod draft;
 pub mod heroes;
+pub mod wards;
 
 use crate::audio::CueTone;
 use crate::gsi::types::{
@@ -90,6 +91,7 @@ pub enum AlertCategory {
     Roshan,
     Tormentor,
     Stack,
+    Ward,
     Hero,
     Draft,
 }
@@ -103,6 +105,7 @@ impl AlertCategory {
             Self::Roshan => "РОШАН",
             Self::Tormentor => "ТЕРЗАТЕЛЬ",
             Self::Stack => "СТАК",
+            Self::Ward => "ВАРДЫ",
             Self::Hero => "ГЕРОЙ",
             Self::Draft => "ДРАФТ",
         }
@@ -134,11 +137,12 @@ pub struct RoleAlertPolicy {
     pub wisdom: bool,
     pub stacks: bool,
     pub support_ward: bool,
+    pub mid_ward: bool,
 }
 
 impl RoleAlertPolicy {
     /// Returns role-accurate objective notifications & timers:
-    /// - Mid tracks mid Water runes (2:00, 4:00) and Power runes (6:00+), but NOT side-lane Lotuses.
+    /// - Mid tracks mid Water runes (2:00, 4:00) and Power runes (6:00+), plus mid-gaming wards, NOT side-lane Lotuses.
     /// - Carry / Supports / Offlane track side-lane Lotuses (3:00+), Wisdom (7:00+),
     ///   without mid Water/Power runes or Bounty gold-rune spam.
     pub fn for_role(role: Role) -> Self {
@@ -151,6 +155,7 @@ impl RoleAlertPolicy {
                 wisdom: true,
                 stacks: false,
                 support_ward: false,
+                mid_ward: true,
             },
             Role::Carry => Self {
                 water_runes: false,
@@ -160,6 +165,7 @@ impl RoleAlertPolicy {
                 wisdom: true,
                 stacks: false,
                 support_ward: false,
+                mid_ward: false,
             },
             Role::Offlane => Self {
                 water_runes: false,
@@ -169,6 +175,7 @@ impl RoleAlertPolicy {
                 wisdom: true,
                 stacks: true,
                 support_ward: false,
+                mid_ward: false,
             },
             Role::Support4 | Role::Support5 => Self {
                 water_runes: false,
@@ -178,6 +185,7 @@ impl RoleAlertPolicy {
                 wisdom: true,
                 stacks: true,
                 support_ward: true,
+                mid_ward: false,
             },
         }
     }
@@ -1768,7 +1776,31 @@ impl MatchSimulator {
                     ..Default::default()
                 },
             ],
-            draft: NormalizedDraft::default(),
+            draft: NormalizedDraft {
+                active_team: 0,
+                time_remaining: 0,
+                is_pick_turn: false,
+                allied_picks: vec![
+                    if role.is_support() {
+                        "npc_dota_hero_crystal_maiden".to_string()
+                    } else {
+                        "npc_dota_hero_juggernaut".to_string()
+                    },
+                    "npc_dota_hero_mars".to_string(),
+                    "npc_dota_hero_invoker".to_string(),
+                    "npc_dota_hero_rubick".to_string(),
+                ],
+                enemy_picks: vec![
+                    "npc_dota_hero_nevermore".to_string(),
+                    "npc_dota_hero_huskar".to_string(),
+                    "npc_dota_hero_lion".to_string(),
+                    "npc_dota_hero_axe".to_string(),
+                    "npc_dota_hero_pudge".to_string(),
+                ],
+                banned_heroes: vec!["npc_dota_hero_viper".to_string()],
+            },
+            minimap_objects: Vec::new(),
+            spectator_heroes: Vec::new(),
             roshan: None,
             events: Vec::new(),
         }

@@ -13,8 +13,24 @@ pub struct GsiPayload {
     pub items: Option<serde_json::Value>,
     pub abilities: Option<serde_json::Value>,
     pub draft: Option<serde_json::Value>,
+    pub minimap: Option<serde_json::Value>,
     pub roshan: Option<GsiRoshan>,
     pub events: Option<Vec<GsiEvent>>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct GsiMinimapObject {
+    pub unitname: String,
+    pub image: String,
+    pub team: i32,
+    pub xpos: i32,
+    pub ypos: i32,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct GsiSpectatorHero {
+    pub team: i32,
+    pub hero: GsiHero,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -137,6 +153,7 @@ pub struct GsiItem {
     pub cooldown: i32,
     pub passive: bool,
     pub charges: i32,
+    pub secondary_charges: i32,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -191,11 +208,22 @@ pub struct NormalizedGameState {
     pub neutral_item: Option<GsiItem>,
     pub abilities: Vec<GsiAbility>,
     pub draft: NormalizedDraft,
+    pub minimap_objects: Vec<GsiMinimapObject>,
+    pub spectator_heroes: Vec<GsiSpectatorHero>,
     pub roshan: Option<GsiRoshan>,
     pub events: Vec<GsiEvent>,
 }
 
 impl NormalizedGameState {
+    pub fn my_team_id(&self) -> Option<i32> {
+        if self.player.team_name.eq_ignore_ascii_case("radiant") {
+            Some(2)
+        } else if self.player.team_name.eq_ignore_ascii_case("dire") {
+            Some(3)
+        } else {
+            None
+        }
+    }
     pub fn phase(&self) -> MatchPhase {
         match self.map.game_state.as_str() {
             "DOTA_GAMERULES_STATE_HERO_SELECTION" | "DOTA_GAMERULES_STATE_STRATEGY_TIME" => {
@@ -227,6 +255,8 @@ impl NormalizedGameState {
             extract_items(raw.items.as_ref());
         let abilities = extract_abilities(raw.abilities.as_ref());
         let draft = extract_draft(raw.draft.as_ref(), &player.team_name);
+        let minimap_objects = extract_minimap(raw.minimap.as_ref());
+        let spectator_heroes = extract_spectator_heroes(raw.hero.as_ref());
 
         Self {
             is_simulated: false,
@@ -243,6 +273,8 @@ impl NormalizedGameState {
             neutral_item,
             abilities,
             draft,
+            minimap_objects,
+            spectator_heroes,
             roshan: raw.roshan.clone(),
             events: raw.events.clone().unwrap_or_default(),
         }
@@ -271,6 +303,7 @@ fn extract_player(val: Option<&serde_json::Value>) -> (GsiPlayer, bool) {
     };
     if v.get("name").is_some()
         || v.get("activity").is_some()
+        || v.get("team_name").is_some()
         || v.get("kills").is_some()
         || v.get("lasthits").is_some()
         || v.get("last_hits").is_some()
@@ -456,6 +489,64 @@ fn extract_abilities(val: Option<&serde_json::Value>) -> Vec<GsiAbility> {
         .collect();
     abilities.sort_by_key(|a| a.slot_index);
     abilities
+}
+
+fn extract_minimap(val: Option<&serde_json::Value>) -> Vec<GsiMinimapObject> {
+    let Some(obj) = val.and_then(|v| v.as_object()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (_key, entry) in obj {
+        let Some(m) = entry.as_object() else {
+            continue;
+        };
+        let unitname = m
+            .get("unitname")
+            .or_else(|| m.get("name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let image = m
+            .get("image")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let team = m.get("team").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+        let xpos = m.get("xpos").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+        let ypos = m.get("ypos").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+        if !unitname.is_empty() || !image.is_empty() {
+            out.push(GsiMinimapObject {
+                unitname,
+                image,
+                team,
+                xpos,
+                ypos,
+            });
+        }
+    }
+    out
+}
+
+fn extract_spectator_heroes(val: Option<&serde_json::Value>) -> Vec<GsiSpectatorHero> {
+    let Some(v) = val else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (team_key, team_id) in [("team2", 2), ("team3", 3)] {
+        let Some(team_obj) = v.get(team_key).and_then(|t| t.as_object()) else {
+            continue;
+        };
+        for (_slot, h_val) in team_obj {
+            let parsed: GsiHero = serde_json::from_value(h_val.clone()).unwrap_or_default();
+            if parsed.id > 0 || !parsed.name.is_empty() {
+                out.push(GsiSpectatorHero {
+                    team: team_id,
+                    hero: parsed,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Converts Dota 2 internal hero key (`npc_dota_hero_antimage`) into readable title.
@@ -713,5 +804,26 @@ mod tests {
         assert_eq!(state.roshan.as_ref().and_then(|r| r.alive), Some(false));
         assert_eq!(state.events.len(), 2);
         assert_eq!(state.events[0].event_type, "roshan_killed");
+    }
+
+    #[test]
+    fn parses_minimap_and_spectator_heroes() {
+        let json = r#"{
+            "map": { "clock_time": 300, "game_state": "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS" },
+            "player": { "team_name": "radiant" },
+            "hero": {
+                "team2": { "player0": { "id": 8, "name": "npc_dota_hero_juggernaut", "alive": true, "xpos": -1000, "ypos": -1000 } },
+                "team3": { "player5": { "id": 14, "name": "npc_dota_hero_pudge", "alive": true, "xpos": 1200, "ypos": 800 } }
+            },
+            "minimap": {
+                "o0": { "unitname": "npc_dota_ward_base", "image": "minimap_ward", "team": 3, "xpos": -1400, "ypos": 1100 }
+            }
+        }"#;
+        let raw: GsiPayload = serde_json::from_str(json).expect("should parse minimap+spectator");
+        let state = NormalizedGameState::from_raw(&raw, 4, 1700000300);
+        assert_eq!(state.spectator_heroes.len(), 2);
+        assert_eq!(state.minimap_objects.len(), 1);
+        assert_eq!(state.minimap_objects[0].unitname, "npc_dota_ward_base");
+        assert_eq!(state.my_team_id(), Some(2));
     }
 }

@@ -1,11 +1,15 @@
 mod visuals;
 
 use crate::audio::{AudioEngine, AudioMode, CueTone, VoiceNarrator, VoiceVerbosity};
-use crate::coach::build::{analyze_live_build, resolve_role_build_stages, LiveBuildPlan};
+use crate::coach::build::{
+    analyze_live_build, evaluate_starting_gold_advice, resolve_role_build_stages, LiveBuildPlan,
+    MatchBuildStage, StageItemWithTime,
+};
 use crate::coach::draft::{
     build_live_draft_advice_with_prefs, role_pool_heroes, HeroPoolPrefs, HeroProfile,
 };
 use crate::coach::heroes::{hero_matches_search, primary_role_for_hero, ALL_HEROES};
+use crate::coach::wards::WardAdvisor;
 use crate::coach::{
     current_neutral_tier, evaluate_match, format_clock, format_seconds_ru, hero_default_skill,
     pace_rating_label, AlertCategory, AlertPrefs, CoachSnapshot, MatchSimulator,
@@ -17,9 +21,12 @@ use crate::meta::{
     format_time_ago, normalize_hero_key, normalize_item_key, MetaService, RuneIconKind, SyncStatus,
 };
 use crate::overlay::{
-    BoardBuildItem, BoardThreatItem, CoachBoardData, HotkeyEvent, OverlayController, OverlayHotkey,
-    OverlayHudSnapshot, OverlayPosition, OverlayToast,
+    BoardBuildItem, BoardThreatItem, BuildCounterPin, BuildWindowData, BuildWindowItem,
+    CoachBoardData, EnemyPresenceStatusKind, HotkeyEvent, MenuOverlayData, MinimapEnemyStripPin,
+    MinimapEnemyWardPin, MinimapMissingHeroPin, MinimapOverlayData, MinimapWardPin,
+    OverlayController, OverlayHotkey, OverlayHudSnapshot, OverlayPosition, OverlayToast,
 };
+use crate::vision::{EnemyPresenceStatus, VisionTracker};
 use crate::steam::{
     install_gsi_config, install_gsi_config_at_dota_dir, scan_steam_environment,
     LaunchOptionStatus, SteamDiagnostics, VideoMode,
@@ -39,6 +46,16 @@ use visuals::{
     MapMarkerKind, SettingIcon,
 };
 
+static DB_LOGO_PNG: &[u8] = include_bytes!("../../assets/db_logo.png");
+
+fn load_db_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let img = image::load_from_memory(DB_LOGO_PNG).ok()?.into_rgba8();
+    let (w, h) = img.dimensions();
+    let color_img =
+        egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw());
+    Some(ctx.load_texture("db_brand_logo", color_img, egui::TextureOptions::LINEAR))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavTab {
     Home,
@@ -55,12 +72,6 @@ enum NavTab {
 enum MyHeroesMode {
     Favorites,
     Ignored,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DraftPickTarget {
-    Enemies,
-    Allies,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +127,7 @@ enum CoachAction {
     SampleToast(AlertCategory),
     ShowCustomToast(OverlayToast),
     ShowSkillPill(String, String),
+    TestMinimapMarkers,
     NotifyAudio(CueTone, String),
     PlayVoiceSample(VoiceNarrator, i32, i32),
 }
@@ -134,14 +146,18 @@ struct LiveCoachCore {
     hide_build: bool,
     hide_neutral: bool,
     overlay_pos: OverlayPosition,
+    map_wards_enabled: bool,
+    minimap_on_left: bool,
+    minimap_large: bool,
     alert_prefs: AlertPrefs,
-    manual_allies: Vec<String>,
-    manual_enemies: Vec<String>,
     preview_hero_key: String,
 
     alert_dispatch: NotificationDispatch,
+    ward_advisor: WardAdvisor,
+    vision: VisionTracker,
     skill_advisor: SkillAdvisor,
     notified_item_afford: HashSet<String>,
+    notified_start_gold: bool,
     simulator: MatchSimulator,
     roshan: RoshanTracker,
     last_match_id: String,
@@ -150,19 +166,24 @@ struct LiveCoachCore {
     latest_state: Option<NormalizedGameState>,
     latest_snapshot: Option<CoachSnapshot>,
     latest_build: Option<LiveBuildPlan>,
+    pending_ui_role: Option<Role>,
+    pending_open_app: bool,
 }
 
 impl LiveCoachCore {
     fn new(shared_gsi: Arc<SharedGsiState>, meta: Arc<MetaService>) -> Self {
-        let overlay = OverlayController::new();
+        let audio = AudioEngine::new();
+        let overlay = OverlayController::new(audio.clone());
         overlay.set_position(OverlayPosition::TopCenter);
         overlay.set_toasts_enabled(true);
         overlay.set_hud_enabled(true);
+        overlay.set_audio_mode(AudioMode::Chime);
+        overlay.set_minimap_config(true, false, true);
 
         Self {
             shared_gsi,
             meta,
-            audio: AudioEngine::new(),
+            audio,
             overlay,
             role: Role::Carry,
             audio_mode: AudioMode::Chime,
@@ -172,13 +193,17 @@ impl LiveCoachCore {
             hide_build: false,
             hide_neutral: false,
             overlay_pos: OverlayPosition::TopCenter,
+            map_wards_enabled: true,
+            minimap_on_left: true,
+            minimap_large: false,
             alert_prefs: AlertPrefs::default(),
-            manual_allies: Vec::new(),
-            manual_enemies: Vec::new(),
             preview_hero_key: "juggernaut".to_string(),
             alert_dispatch: NotificationDispatch::default(),
+            ward_advisor: WardAdvisor::default(),
+            vision: VisionTracker::default(),
             skill_advisor: SkillAdvisor::default(),
             notified_item_afford: HashSet::new(),
+            notified_start_gold: false,
             simulator: MatchSimulator::default(),
             roshan: RoshanTracker::default(),
             last_match_id: String::new(),
@@ -186,6 +211,8 @@ impl LiveCoachCore {
             latest_state: None,
             latest_snapshot: None,
             latest_build: None,
+            pending_ui_role: None,
+            pending_open_app: false,
         }
     }
 
@@ -218,24 +245,24 @@ impl LiveCoachCore {
         let mut allies = state
             .map(|s| s.draft.allied_picks.clone())
             .unwrap_or_default();
-        for a in &self.manual_allies {
+        for det in self.vision.detected_allies() {
             if !allies
                 .iter()
-                .any(|x| normalize_hero_key(x) == normalize_hero_key(a))
+                .any(|x| normalize_hero_key(x) == normalize_hero_key(&det))
             {
-                allies.push(a.clone());
+                allies.push(det);
             }
         }
 
         let mut enemies = state
             .map(|s| s.draft.enemy_picks.clone())
             .unwrap_or_default();
-        for e in &self.manual_enemies {
+        for det in self.vision.detected_enemies() {
             if !enemies
                 .iter()
-                .any(|x| normalize_hero_key(x) == normalize_hero_key(e))
+                .any(|x| normalize_hero_key(x) == normalize_hero_key(&det))
             {
-                enemies.push(e.clone());
+                enemies.push(det);
             }
         }
         (allies, enemies)
@@ -243,14 +270,13 @@ impl LiveCoachCore {
 
     fn trigger_roshan_killed(&mut self, clock_time: i32) {
         self.roshan.mark_killed(clock_time);
-        self.audio
-            .notify(self.audio_mode, CueTone::Timing, "Рошан убит. Аегис на 5 минут.");
         self.overlay.show_toast(OverlayToast {
             category_tag: AlertCategory::Roshan.badge().to_string(),
             title: "Рошан убит · Аегис 5:00".to_string(),
             severity: TipSeverity::Timing,
             duration: Duration::from_secs(6),
             icon: self.meta.request_item_icon("aegis"),
+            sound: Some((CueTone::Timing, "Рошан убит. Аегис на 5 минут.".to_string())),
         });
     }
 
@@ -274,6 +300,13 @@ impl LiveCoachCore {
             }
             "ТЕРЗАТЕЛЬ" => self.meta.request_item_icon("aghanims_shard"),
             "РОШАН" | "АЕГИС" => self.meta.request_item_icon("aegis"),
+            "ВАРДЫ" => {
+                if title.contains("Sentry") {
+                    self.meta.request_item_icon("ward_sentry")
+                } else {
+                    self.meta.request_item_icon("ward_observer")
+                }
+            }
             "ДРАФТ" => hero_fallback
                 .filter(|s| !s.is_empty())
                 .and_then(|k| self.meta.request_hero_icon(k))
@@ -318,6 +351,24 @@ impl LiveCoachCore {
                 CueTone::Warning,
                 self.meta.request_item_icon("aegis"),
             ),
+            AlertCategory::Ward => {
+                let title = if self.role == Role::Mid {
+                    "Поставь Observer Ward: Руна мида"
+                } else {
+                    "Купи Sentry Ward и поставь: Утёс у реки"
+                };
+                let icon_key = if self.role == Role::Mid {
+                    "ward_observer"
+                } else {
+                    "ward_sentry"
+                };
+                (
+                    title,
+                    TipSeverity::Timing,
+                    CueTone::Timing,
+                    self.meta.request_item_icon(icon_key),
+                )
+            }
             AlertCategory::Draft => (
                 "Драфт: возьми Sven против PL",
                 TipSeverity::Timing,
@@ -337,21 +388,40 @@ impl LiveCoachCore {
             severity: sev,
             duration: Duration::from_secs(6),
             icon,
+            sound: Some((tone, title.to_string())),
         });
-        self.audio.notify(self.audio_mode, tone, title);
     }
 
-    fn dispatch_live_alerts(&mut self, state: &NormalizedGameState, build: Option<&LiveBuildPlan>) {
+    fn dispatch_live_alerts(
+        &mut self,
+        state: &NormalizedGameState,
+        build: Option<&LiveBuildPlan>,
+        enemies_5v5: &[String],
+    ) {
+        if self.alert_prefs.hero_alerts && !self.notified_start_gold {
+            if let Some(gold_msg) = evaluate_starting_gold_advice(state, self.role, enemies_5v5) {
+                self.notified_start_gold = true;
+                self.overlay.show_toast(OverlayToast {
+                    category_tag: "СТАРТ".to_string(),
+                    title: gold_msg.clone(),
+                    severity: TipSeverity::Timing,
+                    duration: Duration::from_secs(7),
+                    icon: self.meta.request_item_icon("tango"),
+                    sound: Some((CueTone::Timing, gold_msg)),
+                });
+            }
+        }
+
         if self.alert_prefs.roshan {
             if let Some(rosh_alert) = self.roshan.sync_from_gsi(state) {
-                self.audio
-                    .notify(self.audio_mode, rosh_alert.tone, &rosh_alert.title);
+                let spoken = rosh_alert.title.clone();
                 self.overlay.show_toast(OverlayToast {
                     category_tag: rosh_alert.category.badge().to_string(),
                     title: rosh_alert.title,
                     severity: rosh_alert.severity,
                     duration: rosh_alert.duration,
                     icon: self.meta.request_item_icon("aegis"),
+                    sound: Some((rosh_alert.tone, spoken)),
                 });
             }
         }
@@ -361,6 +431,23 @@ impl LiveCoachCore {
                 let ab_icon = self.meta.request_ability_icon_sync(&ability_key);
                 self.overlay.show_skill_pill(&skill_name, ab_icon);
             }
+        }
+
+        let ward_alert = self
+            .ward_advisor
+            .evaluate(state, self.role, self.map_wards_enabled);
+        if let Some(wa) = ward_alert {
+            let tag = wa.category.badge();
+            let icon = self.resolve_toast_icon(tag, &wa.title, None);
+            let spoken = wa.title.clone();
+            self.overlay.show_toast(OverlayToast {
+                category_tag: tag.to_string(),
+                title: wa.title,
+                severity: wa.severity,
+                duration: wa.duration,
+                icon,
+                sound: Some((wa.tone, spoken)),
+            });
         }
 
         let alerts = self.alert_dispatch.collect_alerts(
@@ -375,18 +462,20 @@ impl LiveCoachCore {
             self.preview_hero_key.as_str()
         };
         for alert in alerts {
-            self.audio.notify(self.audio_mode, alert.tone, &alert.title);
             let tag = alert.category.badge();
             let icon = self.resolve_toast_icon(tag, &alert.title, Some(hero_fallback));
+            let spoken = alert.title.clone();
             self.overlay.show_toast(OverlayToast {
                 category_tag: tag.to_string(),
                 title: alert.title,
                 severity: alert.severity,
                 duration: alert.duration,
                 icon,
+                sound: Some((alert.tone, spoken)),
             });
         }
 
+        // Counter items are surfaced silently under ★ above the build interface (no voice alert).
         if self.alert_prefs.hero_alerts && state.phase() == MatchPhase::InProgress {
             if let Some(next_item) = build.and_then(|b| b.next_item.as_ref()) {
                 if next_item.cost >= 2000
@@ -395,13 +484,13 @@ impl LiveCoachCore {
                 {
                     self.notified_item_afford.insert(next_item.key.clone());
                     let title = format!("Хватает на {} ({} з.)", next_item.name, next_item.cost);
-                    self.audio.notify(self.audio_mode, CueTone::Info, &title);
                     self.overlay.show_toast(OverlayToast {
                         category_tag: "СБОРКА".to_string(),
-                        title,
+                        title: title.clone(),
                         severity: TipSeverity::Neutral,
                         duration: Duration::from_secs(5),
                         icon: self.meta.request_item_icon(&next_item.key),
+                        sound: Some((CueTone::Info, title)),
                     });
                 }
             }
@@ -523,9 +612,9 @@ impl LiveCoachCore {
                         .take(5)
                         .map(|it| BoardBuildItem {
                             label: if it.cost > 0 {
-                                format!("{} · {} з.", it.name, it.cost)
+                                format!("{} · {} з. · {}", it.name, it.cost, it.target_time_label)
                             } else {
-                                it.name.clone()
+                                format!("{} · {}", it.name, it.target_time_label)
                             },
                             owned: false,
                             highlighted: b
@@ -547,6 +636,10 @@ impl LiveCoachCore {
                         .map(|t| BoardThreatItem {
                             title: t.title.clone(),
                             tag: t.tag.clone(),
+                            icon: self
+                                .meta
+                                .cached_hero_portrait_if_ready(&t.hero_key)
+                                .or_else(|| self.meta.request_hero_icon(&t.hero_key)),
                         })
                         .collect()
                 })
@@ -627,9 +720,9 @@ impl LiveCoachCore {
                         label: if it.owned {
                             format!("Есть: {}", it.name)
                         } else if it.cost > 0 {
-                            format!("{} · {} з.", it.name, it.cost)
+                            format!("{} · {} з. · {}", it.name, it.cost, it.target_time_label)
                         } else {
-                            it.name.clone()
+                            format!("{} · {}", it.name, it.target_time_label)
                         },
                         owned: it.owned,
                         highlighted: !it.owned
@@ -689,6 +782,10 @@ impl LiveCoachCore {
                     .map(|t| BoardThreatItem {
                         title: t.title.clone(),
                         tag: t.tag.clone(),
+                        icon: self
+                            .meta
+                            .cached_hero_portrait_if_ready(&t.hero_key)
+                            .or_else(|| self.meta.request_hero_icon(&t.hero_key)),
                     })
                     .collect()
             })
@@ -716,6 +813,201 @@ impl LiveCoachCore {
             threats,
             hide_build: self.hide_build,
             hide_neutral: self.hide_neutral,
+        });
+    }
+
+    fn sync_build_window(
+        &self,
+        state: Option<&NormalizedGameState>,
+        build: Option<&LiveBuildPlan>,
+    ) {
+        let Some((st, plan)) = state.zip(build) else {
+            self.overlay.update_build_window(BuildWindowData::default());
+            return;
+        };
+        if self.hide_build || !st.is_in_match() || st.phase() == MatchPhase::PostGame {
+            self.overlay.update_build_window(BuildWindowData::default());
+            return;
+        }
+
+        let items: Vec<BuildWindowItem> = plan
+            .core_path
+            .iter()
+            .take(5)
+            .map(|it| BuildWindowItem {
+                name: it.name.clone(),
+                cost: it.cost,
+                target_time: it.target_time_label.clone(),
+                owned: it.owned,
+                affordable: !it.owned && it.cost > 0 && st.player.gold >= it.cost,
+                is_counter: false,
+                icon: self.meta.request_item_icon(&it.key),
+            })
+            .collect();
+
+        // Populate ★ starred silent counter items ABOVE the core strip (never during Start 600g stage)
+        let mut counters: Vec<BuildCounterPin> = Vec::new();
+        if plan.stage != MatchBuildStage::Start {
+            for adv in &plan.counter_advices {
+                let name = self
+                    .meta
+                    .db
+                    .lock()
+                    .ok()
+                    .map(|db| db.item_display_name(&adv.item_key))
+                    .unwrap_or_else(|| format_item_name(&adv.item_key));
+                let cost = self
+                    .meta
+                    .db
+                    .lock()
+                    .ok()
+                    .map(|db| db.item_cost(&adv.item_key))
+                    .unwrap_or(0);
+                if !counters.iter().any(|c| c.name == name) {
+                    counters.push(BuildCounterPin {
+                        name,
+                        vs_hero: adv.vs_hero.clone(),
+                        cost,
+                        owned: false,
+                        affordable: cost > 0 && st.player.gold >= cost,
+                        icon: self.meta.request_item_icon(&adv.item_key),
+                    });
+                }
+            }
+            for sit in &plan.situational {
+                if !counters.iter().any(|c| c.name == sit.name) {
+                    counters.push(BuildCounterPin {
+                        name: sit.name.clone(),
+                        vs_hero: sit.vs_label.clone(),
+                        cost: sit.cost,
+                        owned: sit.owned,
+                        affordable: !sit.owned && sit.cost > 0 && st.player.gold >= sit.cost,
+                        icon: self.meta.request_item_icon(&sit.key),
+                    });
+                }
+            }
+            counters.truncate(3);
+        }
+
+        self.overlay.update_build_window(BuildWindowData {
+            visible: true,
+            stage_tag: plan.stage.short_tag().to_string(),
+            role_label: self.role.label().to_string(),
+            counters,
+            items,
+        });
+    }
+
+    fn sync_minimap_overlay(&self, state: Option<&NormalizedGameState>) {
+        let in_match = state
+            .map(|s| matches!(s.phase(), MatchPhase::PreGame | MatchPhase::InProgress))
+            .unwrap_or(false);
+        if !in_match {
+            self.overlay.update_minimap(MinimapOverlayData::default());
+            return;
+        }
+
+        let ward_spots = self
+            .ward_advisor
+            .active_spots
+            .iter()
+            .map(|s| MinimapWardPin {
+                kind: s.kind,
+                u: s.u,
+                v: s.v,
+            })
+            .collect();
+
+        let missing_heroes = self
+            .vision
+            .missing_markers(&self.meta)
+            .into_iter()
+            .map(|m| MinimapMissingHeroPin {
+                hero_name: m.hero_name,
+                u: m.u,
+                v: m.v,
+                missing_secs: m.missing_secs,
+                icon: m.icon,
+            })
+            .collect();
+
+        let enemy_wards = self
+            .vision
+            .enemy_ward_markers()
+            .into_iter()
+            .map(|w| MinimapEnemyWardPin {
+                u: w.u,
+                v: w.v,
+                is_sentry: w.is_sentry,
+                remaining_secs: w.remaining_secs,
+            })
+            .collect();
+
+        let (_, enemies_5v5) = self.combined_5v5(state);
+        let dead_enemies: Vec<String> = state
+            .map(|st| {
+                let my_team = st.my_team_id();
+                st.spectator_heroes
+                    .iter()
+                    .filter(|sh| {
+                        let is_enemy = my_team.map(|mt| sh.team != mt).unwrap_or(sh.team == 3);
+                        is_enemy && !sh.hero.alive && !sh.hero.name.is_empty()
+                    })
+                    .map(|sh| sh.hero.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut enemy_strip: Vec<MinimapEnemyStripPin> = self
+            .vision
+            .enemy_presence_strip(&enemies_5v5, &dead_enemies, &self.meta)
+            .into_iter()
+            .map(|ep| MinimapEnemyStripPin {
+                hero_name: ep.hero_name,
+                status: match ep.status {
+                    EnemyPresenceStatus::Visible => EnemyPresenceStatusKind::Visible,
+                    EnemyPresenceStatus::Missing(_) => EnemyPresenceStatusKind::Missing,
+                    EnemyPresenceStatus::Unknown => EnemyPresenceStatusKind::Unknown,
+                },
+                missing_secs: match ep.status {
+                    EnemyPresenceStatus::Missing(s) => s,
+                    _ => 0,
+                },
+                icon: ep.icon,
+                scanning: false,
+            })
+            .collect();
+
+        while enemy_strip.len() < 5 {
+            enemy_strip.push(MinimapEnemyStripPin {
+                hero_name: "?".to_string(),
+                status: EnemyPresenceStatusKind::Unknown,
+                missing_secs: 0,
+                icon: None,
+                scanning: true,
+            });
+        }
+
+        self.overlay.update_minimap(MinimapOverlayData {
+            in_match: true,
+            ward_spots,
+            missing_heroes,
+            enemy_wards,
+            enemy_strip,
+        });
+    }
+
+    fn sync_menu_overlay(&self, state: Option<&NormalizedGameState>) {
+        let in_match = state.map(|s| s.is_in_match()).unwrap_or(false);
+        let live_dot = if state.is_some() {
+            [68, 186, 130, 255]
+        } else {
+            [224, 70, 94, 255]
+        };
+        self.overlay.update_menu(MenuOverlayData {
+            visible: !in_match,
+            role: self.role,
+            live_dot,
         });
     }
 
@@ -750,12 +1042,30 @@ impl LiveCoachCore {
                     } else {
                         AudioMode::Muted
                     };
-                    self.overlay
-                        .set_audio_muted(self.audio_mode == AudioMode::Muted);
+                    self.overlay.set_audio_mode(self.audio_mode);
                     if self.audio_mode != AudioMode::Muted {
                         self.audio
                             .notify(self.audio_mode, CueTone::Info, "Звук включён");
                     }
+                }
+                HotkeyEvent::MenuSelectRole(r) => {
+                    self.role = r;
+                    self.pending_ui_role = Some(r);
+                    self.audio.notify(
+                        self.audio_mode,
+                        CueTone::Info,
+                        &format!("Выбрана роль: {}", r.label()),
+                    );
+                }
+                HotkeyEvent::MenuOpenApp => {
+                    self.pending_open_app = true;
+                }
+                HotkeyEvent::MenuStartSimMatch => {
+                    self.apply_action(CoachAction::StartMatchSim(158));
+                }
+                HotkeyEvent::MenuToggleBoard => {
+                    self.board_visible = !self.board_visible;
+                    self.overlay.set_board_visible(self.board_visible);
                 }
             }
         }
@@ -765,8 +1075,11 @@ impl LiveCoachCore {
                 self.last_match_id = st.map.matchid.clone();
                 self.roshan.reset();
                 self.alert_dispatch.reset();
+                self.ward_advisor.reset();
+                self.vision.reset();
                 self.skill_advisor.reset();
                 self.notified_item_afford.clear();
+                self.notified_start_gold = false;
             }
             if !st.hero.name.is_empty() || st.hero.id > 0 {
                 let hero_id = if st.hero.id > 0 {
@@ -784,6 +1097,15 @@ impl LiveCoachCore {
                 }
             }
         }
+
+        let (_, pre_enemies) = self.combined_5v5(current_state.as_ref());
+        self.vision.update(
+            current_state.as_ref(),
+            &pre_enemies,
+            self.minimap_on_left,
+            self.minimap_large,
+            &self.meta,
+        );
 
         let coach_snapshot = current_state
             .as_ref()
@@ -804,7 +1126,7 @@ impl LiveCoachCore {
 
         if let Some(ref st) = current_state {
             if st.is_in_match() {
-                self.dispatch_live_alerts(st, live_build.as_ref());
+                self.dispatch_live_alerts(st, live_build.as_ref(), &enemies_5v5);
             }
         }
 
@@ -814,6 +1136,9 @@ impl LiveCoachCore {
             coach_snapshot.as_ref(),
             live_build.as_ref(),
         );
+        self.sync_build_window(current_state.as_ref(), live_build.as_ref());
+        self.sync_minimap_overlay(current_state.as_ref());
+        self.sync_menu_overlay(current_state.as_ref());
 
         self.latest_state = current_state;
         self.latest_snapshot = coach_snapshot;
@@ -825,11 +1150,16 @@ impl LiveCoachCore {
             CoachAction::StartMatchSim(t) => {
                 self.roshan.reset();
                 self.alert_dispatch.reset();
+                self.ward_advisor.reset();
+                self.vision.reset();
                 self.notified_item_afford.clear();
+                self.notified_start_gold = false;
                 self.simulator.start_match(t);
             }
             CoachAction::StartDraftSim => {
                 self.alert_dispatch.reset();
+                self.ward_advisor.reset();
+                self.notified_start_gold = false;
                 self.simulator.start_draft();
             }
             CoachAction::StopSim => {
@@ -837,6 +1167,8 @@ impl LiveCoachCore {
             }
             CoachAction::ResetTimers => {
                 self.alert_dispatch.reset();
+                self.ward_advisor.reset();
+                self.notified_start_gold = false;
             }
             CoachAction::TriggerRoshan(clock) => {
                 self.trigger_roshan_killed(clock);
@@ -862,6 +1194,11 @@ impl LiveCoachCore {
             CoachAction::ShowSkillPill(sk, ab_key) => {
                 let ab_icon = self.meta.request_ability_icon_sync(&ab_key);
                 self.overlay.show_skill_pill(&sk, ab_icon);
+            }
+            CoachAction::TestMinimapMarkers => {
+                self.vision.inject_test_visible_hero("lion", 0.72, 0.28);
+                self.vision.inject_test_missing_hero("nevermore", 0.48, 0.46, 12);
+                self.vision.inject_test_ward(0.38, 0.41, false);
             }
             CoachAction::NotifyAudio(tone, msg) => {
                 self.audio.notify(self.audio_mode, tone, &msg);
@@ -948,10 +1285,8 @@ pub struct DotaBusterApp {
     meta_search: String,
     selected_meta_hero_id: u32,
 
-    draft_target: DraftPickTarget,
-    manual_allies: Vec<String>,
-    manual_enemies: Vec<String>,
-    hero_filter: String,
+    vision_detected_allies: Vec<String>,
+    vision_detected_enemies: Vec<String>,
     hero_pool_prefs: HeroPoolPrefs,
     my_heroes_mode: MyHeroesMode,
     my_heroes_role: Role,
@@ -964,6 +1299,7 @@ pub struct DotaBusterApp {
     sim_active: bool,
     roshan_killed_at_clock: Option<i32>,
 
+    db_logo_tex: Option<egui::TextureHandle>,
     item_textures: HashMap<String, egui::TextureHandle>,
     pending_actions: Vec<CoachAction>,
 
@@ -978,6 +1314,7 @@ impl DotaBusterApp {
             *guard = Some(cc.egui_ctx.clone());
         }
         apply_visual_style(&cc.egui_ctx);
+        let db_logo_tex = load_db_logo_texture(&cc.egui_ctx);
 
         let meta = Arc::new(MetaService::new(cc.egui_ctx.clone()));
         let steam_diag = scan_steam_environment(DEFAULT_GSI_PORT);
@@ -1037,10 +1374,8 @@ impl DotaBusterApp {
             meta_build_role: Role::Carry,
             meta_search: String::new(),
             selected_meta_hero_id: 8,
-            draft_target: DraftPickTarget::Enemies,
-            manual_allies: Vec::new(),
-            manual_enemies: Vec::new(),
-            hero_filter: String::new(),
+            vision_detected_allies: Vec::new(),
+            vision_detected_enemies: Vec::new(),
             hero_pool_prefs: HeroPoolPrefs::load_from_disk(),
             my_heroes_mode: MyHeroesMode::Favorites,
             my_heroes_role: Role::Carry,
@@ -1052,6 +1387,7 @@ impl DotaBusterApp {
             auto_switched_to_match: false,
             sim_active: false,
             roshan_killed_at_clock: None,
+            db_logo_tex,
             item_textures: HashMap::new(),
             pending_actions: Vec::new(),
             manual_dota_path,
@@ -1101,24 +1437,24 @@ impl DotaBusterApp {
         let mut allies = state
             .map(|s| s.draft.allied_picks.clone())
             .unwrap_or_default();
-        for a in &self.manual_allies {
+        for det in &self.vision_detected_allies {
             if !allies
                 .iter()
-                .any(|x| normalize_hero_key(x) == normalize_hero_key(a))
+                .any(|x| normalize_hero_key(x) == normalize_hero_key(det))
             {
-                allies.push(a.clone());
+                allies.push(det.clone());
             }
         }
 
         let mut enemies = state
             .map(|s| s.draft.enemy_picks.clone())
             .unwrap_or_default();
-        for e in &self.manual_enemies {
+        for det in &self.vision_detected_enemies {
             if !enemies
                 .iter()
-                .any(|x| normalize_hero_key(x) == normalize_hero_key(e))
+                .any(|x| normalize_hero_key(x) == normalize_hero_key(det))
             {
-                enemies.push(e.clone());
+                enemies.push(det.clone());
             }
         }
         (allies, enemies)
@@ -1168,13 +1504,18 @@ impl DotaBusterApp {
 
 impl eframe::App for DotaBusterApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let (current_state, coach_snapshot, live_build, prev_board, prev_hud, prev_audio) =
-            if let Ok(core) = self.coach_core.lock() {
+        let (current_state, coach_snapshot, live_build, prev_board, prev_hud, prev_audio, menu_role, open_app) =
+            if let Ok(mut core) = self.coach_core.lock() {
                 self.board_visible = core.board_visible;
                 self.overlay_hud = core.overlay_hud;
                 self.audio_mode = core.audio_mode;
                 self.sim_active = core.simulator.active;
                 self.roshan_killed_at_clock = core.roshan.killed_at_clock;
+                self.vision_detected_allies = core.vision.detected_allies();
+                self.vision_detected_enemies = core.vision.detected_enemies();
+                let mr = core.pending_ui_role.take();
+                let oa = core.pending_open_app;
+                core.pending_open_app = false;
                 (
                     core.latest_state.clone(),
                     core.latest_snapshot.clone(),
@@ -1182,10 +1523,30 @@ impl eframe::App for DotaBusterApp {
                     core.board_visible,
                     core.overlay_hud,
                     core.audio_mode,
+                    mr,
+                    oa,
                 )
             } else {
-                (None, None, None, self.board_visible, self.overlay_hud, self.audio_mode)
+                (
+                    None,
+                    None,
+                    None,
+                    self.board_visible,
+                    self.overlay_hud,
+                    self.audio_mode,
+                    None,
+                    false,
+                )
             };
+
+        if let Some(r) = menu_role {
+            self.select_role(r);
+        }
+        if open_app {
+            self.tab = NavTab::Draft;
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+        }
 
         if self.sim_active {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -1333,13 +1694,19 @@ impl eframe::App for DotaBusterApp {
             core.overlay_pos = self.overlay_pos;
             core.hide_build = !self.build_above_inventory;
             core.hide_neutral = !self.neutral_tips_enabled;
+            core.map_wards_enabled = self.map_wards_enabled;
+            core.minimap_on_left = self.minimap_on_left;
+            core.minimap_large = self.minimap_large;
             core.alert_prefs = self.alert_prefs.clone();
-            core.manual_allies = self.manual_allies.clone();
-            core.manual_enemies = self.manual_enemies.clone();
             core.preview_hero_key = ui_preview_hero;
 
             core.overlay.set_toasts_enabled(self.overlay_toasts);
             core.overlay.set_position(self.overlay_pos);
+            core.overlay.set_minimap_config(
+                self.minimap_on_left,
+                self.minimap_large,
+                self.map_wards_enabled,
+            );
 
             if self.overlay_scale_pct != self.synced_scale_pct
                 || self.overlay_opacity_pct != self.synced_opacity_pct
@@ -1367,8 +1734,7 @@ impl eframe::App for DotaBusterApp {
 
             if self.audio_mode != prev_audio {
                 core.audio_mode = self.audio_mode;
-                core.overlay
-                    .set_audio_muted(self.audio_mode == AudioMode::Muted);
+                core.overlay.set_audio_mode(self.audio_mode);
             }
             if self.overlay_hud != prev_hud {
                 core.overlay_hud = self.overlay_hud;
@@ -1419,7 +1785,7 @@ impl DotaBusterApp {
                 None => (palette::GOLD, "Нужно подключение".to_string()),
             };
 
-            draw_brand_emblem(ui, 24.0, dot_color);
+            draw_brand_emblem(ui, 26.0, dot_color, self.db_logo_tex.as_ref());
             ui.label(
                 RichText::new("DotaBuster")
                     .font(heading_font(16.0))
@@ -1698,6 +2064,7 @@ impl DotaBusterApp {
                                                 severity: s.tip.severity,
                                                 duration: Duration::from_secs(6),
                                                 icon: None,
+                                                sound: Some((CueTone::Info, s.tip.headline.clone())),
                                             },
                                         ));
                                     }
@@ -1893,7 +2260,7 @@ impl DotaBusterApp {
                 });
             }
 
-            // RIGHT COLUMN: Role Switch + Top Meta (exact Bento row & bottom parity)
+            // RIGHT COLUMN: Role Switch + Top Meta (exact Bento row & bottom parity; In-game Main Menu overlay also synced)
             {
                 let ui = &mut cols[1];
                 ui.spacing_mut().item_spacing.y = 6.0;
@@ -1906,11 +2273,23 @@ impl DotaBusterApp {
                         |ui| {
                             ui.set_width(avail_w);
                             ui.set_height(106.0);
-                            ui.label(
-                                RichText::new("РОЛЬ НА ИГРУ")
-                                    .size(11.0)
-                                    .color(palette::MUTED),
-                            );
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("РОЛЬ НА ИГРУ")
+                                        .size(11.0)
+                                        .color(palette::MUTED),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new("Оверлей в меню Dota 2 активен")
+                                                .size(10.5)
+                                                .color(palette::GREEN),
+                                        );
+                                    },
+                                );
+                            });
                             ui.add_space(5.0);
 
                             ui.columns(5, |rcols| {
@@ -2281,17 +2660,7 @@ impl DotaBusterApp {
                 let detail = self.meta.db.lock().ok().and_then(|db| {
                     let hero = db.find_hero_by_id(self.selected_meta_hero_id)?.clone();
                     let plan = resolve_role_build_stages(&hero.key, hero.id, selected_role, &db);
-                    let resolve = |keys: &[String]| -> Vec<(String, String, i32)> {
-                        keys.iter()
-                            .map(|k| (k.clone(), db.item_display_name(k), db.item_cost(k)))
-                            .collect()
-                    };
-                    let stages = (
-                        resolve(&plan.start_items),
-                        resolve(&plan.early_items),
-                        resolve(&plan.mid_items),
-                        resolve(&plan.late_items),
-                    );
+                    let stages = plan.resolve_timed_stages(selected_role, &db);
                     Some((hero, stages))
                 });
 
@@ -2433,14 +2802,14 @@ impl DotaBusterApp {
         }
 
         ui.columns(2, |cols| {
-            // LEFT: 5v5 Team Builder
+            // LEFT: Auto-detected 5v5 Draft + Enemy Threats
             {
                 let ui = &mut cols[0];
                 card_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("СОСТАВЫ И ДРАФТ")
+                            RichText::new("АВТООПРЕДЕЛЕНИЕ ДРАФТА")
                                 .size(11.0)
                                 .color(palette::MUTED),
                         );
@@ -2452,6 +2821,7 @@ impl DotaBusterApp {
                                     severity: TipSeverity::Timing,
                                     duration: Duration::from_secs(6),
                                     icon: None,
+                                    sound: Some((CueTone::Info, advice.strategy_headline.clone())),
                                 }));
                             }
                             if pill_button(ui, "Тест драфта", false).clicked() {
@@ -2469,227 +2839,133 @@ impl DotaBusterApp {
                         }
                     });
 
-                    ui.add_space(10.0);
-
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(format!("Союзники ({}/4):", combined_allies.len()))
-                                .size(11.5)
-                                .color(palette::BLUE),
-                        );
-                        if combined_allies.is_empty() {
-                            ui.label(
-                                RichText::new("не указаны")
-                                    .size(11.5)
-                                    .color(palette::SUBTLE),
-                            );
-                        } else {
-                            for a in &combined_allies {
-                                let from_gsi = gsi_allies.contains(a);
-                                let lbl = if from_gsi {
-                                    format_hero_name(a)
-                                } else {
-                                    format!("{} ×", format_hero_name(a))
-                                };
-                                if pill_button(ui, &lbl, false).clicked() && !from_gsi {
-                                    self.manual_allies.retain(|x| x != a);
-                                }
-                            }
-                        }
-                    });
-
-                    ui.add_space(4.0);
-
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(format!("Враги ({}/5):", combined_enemies.len()))
-                                .size(11.5)
-                                .color(palette::CRIMSON),
-                        );
-                        if combined_enemies.is_empty() {
-                            ui.label(
-                                RichText::new("не указаны")
-                                    .size(11.5)
-                                    .color(palette::SUBTLE),
-                            );
-                        } else {
-                            for e in &combined_enemies {
-                                let from_gsi = gsi_enemies.contains(e);
-                                let lbl = if from_gsi {
-                                    format_hero_name(e)
-                                } else {
-                                    format!("{} ×", format_hero_name(e))
-                                };
-                                if pill_button(ui, &lbl, true).clicked() && !from_gsi {
-                                    self.manual_enemies.retain(|x| x != e);
-                                }
-                            }
-                        }
-                    });
-
                     ui.add_space(8.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if pill_button(
-                            ui,
-                            "Добавить: Врагов",
-                            self.draft_target == DraftPickTarget::Enemies,
-                        )
-                        .clicked()
-                        {
-                            self.draft_target = DraftPickTarget::Enemies;
-                        }
-                        if pill_button(
-                            ui,
-                            "Добавить: Союзников",
-                            self.draft_target == DraftPickTarget::Allies,
-                        )
-                        .clicked()
-                        {
-                            self.draft_target = DraftPickTarget::Allies;
-                        }
-                        if (!self.manual_enemies.is_empty() || !self.manual_allies.is_empty())
-                            && pill_button(ui, "Очистить", false).clicked()
-                        {
-                            self.manual_enemies.clear();
-                            self.manual_allies.clear();
-                        }
-                    });
-
-                    ui.add_space(6.0);
-                    let search_w = ui.available_width();
-                    stylish_search_box(
+                    status_chip(
                         ui,
-                        &mut self.hero_filter,
-                        "Поиск среди всех героев Dota 2...",
-                        search_w,
+                        "Драфт считывается автоматически (GSI + экран Dota 2)",
+                        palette::GREEN,
                     );
-                    ui.add_space(8.0);
-
-                    let q = self.hero_filter.trim().to_ascii_lowercase();
-                    let mut hero_choices: Vec<(String, String)> = self
-                        .meta
-                        .db
-                        .lock()
-                        .ok()
-                        .filter(|db| !db.heroes.is_empty())
-                        .map(|db| {
-                            db.heroes
-                                .iter()
-                                .filter(|h| hero_matches_search(&h.key, &h.name, &q))
-                                .map(|h| (h.key.clone(), h.name.clone()))
-                                .collect()
-                        })
-                        .unwrap_or_else(|| {
-                            ALL_HEROES
-                                .iter()
-                                .filter(|h| hero_matches_search(h.key, h.name, &q))
-                                .map(|h| (h.key.to_string(), h.name.to_string()))
-                                .collect()
-                        });
-                    hero_choices.sort_by(|a, b| a.1.cmp(&b.1));
+                    ui.add_space(10.0);
 
                     ui.label(
-                        RichText::new(format!("Доступно героев: {}", hero_choices.len()))
-                            .size(10.5)
-                            .color(palette::SUBTLE),
+                        RichText::new(format!("СОЮЗНИКИ ({}/5)", combined_allies.len()))
+                            .size(11.0)
+                            .color(palette::BLUE),
                     );
                     ui.add_space(4.0);
-
-                    egui::ScrollArea::vertical()
-                        .id_salt("draft_hero_picker_scroll")
-                        .max_height(265.0)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            let max_x = ui.max_rect().right();
-                            let font_id = FontId::proportional(11.5);
-                            let mut idx = 0usize;
-                            while idx < hero_choices.len() {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    let row_start_x = ui.cursor().left();
-                                    while idx < hero_choices.len() {
-                                        let (ref hkey, ref hname) = hero_choices[idx];
-                                        let galley = ui.fonts(|f| {
-                                            f.layout_no_wrap(
-                                                hname.clone(),
-                                                font_id.clone(),
-                                                palette::TEXT,
-                                            )
+                    if combined_allies.is_empty() {
+                        ui.label(
+                            RichText::new("Ожидаем пики союзников из Dota 2...")
+                                .size(11.5)
+                                .color(palette::SUBTLE),
+                        );
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            for a in &combined_allies {
+                                let src = if gsi_allies.contains(a) {
+                                    "GSI"
+                                } else {
+                                    "Экран"
+                                };
+                                egui::Frame::NONE
+                                    .fill(palette::CARD_ALT)
+                                    .stroke(Stroke::new(1.0_f32, palette::BORDER))
+                                    .corner_radius(CornerRadius::same(7))
+                                    .inner_margin(egui::Margin::symmetric(8, 4))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            hero_icon_widget(
+                                                ui,
+                                                &self.meta,
+                                                &mut self.item_textures,
+                                                a,
+                                                Vec2::new(24.0, 14.0),
+                                            );
+                                            ui.label(
+                                                RichText::new(format_hero_name(a))
+                                                    .size(11.5)
+                                                    .color(palette::TEXT),
+                                            );
+                                            ui.label(
+                                                RichText::new(src)
+                                                    .size(9.5)
+                                                    .color(palette::MUTED),
+                                            );
                                         });
-                                        let est_w = galley.size().x + 42.0;
-                                        let cursor_x = ui.cursor().left();
-                                        if cursor_x > row_start_x + 1.0 && cursor_x + est_w > max_x - 2.0 {
-                                            break;
-                                        }
-
-                                        let is_enemy = combined_enemies
-                                            .iter()
-                                            .any(|x| normalize_hero_key(x) == *hkey);
-                                        let is_ally = combined_allies
-                                            .iter()
-                                            .any(|x| normalize_hero_key(x) == *hkey);
-                                        let active = match self.draft_target {
-                                            DraftPickTarget::Enemies => is_enemy,
-                                            DraftPickTarget::Allies => is_ally,
-                                        };
-                                        if hero_pick_pill(
-                                            ui,
-                                            &self.meta,
-                                            &mut self.item_textures,
-                                            hkey,
-                                            hname,
-                                            active,
-                                        )
-                                        .clicked()
-                                        {
-                                            match self.draft_target {
-                                                DraftPickTarget::Enemies => {
-                                                    if let Some(pos) = self
-                                                        .manual_enemies
-                                                        .iter()
-                                                        .position(|x| normalize_hero_key(x) == *hkey)
-                                                    {
-                                                        self.manual_enemies.remove(pos);
-                                                    } else if !is_ally && self.manual_enemies.len() < 5
-                                                    {
-                                                        self.manual_enemies.push(hkey.clone());
-                                                    }
-                                                }
-                                                DraftPickTarget::Allies => {
-                                                    if let Some(pos) = self
-                                                        .manual_allies
-                                                        .iter()
-                                                        .position(|x| normalize_hero_key(x) == *hkey)
-                                                    {
-                                                        self.manual_allies.remove(pos);
-                                                    } else if !is_enemy
-                                                        && self.manual_allies.len() < 4
-                                                    {
-                                                        self.manual_allies.push(hkey.clone());
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        idx += 1;
-                                    }
-                                });
-                                if idx < hero_choices.len() {
-                                    ui.add_space(4.0);
-                                }
+                                    });
                             }
                         });
+                    }
+
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new(format!("ВРАГИ ({}/5)", combined_enemies.len()))
+                            .size(11.0)
+                            .color(palette::CRIMSON),
+                    );
+                    ui.add_space(4.0);
+                    if combined_enemies.is_empty() {
+                        ui.label(
+                            RichText::new("Пики врагов определятся автоматически при выборе или старте игры")
+                                .size(11.5)
+                                .color(palette::SUBTLE),
+                        );
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            for e in &combined_enemies {
+                                let src = if gsi_enemies.contains(e) {
+                                    "GSI"
+                                } else {
+                                    "Экран"
+                                };
+                                egui::Frame::NONE
+                                    .fill(Color32::from_rgba_unmultiplied(224, 70, 94, 34))
+                                    .stroke(Stroke::new(1.0_f32, palette::CRIMSON))
+                                    .corner_radius(CornerRadius::same(7))
+                                    .inner_margin(egui::Margin::symmetric(8, 4))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            hero_icon_widget(
+                                                ui,
+                                                &self.meta,
+                                                &mut self.item_textures,
+                                                e,
+                                                Vec2::new(24.0, 14.0),
+                                            );
+                                            ui.label(
+                                                RichText::new(format_hero_name(e))
+                                                    .size(11.5)
+                                                    .color(palette::TEXT),
+                                            );
+                                            ui.label(
+                                                RichText::new(src)
+                                                    .size(9.5)
+                                                    .color(palette::GOLD),
+                                            );
+                                        });
+                                    });
+                            }
+                        });
+                    }
                 });
 
-                if !advice.threats.is_empty() {
-                    ui.add_space(10.0);
-                    card_frame().show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(
-                            RichText::new("УГРОЗЫ И КОНТР-ПРЕДМЕТЫ")
-                                .size(11.0)
-                                .color(palette::MUTED),
+                ui.add_space(10.0);
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new("УГРОЗЫ ИХ ПИКА И КОНТР-ПРЕДМЕТЫ")
+                            .size(11.0)
+                            .color(palette::MUTED),
+                    );
+                    ui.add_space(6.0);
+                    if advice.threats.is_empty() {
+                        wrapped_text(
+                            ui,
+                            "Как только появятся вражеские герои, здесь и в «Доске тренера» в игре отобразятся их ключевые угрозы и контр-предметы.",
+                            11.5,
+                            palette::SUBTLE,
                         );
-                        ui.add_space(6.0);
+                    } else {
                         for th in &advice.threats {
                             ui.horizontal_wrapped(|ui| {
                                 status_chip(ui, &th.enemy_name, palette::CRIMSON);
@@ -2697,8 +2973,8 @@ impl DotaBusterApp {
                             });
                             ui.add_space(4.0);
                         }
-                    });
-                }
+                    }
+                });
             }
 
             // RIGHT: Ranked Hero Picks (Screenshot #11: strategy banner removed)
@@ -2874,6 +3150,12 @@ impl DotaBusterApp {
                         }
                         if accent_button(ui, "Драфт", false).clicked() {
                             self.send_sample_toast(AlertCategory::Draft);
+                        }
+                        if accent_button(ui, "Вард", false).clicked() {
+                            self.send_sample_toast(AlertCategory::Ward);
+                        }
+                        if accent_button(ui, "Метки карты", false).clicked() {
+                            self.pending_actions.push(CoachAction::TestMinimapMarkers);
                         }
                         if accent_button(ui, "Прокачка", false).clicked() {
                             self.pending_actions.push(CoachAction::ShowSkillPill(
@@ -3426,12 +3708,83 @@ impl DotaBusterApp {
                         );
                         ui.add_space(8.0);
 
+                        if !plan.situational.is_empty() && plan.stage != MatchBuildStage::Start {
+                            egui::Frame::NONE
+                                .fill(Color32::from_rgba_unmultiplied(230, 172, 78, 22))
+                                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(176, 134, 58)))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(egui::Margin::symmetric(9, 7))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(
+                                        RichText::new("★ ПРОТИВ ПИКА ВРАГОВ (тихо, без озвучки)")
+                                            .size(10.5)
+                                            .color(palette::GOLD),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        for it in plan.situational.iter().take(4) {
+                                            egui::Frame::NONE
+                                                .fill(if it.owned {
+                                                    Color32::from_rgb(24, 50, 38)
+                                                } else {
+                                                    Color32::from_rgb(42, 34, 24)
+                                                })
+                                                .stroke(Stroke::new(
+                                                    1.0_f32,
+                                                    if it.owned {
+                                                        palette::GREEN
+                                                    } else {
+                                                        palette::GOLD
+                                                    },
+                                                ))
+                                                .corner_radius(CornerRadius::same(6))
+                                                .inner_margin(egui::Margin::symmetric(7, 4))
+                                                .show(ui, |ui| {
+                                                    ui.horizontal(|ui| {
+                                                        item_icon_widget(
+                                                            ui,
+                                                            &self.meta,
+                                                            &mut self.item_textures,
+                                                            &it.key,
+                                                            Vec2::new(26.0, 19.0),
+                                                        );
+                                                        let lbl = if it.owned {
+                                                            format!("★ Есть: {}", it.name)
+                                                        } else if !it.vs_label.is_empty() {
+                                                            format!("★ {} · {}", it.name, it.vs_label)
+                                                        } else {
+                                                            format!("★ {}", it.name)
+                                                        };
+                                                        ui.label(
+                                                            RichText::new(lbl).size(11.5).color(
+                                                                if it.owned {
+                                                                    palette::GREEN
+                                                                } else {
+                                                                    palette::GOLD
+                                                                },
+                                                            ),
+                                                        );
+                                                    });
+                                                })
+                                                .response
+                                                .on_hover_text(
+                                                    plan.counter_advices
+                                                        .iter()
+                                                        .find(|c| c.item_key == it.key)
+                                                        .map(|c| c.message.as_str())
+                                                        .unwrap_or(it.reason.as_str()),
+                                                );
+                                        }
+                                    });
+                                });
+                            ui.add_space(8.0);
+                        }
+
                         if let Some(ref next) = plan.next_item {
                             let can_buy = next.cost > 0 && st.player.gold >= next.cost;
                             let border_col = if can_buy {
                                 palette::GREEN
-                            } else if next.is_counter_pick {
-                                palette::GOLD
                             } else {
                                 palette::BORDER_CRIMSON
                             };
@@ -3444,25 +3797,25 @@ impl DotaBusterApp {
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     ui.horizontal_wrapped(|ui| {
-                                            status_chip(
-                                                ui,
-                                                if can_buy {
-                                                    "МОЖНО КУПИТЬ"
-                                                } else {
-                                                    "СЛЕДУЮЩИЙ СЛОТ"
-                                                },
-                                                if can_buy {
-                                                    palette::GREEN
-                                                } else {
-                                                    palette::GOLD
-                                                },
-                                            );
+                                        status_chip(
+                                            ui,
+                                            if can_buy {
+                                                "МОЖНО КУПИТЬ"
+                                            } else {
+                                                "СЛЕДУЮЩИЙ СЛОТ"
+                                            },
+                                            if can_buy {
+                                                palette::GREEN
+                                            } else {
+                                                palette::GOLD
+                                            },
+                                        );
                                         item_icon_widget(
                                             ui,
                                             &self.meta,
                                             &mut self.item_textures,
                                             &next.key,
-                                            Vec2::new(26.0, 19.0),
+                                            Vec2::new(28.0, 20.0),
                                         );
                                         ui.label(
                                             RichText::new(&next.name)
@@ -3472,9 +3825,9 @@ impl DotaBusterApp {
                                         if next.cost > 0 {
                                             let gap = (next.cost - st.player.gold).max(0);
                                             let txt = if gap == 0 {
-                                                format!("{} з. (готово)", next.cost)
+                                                format!("{} з. (готово) · {}", next.cost, next.target_time_label)
                                             } else {
-                                                format!("{} з. (+{gap})", next.cost)
+                                                format!("{} з. (+{gap}) · {}", next.cost, next.target_time_label)
                                             };
                                             ui.label(
                                                 RichText::new(txt).size(12.0).color(if gap == 0 {
@@ -3482,6 +3835,12 @@ impl DotaBusterApp {
                                                 } else {
                                                     palette::GOLD
                                                 }),
+                                            );
+                                        } else {
+                                            ui.label(
+                                                RichText::new(&next.target_time_label)
+                                                    .size(12.0)
+                                                    .color(palette::GOLD),
                                             );
                                         }
                                     });
@@ -3492,74 +3851,79 @@ impl DotaBusterApp {
                         }
 
                         ui.label(
-                            RichText::new("План сборки")
-                                .size(11.5)
+                            RichText::new("ОСНОВНАЯ СБОРКА")
+                                .size(11.0)
                                 .color(palette::MUTED),
                         );
-                        ui.add_space(4.0);
-                        let plan_chips: Vec<(Option<String>, String, Option<Color32>)> = plan
-                            .core_path
-                            .iter()
-                            .map(|it| {
-                                let col = if it.owned {
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                            let len = plan.core_path.len();
+                            for (idx, it) in plan.core_path.iter().enumerate() {
+                                let can_buy = !it.owned && it.cost > 0 && st.player.gold >= it.cost;
+                                let border = if it.owned {
                                     palette::GREEN
-                                } else if it.is_counter_pick {
+                                } else if can_buy {
                                     palette::GOLD
                                 } else {
-                                    palette::TEXT
+                                    palette::BORDER
                                 };
-                                let label = if it.owned {
-                                    format!("Есть: {}", it.name)
-                                } else if it.cost > 0 {
-                                    format!("{} ({})", it.name, it.cost)
+                                let fill = if it.owned {
+                                    Color32::from_rgb(24, 48, 36)
                                 } else {
-                                    it.name.clone()
+                                    palette::CARD_ALT
                                 };
-                                (Some(it.key.clone()), label, Some(col))
-                            })
-                            .collect();
-                        render_item_chip_flow(
-                            ui,
-                            &self.meta,
-                            &mut self.item_textures,
-                            &plan_chips,
-                            false,
-                        );
-
-                        if !plan.situational.is_empty() {
-                            ui.add_space(8.0);
-                            ui.label(
-                                RichText::new("По ситуации")
-                                    .size(11.5)
-                                    .color(palette::MUTED),
-                            );
-                            ui.add_space(4.0);
-                            for it in &plan.situational {
-                                ui.horizontal_wrapped(|ui| {
-                                    item_icon_widget(
-                                        ui,
-                                        &self.meta,
-                                        &mut self.item_textures,
-                                        &it.key,
-                                        Vec2::new(22.0, 16.0),
+                                egui::Frame::NONE
+                                    .fill(fill)
+                                    .stroke(Stroke::new(1.0_f32, border))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::symmetric(7, 6))
+                                    .show(ui, |ui| {
+                                        ui.vertical_centered(|ui| {
+                                            item_icon_widget(
+                                                ui,
+                                                &self.meta,
+                                                &mut self.item_textures,
+                                                &it.key,
+                                                Vec2::new(44.0, 32.0),
+                                            );
+                                            ui.label(
+                                                RichText::new(&it.name)
+                                                    .size(10.5)
+                                                    .color(palette::TEXT),
+                                            );
+                                            let sub = if it.owned {
+                                                "Готово".to_string()
+                                            } else if it.cost > 0 {
+                                                format!("{} · {}", it.cost, it.target_time_label)
+                                            } else {
+                                                it.target_time_label.clone()
+                                            };
+                                            ui.label(
+                                                RichText::new(sub).size(10.0).color(if it.owned {
+                                                    palette::GREEN
+                                                } else if can_buy {
+                                                    palette::GOLD
+                                                } else {
+                                                    palette::MUTED
+                                                }),
+                                            );
+                                        });
+                                    })
+                                    .response
+                                    .on_hover_text(&it.reason);
+                                if idx + 1 < len {
+                                    ui.label(
+                                        RichText::new("›")
+                                            .size(14.0)
+                                            .color(palette::SUBTLE),
                                     );
-                                    status_chip(
-                                        ui,
-                                        &it.name,
-                                        if it.owned {
-                                            palette::GREEN
-                                        } else {
-                                            palette::CRIMSON
-                                        },
-                                    );
-                                    wrapped_text(ui, &it.reason, 11.5, palette::MUTED);
-                                });
-                                ui.add_space(2.0);
+                                }
                             }
-                        }
+                        });
 
                         for note in &plan.matchup_notes {
-                            ui.add_space(3.0);
+                            ui.add_space(4.0);
                             wrapped_text(ui, &format!("• {note}"), 11.5, palette::SUBTLE);
                         }
                     });
@@ -5148,72 +5512,6 @@ fn hero_icon_tex(
     tex_cache.get(&cache_key).map(|h| h.id())
 }
 
-fn hero_pick_pill(
-    ui: &mut egui::Ui,
-    meta: &MetaService,
-    tex_cache: &mut HashMap<String, egui::TextureHandle>,
-    hero_key: &str,
-    hero_name: &str,
-    active: bool,
-) -> egui::Response {
-    let font_id = FontId::proportional(11.5);
-    let galley = ui.fonts(|f| {
-        f.layout_no_wrap(
-            hero_name.to_string(),
-            font_id,
-            if active {
-                palette::TEXT
-            } else {
-                palette::MUTED
-            },
-        )
-    });
-    let icon_sz = Vec2::new(22.0, 13.0);
-    let pad_x = 8.0;
-    let gap = 6.0;
-    let total_w = pad_x * 2.0 + icon_sz.x + gap + galley.size().x;
-    let total_h = 25.0;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(total_w, total_h), egui::Sense::click());
-    if !ui.is_rect_visible(rect) {
-        return resp;
-    }
-
-    let bg = if active {
-        Color32::from_rgba_unmultiplied(224, 70, 94, 48)
-    } else if resp.hovered() {
-        Color32::from_rgb(42, 38, 50)
-    } else {
-        palette::CARD_ALT
-    };
-    let border = if active {
-        palette::CRIMSON
-    } else {
-        palette::BORDER
-    };
-    ui.painter()
-        .rect(rect, CornerRadius::same(7), bg, Stroke::new(1.0_f32, border), egui::StrokeKind::Middle);
-
-    let icon_rect = egui::Rect::from_min_size(
-        egui::pos2(rect.left() + pad_x, rect.center().y - icon_sz.y * 0.5),
-        icon_sz,
-    );
-    if let Some(tid) = hero_icon_tex(ui, meta, tex_cache, hero_key) {
-        egui::Image::new((tid, icon_sz))
-            .corner_radius(CornerRadius::same(3))
-            .paint_at(ui, icon_rect);
-    } else {
-        ui.painter()
-            .rect_filled(icon_rect, CornerRadius::same(3), Color32::from_rgb(48, 44, 58));
-    }
-
-    let text_pos = egui::pos2(
-        icon_rect.right() + gap,
-        rect.center().y - galley.size().y * 0.5,
-    );
-    ui.painter().galley(text_pos, galley, palette::TEXT);
-    resp
-}
-
 fn hero_icon_widget(
     ui: &mut egui::Ui,
     meta: &MetaService,
@@ -5355,7 +5653,7 @@ fn render_build_stage_with_icons(
     meta: &MetaService,
     tex_cache: &mut HashMap<String, egui::TextureHandle>,
     label: &str,
-    items: &[(String, String, i32)],
+    items: &[StageItemWithTime],
 ) {
     if items.is_empty() {
         return;
@@ -5364,7 +5662,10 @@ fn render_build_stage_with_icons(
     ui.add_space(3.0);
     let chips: Vec<(Option<String>, String, Option<Color32>)> = items
         .iter()
-        .map(|(key, name, _cost)| (Some(key.clone()), name.clone(), None))
+        .map(|it| {
+            let txt = format!("{} · {}", it.name, it.target_time_label);
+            (Some(it.key.clone()), txt, None)
+        })
         .collect();
     render_item_chip_flow(ui, meta, tex_cache, &chips, false);
     ui.add_space(7.0);

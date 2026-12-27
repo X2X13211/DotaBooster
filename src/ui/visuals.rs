@@ -729,13 +729,32 @@ pub fn draw_account_row_icon(painter: &egui::Painter, c: Pos2, kind: u8, color: 
     }
 }
 
-/// Custom PTS-inspired geometric crest logo.
-pub fn draw_brand_emblem(ui: &mut egui::Ui, size: f32, live_dot: Color32) {
+/// Custom DB-inspired geometric crest logo (renders embedded DB hex asset when available).
+pub fn draw_brand_emblem(
+    ui: &mut egui::Ui,
+    size: f32,
+    live_dot: Color32,
+    logo_tex: Option<&egui::TextureHandle>,
+) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
     let p = ui.painter();
+    if let Some(tex) = logo_tex {
+        p.image(
+            tex.id(),
+            rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        if live_dot != Color32::TRANSPARENT {
+            let dot_c = Pos2::new(rect.right() - size * 0.14, rect.bottom() - size * 0.14);
+            p.circle_filled(dot_c, (size * 0.13).max(2.5), Color32::from_rgb(16, 15, 19));
+            p.circle_filled(dot_c, (size * 0.09).max(1.8), live_dot);
+        }
+        return;
+    }
+
     let c = rect.center();
     let r = size * 0.45;
-
     let diamond = vec![
         Pos2::new(c.x, c.y - r),
         Pos2::new(c.x + r, c.y),
