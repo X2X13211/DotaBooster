@@ -1,6 +1,6 @@
 use super::heroes::{find_catalog_hero, find_catalog_hero_by_id, is_ranged_hero, BuildStyle, CatalogHero};
 use super::Role;
-use crate::gsi::types::{format_hero_name, NormalizedGameState};
+use crate::gsi::types::{format_hero_name, MatchPhase, NormalizedGameState};
 use crate::meta::{is_meaningful_build_item, normalize_hero_key, MetaDatabase};
 use std::collections::BTreeMap;
 
@@ -13,8 +13,55 @@ pub struct RoleBuildStages {
     pub from_opendota: bool,
 }
 
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct StageItemWithTime {
+    pub key: String,
+    pub name: String,
+    pub target_time_label: String,
+}
+
+impl RoleBuildStages {
+    #[allow(dead_code)]
+    pub fn resolve_timed_stages(
+        &self,
+        role: Role,
+        db: &MetaDatabase,
+    ) -> (
+        Vec<StageItemWithTime>,
+        Vec<StageItemWithTime>,
+        Vec<StageItemWithTime>,
+        Vec<StageItemWithTime>,
+    ) {
+        let mut prev_min = 0_i32;
+        let map_stage = |keys: &[String], kind: StageKind, prev: &mut i32| -> Vec<StageItemWithTime> {
+            keys.iter()
+                .enumerate()
+                .map(|(idx, k)| {
+                    let cost = db.item_cost(k);
+                    let name = db.item_display_name(k);
+                    let min_est = estimate_stage_item_minute(k, cost, role, kind, idx, prev);
+                    let target_time_label = format_target_minute(kind, min_est);
+                    StageItemWithTime {
+                        key: k.clone(),
+                        name,
+                        target_time_label,
+                    }
+                })
+                .collect()
+        };
+
+        let budgeted_start = fit_600g_starting_pack(&self.start_items, db);
+        let start = map_stage(&budgeted_start, StageKind::Start, &mut prev_min);
+        let early = map_stage(&self.early_items, StageKind::Early, &mut prev_min);
+        let mid = map_stage(&self.mid_items, StageKind::Mid, &mut prev_min);
+        let late = map_stage(&self.late_items, StageKind::Late, &mut prev_min);
+        (start, early, mid, late)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StageKind {
+pub enum StageKind {
     Start,
     Early,
     Mid,
@@ -29,11 +76,21 @@ pub struct RecommendedItem {
     pub owned: bool,
     pub reason: String,
     pub priority: i32,
-    pub is_counter_pick: bool,
+    pub vs_label: String,
+    pub target_time_label: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnemyCounterAdvice {
+    pub item_key: String,
+    pub vs_hero: String,
+    #[allow(dead_code)]
+    pub message: String,
 }
 
 #[derive(Debug, Clone)]
 pub struct EnemyThreatCard {
+    pub hero_key: String,
     pub title: String,
     pub tag: String,
 }
@@ -47,6 +104,31 @@ pub enum MatchBuildStage {
 }
 
 impl MatchBuildStage {
+    pub fn from_state(
+        state: &NormalizedGameState,
+        has_boots: bool,
+        owns_major_core: bool,
+    ) -> Self {
+        let clock_sec = state.map.clock_time;
+        let hero_level = state.hero.level;
+        let phase = state.phase();
+        // Once the player spawns on the fountain (hero_level >= 1 in PreGame/InProgress),
+        // hide starting consumables and transition immediately into main-game items.
+        let spawned_on_fountain =
+            hero_level >= 1 && matches!(phase, MatchPhase::PreGame | MatchPhase::InProgress);
+
+        if clock_sec >= 1620 || hero_level >= 18 {
+            Self::Late
+        } else if clock_sec >= 720 || hero_level >= 11 || (has_boots && owns_major_core) {
+            Self::Mid
+        } else if spawned_on_fountain || clock_sec >= 90 || hero_level >= 3 || has_boots {
+            Self::Early
+        } else {
+            Self::Start
+        }
+    }
+
+    #[allow(dead_code)]
     pub fn from_clock_and_hero(
         clock_sec: i32,
         hero_level: i32,
@@ -92,6 +174,7 @@ pub struct LiveBuildPlan {
     pub situational: Vec<RecommendedItem>,
     pub matchup_notes: Vec<String>,
     pub board_threats: Vec<EnemyThreatCard>,
+    pub counter_advices: Vec<EnemyCounterAdvice>,
 }
 
 pub fn analyze_live_build(
@@ -126,12 +209,7 @@ pub fn analyze_live_build(
     let owns_major_core = owned_keys
         .iter()
         .any(|k| !is_upgraded_boots(k) && db.item_cost(k) >= 2200);
-    let stage = MatchBuildStage::from_clock_and_hero(
-        clock,
-        state.hero.level,
-        has_boots,
-        owns_major_core,
-    );
+    let stage = MatchBuildStage::from_state(state, has_boots, owns_major_core);
 
     let enemy_keys: Vec<String> = enemies.iter().map(|s| normalize_hero_key(s)).collect();
     let ally_keys: Vec<String> = allies.iter().map(|s| normalize_hero_key(s)).collect();
@@ -150,53 +228,32 @@ pub fn analyze_live_build(
     let base_late = resolved.late_items;
 
     // 2. Analyze 5 enemy + 4 ally matchups
-    let tactical = evaluate_5v5_tactics(role, &hero_key, hero_ranged, &ally_keys, &enemy_keys);
+    let tactical = evaluate_5v5_tactics(role, &hero_key, hero_ranged, &ally_keys, &enemy_keys, db);
 
     // 3. Build stage-adapted Core Path so recommendations change across Start / Early / Mid / Late
     let mut core_candidates: Vec<(String, i32, String, bool)> = Vec::new();
 
     match stage {
         MatchBuildStage::Start => {
-            for (idx, k) in base_start
-                .iter()
-                .filter(|k| {
-                    !matches!(
-                        k.as_str(),
-                        "branches" | "clarity" | "faerie_fire" | "enchanted_mango"
-                    )
-                })
-                .take(2)
-                .enumerate()
-            {
+            // Before spawning on the fountain, show STRICTLY 600g starting items (no core/main items yet).
+            let budgeted = fit_600g_starting_pack(&base_start, db);
+            for (idx, k) in budgeted.iter().take(5).enumerate() {
                 push_unique(
                     &mut core_candidates,
                     k,
-                    92 - idx as i32 * 4,
-                    "Стартовый закуп на линию",
-                    false,
-                );
-            }
-            for (idx, k) in base_early.iter().take(2).enumerate() {
-                push_unique(
-                    &mut core_candidates,
-                    k,
-                    88 - idx as i32 * 4,
-                    "Первые слоты на линии",
-                    false,
-                );
-            }
-            if let Some(first_mid) = base_mid.first() {
-                push_unique(
-                    &mut core_candidates,
-                    first_mid,
-                    72,
-                    "Первый ключевой предмет",
+                    96 - idx as i32 * 4,
+                    "Начальный закуп (бюджет 600 з.)",
                     false,
                 );
             }
         }
         MatchBuildStage::Early => {
-            for (idx, k) in base_early.iter().take(3).enumerate() {
+            for (idx, k) in base_early
+                .iter()
+                .filter(|k| !is_starting_consumable(k))
+                .take(3)
+                .enumerate()
+            {
                 push_unique(
                     &mut core_candidates,
                     k,
@@ -273,27 +330,64 @@ pub fn analyze_live_build(
         }
     }
 
-    // Apply 5v5 enemy & ally adjustments (outside Start consumables phase unless core/counter needed)
-    let mut situational_raw: Vec<(String, i32, String, bool)> = Vec::new();
+    // Keep core items strictly as the hero's real stage progression.
+    // All reactive counter items against specific enemy heroes go into `situational_raw`
+    // (rendered under a ★ star above the main build, without altering the main core build).
+    let mut situational_raw: Vec<(String, i32, String, String)> = Vec::new();
     for adj in &tactical.item_boosts {
-        if adj.promote_to_core && stage != MatchBuildStage::Start {
-            boost_or_insert(&mut core_candidates, &adj.item_key, adj.bonus, &adj.reason);
-        } else {
-            push_unique(
-                &mut situational_raw,
-                &adj.item_key,
+        if let Some(existing) = core_candidates.iter_mut().find(|(k, _, _, _)| *k == adj.item_key) {
+            existing.1 += adj.bonus / 2;
+            existing.2 = adj.reason.clone();
+        } else if !situational_raw.iter().any(|(k, _, _, _)| *k == adj.item_key) {
+            situational_raw.push((
+                adj.item_key.clone(),
                 80 + adj.bonus,
-                &adj.reason,
-                true,
-            );
+                adj.reason.clone(),
+                adj.vs_hero.clone(),
+            ));
         }
     }
 
-    let mut core_path: Vec<RecommendedItem> = core_candidates
+    let mut core_path: Vec<RecommendedItem> = Vec::new();
+    let mut prev_min = match stage {
+        MatchBuildStage::Start => 0,
+        MatchBuildStage::Early => 1,
+        MatchBuildStage::Mid => 10,
+        MatchBuildStage::Late => 23,
+    };
+    let filtered_core: Vec<_> = core_candidates
         .into_iter()
         .filter(|(k, _, _, _)| !(has_boots && is_upgraded_boots(k) && !is_owned_equivalent(k, &owned_keys)))
-        .map(|(k, prio, reason, is_counter)| to_rec_item(k, prio, reason, is_counter, &owned_keys, db))
+        .filter(|(k, _, _, _)| stage == MatchBuildStage::Start || !is_starting_consumable(k))
         .collect();
+
+    for (idx, (k, prio, reason, _is_counter)) in filtered_core.into_iter().enumerate() {
+        let cost = db.item_cost(&k);
+        let owned = is_owned_equivalent(&k, &owned_keys);
+        let sk = infer_stage_kind(stage, &k, cost);
+        let target_min = estimate_live_item_minute(
+            &k,
+            cost,
+            role,
+            sk,
+            idx,
+            &mut prev_min,
+            clock,
+            state.player.gold,
+            state.player.gpm,
+            owned,
+        );
+        let target_label = format_target_minute(sk, target_min);
+        core_path.push(to_rec_item(
+            k,
+            prio,
+            reason,
+            String::new(),
+            target_label,
+            &owned_keys,
+            db,
+        ));
+    }
 
     // Sort active unowned stage items first, keeping owned items cleanly marked below
     core_path.sort_by(|a, b| match (a.owned, b.owned) {
@@ -303,22 +397,40 @@ pub fn analyze_live_build(
     });
     core_path.truncate(6);
 
+    let mut sit_prev = (clock.max(600) / 60).max(12);
     let mut situational: Vec<RecommendedItem> = situational_raw
         .into_iter()
-        .filter(|(k, _, _, _)| !core_path.iter().any(|c| c.key == *k))
-        .map(|(k, prio, reason, is_counter)| to_rec_item(k, prio, reason, is_counter, &owned_keys, db))
+        .enumerate()
+        .map(|(idx, (k, prio, reason, vs_label))| {
+            let cost = db.item_cost(&k);
+            let owned = is_owned_equivalent(&k, &owned_keys);
+            let sk = if cost < 1200 { StageKind::Early } else { StageKind::Mid };
+            let target_min = estimate_live_item_minute(
+                &k,
+                cost,
+                role,
+                sk,
+                idx,
+                &mut sit_prev,
+                clock,
+                state.player.gold,
+                state.player.gpm,
+                owned,
+            );
+            let target_label = format_target_minute(sk, target_min);
+            to_rec_item(k, prio, reason, vs_label, target_label, &owned_keys, db)
+        })
         .collect();
     situational.sort_by(|a, b| b.priority.cmp(&a.priority));
     situational.truncate(4);
 
-    // #1 Next Item = highest-priority unowned item from core or top situational counter
+    // #1 Next Item = highest-priority unowned item from the hero's core progression
     let next_item = core_path
         .iter()
-        .chain(situational.iter())
         .filter(|it| {
             !it.owned
                 && match stage {
-                    MatchBuildStage::Start => it.cost >= 100 || it.cost == 0,
+                    MatchBuildStage::Start => it.cost >= 50 || it.cost == 0,
                     MatchBuildStage::Early => it.cost >= 450 || it.cost == 0,
                     _ => it.cost >= 1300,
                 }
@@ -327,6 +439,11 @@ pub fn analyze_live_build(
         .cloned();
 
     let board_threats = build_board_threat_cards(&enemy_keys);
+    let counter_advices: Vec<EnemyCounterAdvice> = tactical
+        .counter_advices
+        .into_iter()
+        .filter(|c| !is_owned_equivalent(&c.item_key, &owned_keys))
+        .collect();
 
     LiveBuildPlan {
         stage,
@@ -336,40 +453,95 @@ pub fn analyze_live_build(
         situational,
         matchup_notes: tactical.notes,
         board_threats,
+        counter_advices,
     }
 }
 
 fn build_board_threat_cards(enemies: &[String]) -> Vec<EnemyThreatCard> {
     let mut out = Vec::new();
     for ek in enemies {
+        let hero_name = format_hero_name(ek);
         let (title, tag) = match ek.as_str() {
-            "necrolyte" => ("Коса Некра", "Бёрст"),
-            "lion" => ("Хекс и палец Лиона", "Контроль"),
-            "dazzle" => ("Грейв Даззла", "Сейв"),
-            "oracle" => ("Ульта Оракла", "Сейв"),
-            "phantom_assassin" => ("Крит и миссы PA", "Уклонение"),
-            "phantom_lancer" => ("Иллюзии PL", "Спам"),
-            "bristleback" => ("Пассивка Бристла", "Нужен Break"),
-            "legion_commander" => ("Дуэль LC", "Фокус"),
-            "doom_bringer" => ("Ульт Дума", "Сайленс"),
-            "pudge" => ("Хук и Дисмембер", "Сквозь BKB"),
-            "axe" => ("Агр Акса", "Сквозь BKB"),
-            "storm_spirit" => ("Влёт Шторма", "Мобильность"),
-            "zuus" => ("Глобал урон Зевса", "Магия"),
-            "skywrath_mage" => ("Прокаст Скаймага", "Маг-бёрст"),
-            "slark" => ("Прыжок и ульт Сларка", "Эскейп"),
-            "huskar" => ("Хил и агрессия Хускара", "Реген"),
-            "viper" => ("Яд и Break Вайпера", "Пассивки"),
-            "juggernaut" => ("Omnislash Джаггера", "Физ-бёрст"),
-            "ursa" => ("Бёрст Урсы", "Физ-урон"),
-            "antimage" => ("Сжигание маны AM", "Сплит"),
-            _ => continue,
+            "necrolyte" => (format!("{hero_name}: Коса и хил"), "Vessel / BKB"),
+            "lion" => (format!("{hero_name}: Хекс и палец"), "BKB / Lotus"),
+            "dazzle" => (format!("{hero_name}: Грейв и хил"), "Vessel / Фокус"),
+            "oracle" => (format!("{hero_name}: Ульт-сейв"), "Фокус / Nullifier"),
+            "phantom_assassin" => (format!("{hero_name}: Крит и миссы"), "MKB / Break"),
+            "phantom_lancer" => (format!("{hero_name}: Иллюзии"), "Mjollnir / AoE"),
+            "bristleback" => (format!("{hero_name}: Спина и хил"), "Silver / Vessel"),
+            "legion_commander" => (format!("{hero_name}: Дуэль"), "Linken's / Сейв"),
+            "doom_bringer" => (format!("{hero_name}: Ульт Дума"), "Linken's / Lotus"),
+            "pudge" => (format!("{hero_name}: Хук и ульт"), "Сквозь BKB"),
+            "axe" => (format!("{hero_name}: Агр Акса"), "Eul / Сейв"),
+            "storm_spirit" => (format!("{hero_name}: Влёт Шторма"), "Orchid / BKB"),
+            "zuus" => (format!("{hero_name}: Маг. урон"), "BKB / Pipe"),
+            "skywrath_mage" => (format!("{hero_name}: Сало и прокаст"), "Force / BKB"),
+            "slark" => (format!("{hero_name}: Эскейп и пакт"), "Force / Hex"),
+            "huskar" => (format!("{hero_name}: Хил и агрессия"), "Spirit Vessel"),
+            "viper" => (format!("{hero_name}: Яд и Break"), "BKB / Force"),
+            "juggernaut" => (format!("{hero_name}: Omnislash"), "Ghost / Eul"),
+            "ursa" => (format!("{hero_name}: Физ-бёрст"), "Ghost / Force"),
+            "antimage" => (format!("{hero_name}: Сжигает ману"), "Контроль / BKB"),
+            "enigma" => (format!("{hero_name}: Black Hole"), "Спред / Сбивка"),
+            "faceless_void" => (format!("{hero_name}: Купол"), "Aeon / Спред"),
+            "magnataur" => (format!("{hero_name}: RP и ввоз"), "Позиционка / BKB"),
+            "earthshaker" => (format!("{hero_name}: Эхо-слэм"), "Спред / BKB"),
+            "sand_king" => (format!("{hero_name}: Инициация"), "BKB / Сентри"),
+            "tinker" => (format!("{hero_name}: Спам и миссы"), "Blink / BKB"),
+            "obsidian_destroyer" => (format!("{hero_name}: Чистый урон"), "BKB / Hex"),
+            "silencer" => (format!("{hero_name}: Глобал сало"), "BKB / Lotus / Manta"),
+            "medusa" => (format!("{hero_name}: Мана-щит"), "Halberd / Diffus"),
+            "templar_assassin" => (format!("{hero_name}: Физ-бёрст"), "Ghost / Броня"),
+            "sven" | "monkey_king" | "marci" | "kez" => {
+                (format!("{hero_name}: Высокий урон"), "Ghost / Halberd")
+            }
+            "riki" | "bounty_hunter" | "clinkz" | "nyx_assassin" | "mirana" => {
+                (format!("{hero_name}: Невидимость"), "Dust / Sentry")
+            }
+            "naga_siren" | "chaos_knight" | "terrorblade" | "meepo" | "broodmother" => {
+                (format!("{hero_name}: Иллюзии/саммон"), "Mjollnir / AoE")
+            }
+            "alchemist" | "morphling" | "life_stealer" | "abaddon" | "shredder" | "dragon_knight" => {
+                (format!("{hero_name}: Сильный реген"), "Vessel / Skadi")
+            }
+            "sniper" | "drow_ranger" | "muerta" => {
+                (format!("{hero_name}: Дальний урон"), "Blink / Врыв")
+            }
+            "batrider" | "bane" | "spirit_breaker" | "bloodseeker" => {
+                (format!("{hero_name}: Фокус в 1 цель"), "Linken's / Lotus")
+            }
+            "witch_doctor" | "crystal_maiden" | "shadow_shaman" | "warlock" => {
+                (format!("{hero_name}: Каст-ульт"), "Сбивка / BKB")
+            }
+            "leshrac" | "lina" | "invoker" | "queenofpain" | "puck" | "death_prophet" => {
+                (format!("{hero_name}: Маг-темп"), "BKB / Pipe")
+            }
+            _ => {
+                let (problem, role_tag) = find_catalog_hero(ek)
+                    .map(|c| match c.style {
+                        BuildStyle::CarryCleave | BuildStyle::CarryProc => {
+                            ("Физ-урон в драке", "Ghost / Halberd")
+                        }
+                        BuildStyle::CarryIllusion => ("Иллюзии / давление", "Mjollnir / Crimson"),
+                        BuildStyle::CarryRanged => ("Урон с дистанции", "Blink / Gap-close"),
+                        BuildStyle::MidMagicCast => ("Магический прокаст", "BKB / Pipe"),
+                        BuildStyle::MidTempoBottle => ("Мобильный ганг", "Orchid / TP"),
+                        BuildStyle::MidRightClick => ("Темповый физурон", "BKB / Ghost"),
+                        BuildStyle::OfflaneInitiator => ("Врыв в команду", "Позиционка / BKB"),
+                        BuildStyle::OfflaneAuraTank => ("Живучесть и ауры", "Vessel / Skadi"),
+                        BuildStyle::SupportRoam4 => ("Ротации и ганги", "Вижн / TP"),
+                        BuildStyle::SupportBackline5 => ("Сейв и контроль", "Фокус саппорта"),
+                    })
+                    .unwrap_or(("Контроль и урон", "BKB / Позиционка"));
+                (format!("{hero_name}: {problem}"), role_tag)
+            }
         };
         out.push(EnemyThreatCard {
-            title: title.to_string(),
+            hero_key: ek.clone(),
+            title,
             tag: tag.to_string(),
         });
-        if out.len() >= 4 {
+        if out.len() >= 5 {
             break;
         }
     }
@@ -380,29 +552,33 @@ struct ItemAdjustment {
     item_key: String,
     bonus: i32,
     reason: String,
-    promote_to_core: bool,
+    vs_hero: String,
 }
 
 struct TacticalSummary {
     item_boosts: Vec<ItemAdjustment>,
     notes: Vec<String>,
+    counter_advices: Vec<EnemyCounterAdvice>,
 }
 
 fn evaluate_5v5_tactics(
     role: Role,
-    _my_hero: &str,
+    my_hero: &str,
     hero_is_ranged: bool,
     allies: &[String],
     enemies: &[String],
+    _db: &MetaDatabase,
 ) -> TacticalSummary {
     let mut boosts = Vec::new();
     let mut notes = Vec::new();
+    let mut counter_advices = Vec::new();
 
     if enemies.is_empty() && allies.is_empty() {
-        notes.push("Укажи врагов и союзников во вкладке «Драфт» для анализа контр-предметов.".to_string());
+        notes.push("Пики определяются автоматически — запусти драфт или матч в Dota 2.".to_string());
         return TacticalSummary {
             item_boosts: boosts,
             notes,
+            counter_advices,
         };
     }
 
@@ -410,34 +586,47 @@ fn evaluate_5v5_tactics(
         "zuus", "skywrath_mage", "lina", "leshrac", "lion", "shadow_shaman", "puck",
         "storm_spirit", "invoker", "earthshaker", "disruptor", "bane", "jakiro",
         "queenofpain", "tinker", "crystal_maiden", "rubick", "sand_king", "nyx_assassin",
-        "venomancer", "death_prophet", "pugna",
+        "venomancer", "death_prophet", "pugna", "obsidian_destroyer", "dark_willow", "phoenix",
     ]);
     let target_ult_enemies = filter_matching(enemies, &[
         "doom_bringer", "legion_commander", "batrider", "bane", "necrolyte", "pudge",
-        "bloodseeker", "lich", "spirit_breaker", "beastmaster",
+        "bloodseeker", "lich", "spirit_breaker", "beastmaster", "morphling", "lina",
+    ]);
+    let channel_combo_enemies = filter_matching(enemies, &[
+        "enigma", "faceless_void", "magnataur", "witch_doctor", "crystal_maiden",
+        "warlock", "shadow_shaman", "sand_king", "tidehunter", "earthshaker", "dark_seer",
     ]);
     let evasion_enemies = filter_matching(enemies, &[
-        "phantom_assassin", "windrunner", "brewmaster", "arc_warden", "riki",
+        "phantom_assassin", "windrunner", "brewmaster", "arc_warden", "riki", "butterfly",
     ]);
     let heal_enemies = filter_matching(enemies, &[
         "necrolyte", "huskar", "alchemist", "morphling", "life_stealer", "bristleback",
         "oracle", "dazzle", "abaddon", "wisp", "pudge", "shredder",
+        "dragon_knight", "death_prophet", "pugna", "treant", "omniknight",
+        "warlock", "witch_doctor", "dawnbreaker", "phoenix",
     ]);
     let passive_enemies = filter_matching(enemies, &[
         "bristleback", "phantom_assassin", "huskar", "spectre", "shredder", "tidehunter",
-        "abaddon", "dragon_knight", "enchantress",
+        "abaddon", "dragon_knight", "enchantress", "axe", "ursa",
     ]);
     let illusion_enemies = filter_matching(enemies, &[
         "phantom_lancer", "naga_siren", "chaos_knight", "terrorblade", "meepo",
-        "broodmother", "lycan", "chen", "furion",
+        "broodmother", "lycan", "chen", "furion", "visage", "enigma",
     ]);
     let elusive_enemies = filter_matching(enemies, &[
         "storm_spirit", "ember_spirit", "puck", "weaver", "antimage", "queenofpain",
-        "slark", "pangolier", "void_spirit",
+        "slark", "pangolier", "void_spirit", "kez", "mirana",
+    ]);
+    let invis_enemies = filter_matching(enemies, &[
+        "riki", "bounty_hunter", "clinkz", "nyx_assassin", "weaver", "mirana", "treant", "invoker",
     ]);
     let phys_burst_enemies = filter_matching(enemies, &[
         "phantom_assassin", "sven", "ursa", "templar_assassin", "clinkz", "slark",
-        "juggernaut", "troll_warlord", "drow_ranger", "monkey_king", "marci",
+        "juggernaut", "troll_warlord", "drow_ranger", "monkey_king", "marci", "kez", "muerta", "sniper",
+    ]);
+    let mana_silence_enemies = filter_matching(enemies, &[
+        "antimage", "silencer", "skywrath_mage", "drow_ranger", "nyx_assassin",
+        "obsidian_destroyer", "night_stalker", "death_prophet", "puck",
     ]);
 
     // Ally structure inspection
@@ -465,27 +654,28 @@ fn evaluate_5v5_tactics(
     // 1. Magic & Control Countering
     if magic_enemies.len() >= 2 {
         let names = join_names(&magic_enemies);
+        let vs = format!("vs {}", format_hero_name(&magic_enemies[0]));
         if !role.is_support() {
             boosts.push(ItemAdjustment {
                 item_key: "black_king_bar".to_string(),
                 bonus: 28,
-                reason: format!("Обязательный BKB против контроля и магии ({names})"),
-                promote_to_core: true,
+                reason: format!("Защита от контроля и магии ({names})"),
+                vs_hero: vs.clone(),
             });
         } else {
             boosts.push(ItemAdjustment {
                 item_key: "glimmer_cape".to_string(),
                 bonus: 22,
                 reason: format!("Сейв команды от маг-прокаста ({names})"),
-                promote_to_core: true,
+                vs_hero: vs.clone(),
             });
         }
         if role == Role::Offlane && ally_saves.is_empty() {
             boosts.push(ItemAdjustment {
                 item_key: "pipe".to_string(),
                 bonus: 25,
-                reason: format!("У союзников нет сейва против магии ({names})"),
-                promote_to_core: true,
+                reason: format!("Щит команде от магии ({names})"),
+                vs_hero: vs,
             });
         }
         notes.push(format!("Много маг-урона/контроля у врагов: {names}."));
@@ -494,21 +684,22 @@ fn evaluate_5v5_tactics(
     // 2. Targeted Ultimates / Single-target Disables
     if !target_ult_enemies.is_empty() {
         let names = join_names(&target_ult_enemies);
+        let vs = format!("vs {}", format_hero_name(&target_ult_enemies[0]));
         if !role.is_support() {
             boosts.push(ItemAdjustment {
                 item_key: "sphere".to_string(),
-                bonus: 16,
+                bonus: 22,
                 reason: format!("Блокирует ключевой ульт ({names})"),
-                promote_to_core: false,
+                vs_hero: vs.clone(),
             });
         }
         if role == Role::Offlane || role.is_support() {
-            let bonus = if ally_saves.is_empty() { 24 } else { 15 };
+            let bonus = if ally_saves.is_empty() { 26 } else { 18 };
             boosts.push(ItemAdjustment {
                 item_key: "lotus_orb".to_string(),
                 bonus,
                 reason: format!("Снимает и отражает направленный контроль ({names})"),
-                promote_to_core: role == Role::Offlane && ally_saves.is_empty(),
+                vs_hero: vs,
             });
         }
     }
@@ -516,11 +707,18 @@ fn evaluate_5v5_tactics(
     // 3. Evasion Counter
     if !evasion_enemies.is_empty() && matches!(role, Role::Carry | Role::Mid) {
         let names = join_names(&evasion_enemies);
+        let first_enemy = format_hero_name(&evasion_enemies[0]);
+        let vs = format!("vs {first_enemy}");
         boosts.push(ItemAdjustment {
             item_key: "monkey_king_bar".to_string(),
-            bonus: 22,
+            bonus: 28,
             reason: format!("True Strike против промахов ({names})"),
-            promote_to_core: true,
+            vs_hero: vs.clone(),
+        });
+        counter_advices.push(EnemyCounterAdvice {
+            item_key: "monkey_king_bar".to_string(),
+            vs_hero: vs,
+            message: format!("Собери MKB против {first_enemy} — у него много уклонения"),
         });
         notes.push(format!("Против уклонения ({names}) планируй MKB или Bloodthorn."));
     }
@@ -528,26 +726,48 @@ fn evaluate_5v5_tactics(
     // 4. Healing / Regen Counter
     if !heal_enemies.is_empty() {
         let names = join_names(&heal_enemies);
-        if role.is_support() || role == Role::Offlane {
+        let first_enemy = format_hero_name(&heal_enemies[0]);
+        let vs = format!("vs {first_enemy}");
+        let vessel_mid = role == Role::Mid
+            && matches!(
+                my_hero,
+                "invoker" | "ember_spirit" | "void_spirit" | "queenofpain" | "spirit_breaker" | "tiny" | "earthshaker"
+            );
+        if role.is_support() || role == Role::Offlane || vessel_mid {
             boosts.push(ItemAdjustment {
                 item_key: "spirit_vessel".to_string(),
-                bonus: 24,
-                reason: format!("Режет хил и реген ({names})"),
-                promote_to_core: true,
+                bonus: 28,
+                reason: format!("Режет лечение против {first_enemy}"),
+                vs_hero: vs.clone(),
+            });
+            counter_advices.push(EnemyCounterAdvice {
+                item_key: "spirit_vessel".to_string(),
+                vs_hero: vs,
+                message: format!("Собери Spirit Vessel против {first_enemy} — у него много лечения"),
             });
         } else if role == Role::Carry {
             boosts.push(ItemAdjustment {
                 item_key: "skadi".to_string(),
-                bonus: 20,
+                bonus: 22,
                 reason: format!("Срезает реген и скорость ({names})"),
-                promote_to_core: false,
+                vs_hero: vs.clone(),
+            });
+            counter_advices.push(EnemyCounterAdvice {
+                item_key: "skadi".to_string(),
+                vs_hero: vs,
+                message: format!("Собери Skadi против {first_enemy} — срезает его лечение"),
             });
         } else {
             boosts.push(ItemAdjustment {
                 item_key: "shivas_guard".to_string(),
-                bonus: 20,
+                bonus: 24,
                 reason: format!("Снижает лечение по площади ({names})"),
-                promote_to_core: false,
+                vs_hero: vs.clone(),
+            });
+            counter_advices.push(EnemyCounterAdvice {
+                item_key: "shivas_guard".to_string(),
+                vs_hero: vs,
+                message: format!("Собери Shiva's Guard против {first_enemy} — режет лечение и хил"),
             });
         }
     }
@@ -555,31 +775,56 @@ fn evaluate_5v5_tactics(
     // 5. Passive Break
     if !passive_enemies.is_empty() && matches!(role, Role::Carry | Role::Mid | Role::Offlane) {
         let names = join_names(&passive_enemies);
+        let first_enemy = format_hero_name(&passive_enemies[0]);
+        let vs = format!("vs {first_enemy}");
         boosts.push(ItemAdjustment {
             item_key: "silver_edge".to_string(),
-            bonus: 20,
+            bonus: 24,
             reason: format!("Отключает пассивки ({names})"),
-            promote_to_core: false,
+            vs_hero: vs.clone(),
+        });
+        counter_advices.push(EnemyCounterAdvice {
+            item_key: "silver_edge".to_string(),
+            vs_hero: vs,
+            message: format!("Собери Silver Edge против {first_enemy} — отключает его пассивку"),
+        });
+    }
+
+    // 5b. Invisibility Detection
+    if !invis_enemies.is_empty() {
+        let names = join_names(&invis_enemies);
+        let first_enemy = format_hero_name(&invis_enemies[0]);
+        let vs = format!("vs {first_enemy}");
+        boosts.push(ItemAdjustment {
+            item_key: "dust".to_string(),
+            bonus: 24,
+            reason: format!("Просвет невидимости ({names})"),
+            vs_hero: vs.clone(),
+        });
+        counter_advices.push(EnemyCounterAdvice {
+            item_key: "dust".to_string(),
+            vs_hero: vs,
+            message: format!("Носи Dust / Sentry против {first_enemy} — у него невидимость"),
         });
     }
 
     // 6. Illusions / Summons
     if !illusion_enemies.is_empty() {
         let names = join_names(&illusion_enemies);
+        let vs = format!("vs {}", format_hero_name(&illusion_enemies[0]));
         if matches!(role, Role::Carry | Role::Mid) {
-            let key = if hero_is_ranged { "mjollnir" } else { "mjollnir" };
             boosts.push(ItemAdjustment {
-                item_key: key.to_string(),
-                bonus: 22,
+                item_key: "mjollnir".to_string(),
+                bonus: 24,
                 reason: format!("Быстрая зачистка иллюзий ({names})"),
-                promote_to_core: true,
+                vs_hero: vs,
             });
         } else if role == Role::Offlane {
             boosts.push(ItemAdjustment {
                 item_key: "crimson_guard".to_string(),
-                bonus: 22,
+                bonus: 24,
                 reason: format!("Блок урона иллюзий/саммонов для команды ({names})"),
-                promote_to_core: true,
+                vs_hero: vs,
             });
         }
     }
@@ -587,6 +832,7 @@ fn evaluate_5v5_tactics(
     // 7. Elusive Enemies vs Allied Lockdown Gap
     if !elusive_enemies.is_empty() {
         let names = join_names(&elusive_enemies);
+        let vs = format!("vs {}", format_hero_name(&elusive_enemies[0]));
         let lack_cc = !allies.is_empty() && ally_lockdowns.len() <= 1;
         let bonus = if lack_cc { 26 } else { 14 };
         let key = match role {
@@ -602,7 +848,7 @@ fn evaluate_5v5_tactics(
             Role::Support5 => "sheepstick",
         };
         let reason = if lack_cc {
-            format!("У союзников мало контроля — нужен catch против {names}")
+            format!("Нужен контроль/фиксация против {names}")
         } else {
             format!("Фиксация мобильных целей ({names})")
         };
@@ -610,7 +856,7 @@ fn evaluate_5v5_tactics(
             item_key: key.to_string(),
             bonus,
             reason,
-            promote_to_core: lack_cc,
+            vs_hero: vs,
         });
         if lack_cc {
             notes.push(format!("В союзном драфте мало контроля, а у врагов есть {names}."));
@@ -620,6 +866,7 @@ fn evaluate_5v5_tactics(
     // 8. Physical Burst vs Squishy / Missing Ally Saves
     if !phys_burst_enemies.is_empty() {
         let names = join_names(&phys_burst_enemies);
+        let vs = format!("vs {}", format_hero_name(&phys_burst_enemies[0]));
         if role.is_support() {
             let key = if ally_saves.is_empty() {
                 "force_staff"
@@ -630,14 +877,55 @@ fn evaluate_5v5_tactics(
                 item_key: key.to_string(),
                 bonus: 22,
                 reason: format!("Спасение от физ-прыжков ({names})"),
-                promote_to_core: true,
+                vs_hero: vs,
             });
         } else if role == Role::Offlane && ally_melee_cores.len() >= 1 {
             boosts.push(ItemAdjustment {
                 item_key: "assault".to_string(),
                 bonus: 18,
                 reason: format!("Броня и аура для союзных коров против {names}"),
-                promote_to_core: false,
+                vs_hero: vs,
+            });
+        }
+    }
+
+    // 8b. Channeled / Teamfight Combo Threats
+    if !channel_combo_enemies.is_empty() {
+        let names = join_names(&channel_combo_enemies);
+        let vs = format!("vs {}", format_hero_name(&channel_combo_enemies[0]));
+        notes.push(format!(
+            "Проблема в тимфайтах — {names}: держите дистанцию и оставляйте сбивку каста / Aeon Disk."
+        ));
+        if role.is_support() {
+            boosts.push(ItemAdjustment {
+                item_key: "cyclone".to_string(),
+                bonus: 18,
+                reason: format!("Сбивка/сейв против тимфайта ({names})"),
+                vs_hero: vs,
+            });
+        }
+    }
+
+    // 8c. Silence & Mana Burn Threats
+    if !mana_silence_enemies.is_empty() {
+        let names = join_names(&mana_silence_enemies);
+        let vs = format!("vs {}", format_hero_name(&mana_silence_enemies[0]));
+        notes.push(format!(
+            "Проблема с безмолвием/маной ({names}): нужен диспел (Manta / BKB / Lotus / Eul)."
+        ));
+        if role == Role::Carry {
+            boosts.push(ItemAdjustment {
+                item_key: "manta".to_string(),
+                bonus: 20,
+                reason: format!("Снятие безмолвия и контроля ({names})"),
+                vs_hero: vs,
+            });
+        } else if role == Role::Mid {
+            boosts.push(ItemAdjustment {
+                item_key: "cyclone".to_string(),
+                bonus: 18,
+                reason: format!("Снятие безмолвия ({names})"),
+                vs_hero: vs,
             });
         }
     }
@@ -653,7 +941,7 @@ fn evaluate_5v5_tactics(
                 item_key: "blink".to_string(),
                 bonus: 18,
                 reason: format!("Ранний темп и пространство для {greedy_names}"),
-                promote_to_core: true,
+                vs_hero: "Темп".to_string(),
             });
         }
     }
@@ -667,6 +955,7 @@ fn evaluate_5v5_tactics(
     TacticalSummary {
         item_boosts: boosts,
         notes,
+        counter_advices,
     }
 }
 
@@ -698,26 +987,12 @@ fn push_unique(
     }
 }
 
-fn boost_or_insert(
-    list: &mut Vec<(String, i32, String, bool)>,
-    key: &str,
-    bonus: i32,
-    reason: &str,
-) {
-    if let Some(existing) = list.iter_mut().find(|(k, _, _, _)| k == key) {
-        existing.1 += bonus;
-        existing.2 = reason.to_string();
-        existing.3 = true;
-    } else {
-        list.push((key.to_string(), 78 + bonus, reason.to_string(), true));
-    }
-}
-
 fn to_rec_item(
     key: String,
     priority: i32,
     reason: String,
-    is_counter_pick: bool,
+    vs_label: String,
+    target_time_label: String,
     owned_keys: &[String],
     db: &MetaDatabase,
 ) -> RecommendedItem {
@@ -731,7 +1006,312 @@ fn to_rec_item(
         owned,
         reason,
         priority,
-        is_counter_pick,
+        vs_label,
+        target_time_label,
+    }
+}
+
+fn is_starting_consumable(key: &str) -> bool {
+    matches!(
+        key,
+        "tango"
+            | "flask"
+            | "clarity"
+            | "faerie_fire"
+            | "enchanted_mango"
+            | "branches"
+            | "quelling_blade"
+            | "blood_grenade"
+            | "circlet"
+            | "gauntlets"
+            | "slippers"
+            | "mantle"
+            | "ring_of_protection"
+            | "orb_of_venom"
+            | "blight_stone"
+            | "magic_stick"
+            | "wind_lace"
+            | "ward_observer"
+            | "ward_sentry"
+            | "ward_dispenser"
+            | "smoke_of_deceit"
+    )
+}
+
+fn role_expected_gpm(role: Role) -> f32 {
+    match role {
+        Role::Carry => 560.0,
+        Role::Mid => 530.0,
+        Role::Offlane => 440.0,
+        Role::Support4 => 320.0,
+        Role::Support5 => 270.0,
+    }
+}
+
+fn infer_stage_kind(stage: MatchBuildStage, key: &str, cost: i32) -> StageKind {
+    match stage {
+        MatchBuildStage::Start => {
+            if is_starting_consumable(key) || cost < 400 {
+                StageKind::Start
+            } else {
+                StageKind::Early
+            }
+        }
+        MatchBuildStage::Early => {
+            if is_upgraded_boots(key) || cost < 1900 {
+                StageKind::Early
+            } else {
+                StageKind::Mid
+            }
+        }
+        MatchBuildStage::Mid => {
+            if is_upgraded_boots(key) && key != "travel_boots" && key != "guardian_greaves" && key != "boots_of_bearing" {
+                StageKind::Early
+            } else if cost >= 5100 {
+                StageKind::Late
+            } else {
+                StageKind::Mid
+            }
+        }
+        MatchBuildStage::Late => StageKind::Late,
+    }
+}
+
+/// Fits starting items strictly inside Dota 2's 600-gold starting budget.
+pub fn fit_600g_starting_pack(candidates: &[String], db: &MetaDatabase) -> Vec<String> {
+    let mut budget = 600_i32;
+    let mut out = Vec::new();
+    for k in candidates {
+        let cost = db.item_cost(k);
+        if cost <= budget {
+            budget -= cost;
+            out.push(k.clone());
+        }
+        if out.len() >= 5 {
+            break;
+        }
+    }
+    if out.is_empty() && !candidates.is_empty() {
+        out.push(candidates[0].clone());
+    }
+    out
+}
+
+/// Evaluates leftover gold on the fountain before 0:00 (after starter buy) and recommends
+/// either buying an efficient lane item or saving for a key timing item (e.g. Bottle).
+pub fn evaluate_starting_gold_advice(
+    state: &NormalizedGameState,
+    role: Role,
+    enemies: &[String],
+) -> Option<String> {
+    if state.phase() != MatchPhase::PreGame || !state.hero.alive || state.hero.level <= 0 {
+        return None;
+    }
+    let clock = state.map.clock_time;
+    if clock > 15 {
+        return None;
+    }
+    if state.main_items.is_empty() && clock < -40 {
+        return None;
+    }
+
+    let gold = state.player.gold;
+    if !(50..=520).contains(&gold) {
+        return None;
+    }
+
+    let has_stick = state.has_item_containing("magic_stick") || state.has_item_containing("magic_wand");
+    let has_quelling = state.has_item_containing("quelling_blade");
+    let has_tango = state.has_item_containing("tango");
+    let has_circlet = state.has_item_containing("circlet");
+    let has_grenade = state.has_item_containing("blood_grenade");
+    let has_sentry = state.has_item_containing("ward_sentry") || state.has_item_containing("ward_dispenser");
+    let hero_ranged = is_ranged_hero(&normalize_hero_key(&state.hero.name));
+    let spam_enemy = enemies.iter().any(|e| {
+        matches!(
+            normalize_hero_key(e).as_str(),
+            "zuus"
+                | "bristleback"
+                | "skywrath_mage"
+                | "batrider"
+                | "phantom_assassin"
+                | "lina"
+                | "puck"
+                | "storm_spirit"
+                | "necrolyte"
+                | "pugna"
+                | "undying"
+        )
+    });
+
+    if role == Role::Mid && gold >= 200 && !state.has_item_containing("bottle") {
+        return Some(format!(
+            "Осталось {gold} золота — придержи на быстрый Bottle после первых двух пачек!"
+        ));
+    }
+    if gold >= 200 && !has_stick && (spam_enemy || !role.is_support()) {
+        return Some(format!(
+            "Осталось {gold} золота — докупи Magic Stick, на линии он быстро окупится!"
+        ));
+    }
+    if !hero_ranged && !role.is_support() && gold >= 100 && !has_quelling {
+        return Some(format!(
+            "Осталось {gold} золота — докупи Quelling Blade для уверенного добивания крипов!"
+        ));
+    }
+    if role.is_support() && gold >= 50 && (!has_grenade || !has_sentry) {
+        return Some(format!(
+            "Осталось {gold} золота — докупи Blood Grenade или Sentry на линию!"
+        ));
+    }
+    if !role.is_support() && gold >= 155 && !has_circlet {
+        return Some(format!(
+            "Осталось {gold} золота — докупи Circlet на статы или придержи на быстрый сапог!"
+        ));
+    }
+    if gold >= 90 && !has_tango {
+        return Some(format!(
+            "Осталось {gold} золота — обязательно возьми Tango, чтобы не просесть по регену!"
+        ));
+    }
+    if gold >= 110 {
+        return Some(format!(
+            "Осталось {gold} золота — можешь придержать их на быстрый сапог или Magic Wand!"
+        ));
+    }
+    if gold >= 65 {
+        return Some(format!(
+            "Осталось {gold} золота — докупи Faerie Fire или ветку на статы для лайнинга!"
+        ));
+    }
+    Some(format!(
+        "Осталось {gold} золота — возьми Iron Branch или Clarity под старт линии!"
+    ))
+}
+
+fn estimate_stage_item_minute(
+    key: &str,
+    cost: i32,
+    role: Role,
+    kind: StageKind,
+    idx: usize,
+    prev_min: &mut i32,
+) -> i32 {
+    let est = match kind {
+        StageKind::Start => 0,
+        StageKind::Early => {
+            let base = match key {
+                "bottle" => 2,
+                "magic_wand" => 3,
+                "wraith_band" | "bracer" | "null_talisman" | "orb_of_corrosion" => 4,
+                "tranquil_boots" => 5,
+                "power_treads" | "phase_boots" | "arcane_boots" => 6,
+                "soul_ring" | "urn_of_shadows" => 6,
+                "falcon_blade" => 7,
+                "hand_of_midas" | "armlet" | "mask_of_madness" | "vladmir" => 9,
+                "travel_boots" => 10,
+                _ => {
+                    let gpm = role_expected_gpm(role) * 0.72;
+                    ((cost.max(450) as f32 / gpm) + 2.0 + idx as f32 * 1.3).round() as i32
+                }
+            };
+            let clamped = base.max((*prev_min + 1).min(8)).clamp(2, 10);
+            *prev_min = clamped;
+            clamped
+        }
+        StageKind::Mid => {
+            if key == "aghanims_shard" {
+                let m = (*prev_min + 1).clamp(16, 20);
+                *prev_min = m;
+                return m;
+            }
+            let base = match key {
+                "blink" | "blade_mail" | "glimmer_cape" | "force_staff" | "aether_lens"
+                | "solar_crest" | "holy_locket" | "dragon_lance" | "witch_blade"
+                | "echo_sabre" | "diffusal_blade" | "rod_of_atos" | "maelstrom"
+                | "phylactery" | "cyclone" => {
+                    if role.is_support() {
+                        13 + (idx as i32 * 3)
+                    } else {
+                        11 + (idx as i32 * 3)
+                    }
+                }
+                "bfury" | "desolator" | "orchid" | "spirit_vessel" | "pipe"
+                | "crimson_guard" | "mage_slayer" => 13 + (idx as i32 * 3),
+                "radiance" => 16 + (idx as i32 * 2),
+                "manta" | "black_king_bar" | "sange_and_yasha" | "kaya_and_sange"
+                | "yasha_and_kaya" | "harpoon" | "hurricane_pike" | "ultimate_scepter"
+                | "lotus_orb" | "guardian_greaves" | "boots_of_bearing" => {
+                    17 + (idx as i32 * 3)
+                }
+                _ => {
+                    let gpm = role_expected_gpm(role);
+                    let cost_min = (cost.max(1500) as f32 / gpm).round() as i32;
+                    11 + idx as i32 * 3 + (cost_min / 2)
+                }
+            };
+            let min_floor = if *prev_min >= 10 { *prev_min + 2 } else { 11 };
+            let clamped = base.max(min_floor).clamp(11, 25);
+            *prev_min = clamped;
+            clamped
+        }
+        StageKind::Late => {
+            if key == "aghanims_shard" {
+                return 19;
+            }
+            let min_floor = (*prev_min + 3).max(25);
+            let step_est = 25 + (idx as i32 * 4) + ((cost.saturating_sub(3500)) / 1400).max(0);
+            let clamped = step_est.max(min_floor).clamp(24, 42);
+            *prev_min = clamped;
+            clamped
+        }
+    };
+    est
+}
+
+#[allow(clippy::too_many_arguments)]
+fn estimate_live_item_minute(
+    key: &str,
+    cost: i32,
+    role: Role,
+    kind: StageKind,
+    idx: usize,
+    prev_min: &mut i32,
+    clock_sec: i32,
+    gold: i32,
+    live_gpm: i32,
+    owned: bool,
+) -> i32 {
+    let nominal = estimate_stage_item_minute(key, cost, role, kind, idx, prev_min);
+    if kind == StageKind::Start || owned || clock_sec <= 0 {
+        return nominal;
+    }
+    let now_min = (clock_sec as f32) / 60.0;
+    let effective_gpm = if clock_sec >= 180 && live_gpm > 120 {
+        (live_gpm as f32 * 0.6 + role_expected_gpm(role) * 0.4).max(220.0)
+    } else {
+        role_expected_gpm(role)
+    };
+    let needed = (cost - gold).max(0) as f32;
+    let eta = (now_min + needed / effective_gpm).ceil() as i32;
+    let result = if nominal as f32 >= now_min + 0.5 {
+        nominal.max(eta.min(nominal + 4))
+    } else {
+        eta.max(now_min.ceil() as i32 + 1)
+    };
+    let min_floor = if key == "aghanims_shard" { 15 } else { (*prev_min).max(1) };
+    let final_min = result.max(min_floor);
+    if key != "aghanims_shard" {
+        *prev_min = final_min;
+    }
+    final_min
+}
+
+fn format_target_minute(kind: StageKind, minute: i32) -> String {
+    if kind == StageKind::Start || minute <= 0 {
+        "0:00".to_string()
+    } else {
+        format!("~{minute} мин")
     }
 }
 
@@ -1539,6 +2119,330 @@ fn hero_role_signature(
             &["glimmer_cape", "aether_lens", "force_staff", "blink"],
             &["ultimate_scepter", "aeon_disk", "sheepstick", "octarine_core", "aghanims_shard"],
         ),
+        ("bloodseeker", Role::Carry) | ("bloodseeker", Role::Mid) | ("bloodseeker", Role::Offlane) => vecs(
+            &["quelling_blade", "tango", "branches", "magic_stick", "faerie_fire"],
+            &["phase_boots", "magic_wand", "maelstrom"],
+            &["mjollnir", "black_king_bar", "ultimate_scepter", "sange_and_yasha"],
+            &["abyssal_blade", "butterfly", "satanic", "nullifier", "aghanims_shard"],
+        ),
+        ("spectre", Role::Carry) => vecs(
+            &["quelling_blade", "tango", "branches", "magic_stick", "gauntlets"],
+            &["power_treads", "magic_wand", "urn_of_shadows"],
+            &["orchid", "manta", "radiance", "black_king_bar"],
+            &["bloodthorn", "skadi", "heart", "abyssal_blade", "aghanims_shard"],
+        ),
+        ("skeleton_king", Role::Carry) | ("skeleton_king", Role::Offlane) => vecs(
+            &["quelling_blade", "tango", "branches", "magic_stick", "gauntlets"],
+            &["phase_boots", "magic_wand", "armlet"],
+            &["radiance", "blink", "desolator", "black_king_bar"],
+            &["assault", "abyssal_blade", "ultimate_scepter", "overwhelming_blink", "aghanims_shard"],
+        ),
+        ("troll_warlord", Role::Carry) => vecs(
+            &["quelling_blade", "tango", "branches", "magic_stick"],
+            &["phase_boots", "magic_wand", "bfury"],
+            &["sange_and_yasha", "black_king_bar", "diffusal_blade", "blink"],
+            &["satanic", "butterfly", "skadi", "nullifier", "aghanims_shard"],
+        ),
+        ("gyrocopter", Role::Carry) => vecs(
+            &["tango", "branches", "circlet", "slippers", "magic_stick"],
+            &["power_treads", "magic_wand", "falcon_blade"],
+            &["ultimate_scepter", "black_king_bar", "greater_crit", "butterfly"],
+            &["satanic", "monkey_king_bar", "rapier", "disperser", "aghanims_shard"],
+        ),
+        ("gyrocopter", Role::Support4) | ("gyrocopter", Role::Support5) => vecs(
+            &["tango", "blood_grenade", "ward_dispenser", "branches", "magic_stick"],
+            &["arcane_boots", "magic_wand"],
+            &["glimmer_cape", "force_staff", "aether_lens", "aghanims_shard"],
+            &["lotus_orb", "aeon_disk", "boots_of_bearing", "sheepstick"],
+        ),
+        ("naga_siren", Role::Carry) => vecs(
+            &["quelling_blade", "tango", "branches", "circlet", "slippers"],
+            &["power_treads", "magic_wand", "wraith_band"],
+            &["manta", "orchid", "heart", "diffusal_blade"],
+            &["bloodthorn", "butterfly", "skadi", "disperser", "aghanims_shard"],
+        ),
+        ("chaos_knight", Role::Carry) | ("chaos_knight", Role::Offlane) => vecs(
+            &["quelling_blade", "tango", "branches", "gauntlets", "magic_stick"],
+            &["power_treads", "magic_wand", "armlet"],
+            &["manta", "blink", "black_king_bar", "orchid"],
+            &["bloodthorn", "heart", "assault", "abyssal_blade", "aghanims_shard"],
+        ),
+        ("terrorblade", Role::Carry) | ("terrorblade", Role::Offlane) => vecs(
+            &["quelling_blade", "tango", "branches", "circlet", "slippers"],
+            &["power_treads", "magic_wand", "dragon_lance"],
+            &["manta", "skadi", "butterfly", "black_king_bar"],
+            &["hurricane_pike", "satanic", "greater_crit", "ultimate_scepter", "aghanims_shard"],
+        ),
+        ("meepo", Role::Mid) | ("meepo", Role::Carry) => vecs(
+            &["quelling_blade", "tango", "branches", "slippers", "circlet"],
+            &["power_treads", "wraith_band", "diffusal_blade"],
+            &["blink", "ultimate_scepter", "skadi", "aghanims_shard"],
+            &["disperser", "sheepstick", "swift_blink", "heart"],
+        ),
+        ("monkey_king", Role::Carry) | ("monkey_king", Role::Mid) => vecs(
+            &["quelling_blade", "tango", "branches", "magic_stick", "orb_of_venom"],
+            &["phase_boots", "magic_wand", "orb_of_corrosion"],
+            &["diffusal_blade", "black_king_bar", "manta", "radiance"],
+            &["disperser", "butterfly", "skadi", "abyssal_blade", "aghanims_shard"],
+        ),
+        ("marci", Role::Carry) | ("marci", Role::Support4) | ("marci", Role::Support5) => vecs(
+            &["quelling_blade", "tango", "branches", "magic_stick"],
+            &["phase_boots", "magic_wand", "bracer"],
+            &["black_king_bar", "basher", "harpoon", "ultimate_scepter"],
+            &["abyssal_blade", "satanic", "greater_crit", "nullifier", "aghanims_shard"],
+        ),
+        ("clinkz", Role::Carry) | ("clinkz", Role::Mid) => vecs(
+            &["tango", "branches", "blight_stone", "magic_stick"],
+            &["power_treads", "magic_wand", "phylactery"],
+            &["desolator", "orchid", "black_king_bar", "dragon_lance"],
+            &["bloodthorn", "hurricane_pike", "greater_crit", "nullifier", "aghanims_shard"],
+        ),
+        ("riki", Role::Carry) | ("riki", Role::Support4) => vecs(
+            &["quelling_blade", "tango", "branches", "orb_of_venom"],
+            &["power_treads", "magic_wand", "diffusal_blade"],
+            &["manta", "ultimate_scepter", "black_king_bar", "disperser"],
+            &["greater_crit", "nullifier", "abyssal_blade", "aghanims_shard"],
+        ),
+        ("weaver", Role::Carry) | ("weaver", Role::Support4) => vecs(
+            &["tango", "branches", "circlet", "slippers", "faerie_fire"],
+            &["power_treads", "magic_wand", "falcon_blade"],
+            &["dragon_lance", "maelstrom", "black_king_bar", "desolator"],
+            &["gungir", "greater_crit", "satanic", "sphere", "aghanims_shard"],
+        ),
+        ("alchemist", Role::Carry) | ("alchemist", Role::Offlane) => vecs(
+            &["quelling_blade", "tango", "branches", "magic_stick", "gauntlets"],
+            &["phase_boots", "soul_ring", "radiance"],
+            &["blink", "black_king_bar", "assault", "basher"],
+            &["abyssal_blade", "swift_blink", "octarine_core", "aghanims_shard"],
+        ),
+        ("arc_warden", Role::Mid) | ("arc_warden", Role::Carry) => vecs(
+            &["tango", "branches", "circlet", "slippers", "faerie_fire"],
+            &["power_treads", "magic_wand", "hand_of_midas"],
+            &["maelstrom", "manta", "gungir", "blink"],
+            &["bloodthorn", "butterfly", "sheepstick", "greater_crit", "aghanims_shard"],
+        ),
+        ("broodmother", Role::Mid) | ("broodmother", Role::Offlane) | ("broodmother", Role::Carry) => vecs(
+            &["quelling_blade", "tango", "branches", "soul_ring"],
+            &["power_treads", "magic_wand", "orchid"],
+            &["black_king_bar", "harpoon", "bloodthorn", "nullifier"],
+            &["abyssal_blade", "butterfly", "satanic", "aghanims_shard"],
+        ),
+        ("lone_druid", Role::Carry) | ("lone_druid", Role::Mid) | ("lone_druid", Role::Offlane) => vecs(
+            &["quelling_blade", "tango", "branches", "orb_of_venom"],
+            &["phase_boots", "power_treads", "diffusal_blade"],
+            &["radiance", "assault", "black_king_bar", "maelstrom"],
+            &["disperser", "mjollnir", "ultimate_scepter", "aghanims_shard"],
+        ),
+        ("necrolyte", Role::Mid) | ("necrolyte", Role::Offlane) => vecs(
+            &["tango", "branches", "circlet", "mantle", "magic_stick"],
+            &["arcane_boots", "magic_wand", "bracer"],
+            &["radiance", "ultimate_scepter", "kaya_and_sange", "shivas_guard", "black_king_bar"],
+            &["heart", "lotus_orb", "wind_waker", "octarine_core", "aghanims_shard"],
+        ),
+        ("leshrac", Role::Mid) | ("leshrac", Role::Offlane) => vecs(
+            &["tango", "branches", "clarity", "circlet", "magic_stick"],
+            &["bottle", "arcane_boots", "magic_wand"],
+            &["kaya_and_sange", "bloodstone", "black_king_bar", "cyclone"],
+            &["shivas_guard", "ultimate_scepter", "wind_waker", "octarine_core", "aghanims_shard"],
+        ),
+        ("death_prophet", Role::Mid) | ("death_prophet", Role::Offlane) => vecs(
+            &["tango", "branches", "faerie_fire", "circlet", "magic_stick"],
+            &["arcane_boots", "magic_wand", "null_talisman"],
+            &["cyclone", "shivas_guard", "black_king_bar", "kaya_and_sange"],
+            &["octarine_core", "refresher", "ultimate_scepter", "wind_waker", "aghanims_shard"],
+        ),
+        ("razor", Role::Offlane) | ("razor", Role::Mid) | ("razor", Role::Carry) => vecs(
+            &["tango", "branches", "circlet", "slippers", "magic_stick"],
+            &["phase_boots", "magic_wand", "falcon_blade"],
+            &["black_king_bar", "sange_and_yasha", "ultimate_scepter", "shivas_guard"],
+            &["refresher", "satanic", "butterfly", "assault", "aghanims_shard"],
+        ),
+        ("sniper", Role::Mid) | ("sniper", Role::Carry) => vecs(
+            &["tango", "branches", "slippers", "circlet", "faerie_fire"],
+            &["power_treads", "magic_wand", "wraith_band"],
+            &["dragon_lance", "maelstrom", "hurricane_pike", "black_king_bar"],
+            &["mjollnir", "greater_crit", "satanic", "silver_edge", "aghanims_shard"],
+        ),
+        ("enigma", Role::Offlane) | ("enigma", Role::Support4) => vecs(
+            &["tango", "branches", "clarity", "magic_stick", "ring_of_protection"],
+            &["arcane_boots", "magic_wand", "vladmir"],
+            &["blink", "black_king_bar", "ultimate_scepter", "pipe"],
+            &["refresher", "octarine_core", "shivas_guard", "aeon_disk", "aghanims_shard"],
+        ),
+        ("doom_bringer", Role::Offlane) => vecs(
+            &["quelling_blade", "tango", "branches", "ring_of_protection", "gauntlets"],
+            &["phase_boots", "hand_of_midas", "magic_wand"],
+            &["blink", "black_king_bar", "shivas_guard", "octarine_core"],
+            &["refresher", "overwhelming_blink", "ultimate_scepter", "lotus_orb", "aghanims_shard"],
+        ),
+        ("sand_king", Role::Offlane) | ("sand_king", Role::Mid) | ("sand_king", Role::Support4) => vecs(
+            &["quelling_blade", "tango", "branches", "magic_stick"],
+            &["arcane_boots", "magic_wand", "bracer"],
+            &["blink", "bloodstone", "ultimate_scepter", "black_king_bar"],
+            &["shivas_guard", "lotus_orb", "octarine_core", "wind_waker", "aghanims_shard"],
+        ),
+        ("magnataur", Role::Offlane) | ("magnataur", Role::Mid) | ("magnataur", Role::Carry) => vecs(
+            &["quelling_blade", "tango", "branches", "magic_stick", "gauntlets"],
+            &["power_treads", "magic_wand", "bracer"],
+            &["blink", "harpoon", "black_king_bar", "force_staff"],
+            &["refresher", "greater_crit", "ultimate_scepter", "octarine_core", "aghanims_shard"],
+        ),
+        ("slardar", Role::Offlane) | ("slardar", Role::Carry) => vecs(
+            &["quelling_blade", "tango", "branches", "magic_stick", "gauntlets"],
+            &["power_treads", "magic_wand", "bracer"],
+            &["blink", "echo_sabre", "black_king_bar", "ultimate_scepter"],
+            &["harpoon", "assault", "abyssal_blade", "satanic", "aghanims_shard"],
+        ),
+        ("kunkka", Role::Mid) | ("kunkka", Role::Offlane) | ("kunkka", Role::Support4) => vecs(
+            &["quelling_blade", "tango", "branches", "magic_stick", "bracer"],
+            &["phase_boots", "magic_wand", "bottle"],
+            &["blade_mail", "ultimate_scepter", "black_king_bar", "shivas_guard"],
+            &["refresher", "greater_crit", "silver_edge", "octarine_core", "aghanims_shard"],
+        ),
+        ("shredder", Role::Offlane) | ("shredder", Role::Mid) => vecs(
+            &["quelling_blade", "tango", "branches", "magic_stick", "ring_of_protection"],
+            &["arcane_boots", "magic_wand", "soul_ring"],
+            &["kaya_and_sange", "blink", "shivas_guard", "black_king_bar"],
+            &["ultimate_scepter", "lotus_orb", "octarine_core", "wind_waker", "aghanims_shard"],
+        ),
+        ("night_stalker", Role::Offlane) => vecs(
+            &["quelling_blade", "tango", "branches", "magic_stick", "gauntlets"],
+            &["phase_boots", "magic_wand", "bracer"],
+            &["blink", "black_king_bar", "ultimate_scepter", "nullifier"],
+            &["abyssal_blade", "assault", "satanic", "refresher", "aghanims_shard"],
+        ),
+        ("primal_beast", Role::Offlane) | ("primal_beast", Role::Mid) => vecs(
+            &["quelling_blade", "tango", "branches", "magic_stick", "gauntlets"],
+            &["phase_boots", "magic_wand", "bracer"],
+            &["blade_mail", "black_king_bar", "blink", "kaya_and_sange"],
+            &["ultimate_scepter", "shivas_guard", "heart", "overwhelming_blink", "aghanims_shard"],
+        ),
+        ("dawnbreaker", Role::Offlane) | ("dawnbreaker", Role::Carry) | ("dawnbreaker", Role::Support5) => vecs(
+            &["quelling_blade", "tango", "branches", "magic_stick", "gauntlets"],
+            &["phase_boots", "magic_wand", "soul_ring"],
+            &["desolator", "black_king_bar", "ultimate_scepter", "harpoon"],
+            &["octarine_core", "assault", "abyssal_blade", "satanic", "aghanims_shard"],
+        ),
+        ("abyssal_underlord", Role::Offlane) => vecs(
+            &["quelling_blade", "tango", "branches", "magic_stick", "ring_of_protection"],
+            &["arcane_boots", "magic_wand", "soul_ring"],
+            &["pipe", "crimson_guard", "vladmir", "rod_of_atos"],
+            &["guardian_greaves", "shivas_guard", "lotus_orb", "ultimate_scepter", "aghanims_shard"],
+        ),
+        ("lycan", Role::Offlane) | ("lycan", Role::Carry) => vecs(
+            &["quelling_blade", "tango", "branches", "magic_stick"],
+            &["power_treads", "vladmir", "harpoon"],
+            &["black_king_bar", "assault", "basher", "nullifier"],
+            &["abyssal_blade", "satanic", "ultimate_scepter", "aghanims_shard"],
+        ),
+        ("beastmaster", Role::Offlane) | ("beastmaster", Role::Mid) => vecs(
+            &["quelling_blade", "tango", "branches", "magic_stick"],
+            &["arcane_boots", "magic_wand", "vladmir"],
+            &["blink", "ultimate_scepter", "black_king_bar", "shivas_guard"],
+            &["overwhelming_blink", "octarine_core", "refresher", "assault", "aghanims_shard"],
+        ),
+        ("dark_seer", Role::Offlane) => vecs(
+            &["tango", "branches", "soul_ring", "clarity"],
+            &["arcane_boots", "magic_wand", "mekansm"],
+            &["blink", "guardian_greaves", "pipe", "ultimate_scepter"],
+            &["shivas_guard", "refresher", "lotus_orb", "octarine_core", "aghanims_shard"],
+        ),
+        ("pangolier", Role::Mid) | ("pangolier", Role::Offlane) => vecs(
+            &["quelling_blade", "tango", "branches", "magic_stick", "faerie_fire"],
+            &["bottle", "arcane_boots", "magic_wand"],
+            &["diffusal_blade", "blink", "black_king_bar", "ultimate_scepter"],
+            &["disperser", "abyssal_blade", "octarine_core", "shivas_guard", "aghanims_shard"],
+        ),
+        ("tiny", Role::Mid) | ("tiny", Role::Support4) | ("tiny", Role::Carry) => vecs(
+            &["quelling_blade", "tango", "branches", "magic_stick", "faerie_fire"],
+            &["bottle", "power_treads", "magic_wand"],
+            &["blink", "echo_sabre", "phylactery", "black_king_bar"],
+            &["harpoon", "greater_crit", "assault", "moon_shard", "aghanims_shard"],
+        ),
+        ("batrider", Role::Mid) | ("batrider", Role::Offlane) | ("batrider", Role::Support4) => vecs(
+            &["tango", "branches", "wind_lace", "magic_stick"],
+            &["bottle", "travel_boots", "magic_wand"],
+            &["blink", "black_king_bar", "force_staff", "octarine_core"],
+            &["ultimate_scepter", "wind_waker", "sheepstick", "refresher", "aghanims_shard"],
+        ),
+        ("pudge", Role::Offlane) | ("pudge", Role::Support4) | ("pudge", Role::Mid) | ("pudge", Role::Carry) => vecs(
+            &["tango", "branches", "wind_lace", "magic_stick", "ring_of_protection"],
+            &["phase_boots", "magic_wand", "bracer"],
+            &["blink", "blade_mail", "ultimate_scepter", "black_king_bar"],
+            &["shivas_guard", "heart", "lotus_orb", "overwhelming_blink", "aghanims_shard"],
+        ),
+        ("nyx_assassin", Role::Support4) | ("nyx_assassin", Role::Mid) => vecs(
+            &["tango", "blood_grenade", "ward_dispenser", "branches", "magic_stick"],
+            &["arcane_boots", "magic_wand"],
+            &["blink", "phylactery", "force_staff", "ultimate_scepter"],
+            &["octarine_core", "aeon_disk", "cyclone", "sheepstick", "aghanims_shard"],
+        ),
+        ("bounty_hunter", Role::Support4) | ("bounty_hunter", Role::Offlane) => vecs(
+            &["tango", "blood_grenade", "branches", "magic_stick", "orb_of_venom"],
+            &["arcane_boots", "magic_wand", "phylactery"],
+            &["spirit_vessel", "orchid", "lotus_orb", "force_staff"],
+            &["boots_of_bearing", "bloodthorn", "sheepstick", "aeon_disk", "aghanims_shard"],
+        ),
+        ("shadow_shaman", Role::Support5) | ("shadow_shaman", Role::Support4) => vecs(
+            &["tango", "blood_grenade", "ward_dispenser", "branches", "clarity"],
+            &["arcane_boots", "magic_wand"],
+            &["blink", "aether_lens", "glimmer_cape", "force_staff"],
+            &["ultimate_scepter", "refresher", "aeon_disk", "octarine_core", "aghanims_shard"],
+        ),
+        ("bane", Role::Support5) | ("bane", Role::Support4) => vecs(
+            &["tango", "blood_grenade", "ward_dispenser", "branches", "magic_stick"],
+            &["tranquil_boots", "magic_wand"],
+            &["glimmer_cape", "aether_lens", "force_staff", "ultimate_scepter"],
+            &["aeon_disk", "blink", "octarine_core", "lotus_orb", "aghanims_shard"],
+        ),
+        ("warlock", Role::Support5) => vecs(
+            &["tango", "blood_grenade", "ward_dispenser", "branches", "clarity"],
+            &["arcane_boots", "magic_wand"],
+            &["glimmer_cape", "force_staff", "ultimate_scepter", "aghanims_shard"],
+            &["refresher", "octarine_core", "aeon_disk", "lotus_orb"],
+        ),
+        ("disruptor", Role::Support5) | ("disruptor", Role::Support4) => vecs(
+            &["tango", "blood_grenade", "ward_dispenser", "branches", "clarity"],
+            &["arcane_boots", "magic_wand"],
+            &["glimmer_cape", "force_staff", "aether_lens", "blink"],
+            &["ultimate_scepter", "aeon_disk", "octarine_core", "wind_waker", "aghanims_shard"],
+        ),
+        ("phoenix", Role::Support5) | ("phoenix", Role::Support4) | ("phoenix", Role::Offlane) => vecs(
+            &["tango", "blood_grenade", "ward_dispenser", "branches", "magic_stick"],
+            &["tranquil_boots", "magic_wand", "urn_of_shadows"],
+            &["spirit_vessel", "shivas_guard", "force_staff", "cyclone"],
+            &["refresher", "ultimate_scepter", "lotus_orb", "aeon_disk", "aghanims_shard"],
+        ),
+        ("treant", Role::Support5) | ("treant", Role::Support4) => vecs(
+            &["tango", "blood_grenade", "ward_dispenser", "branches", "magic_stick"],
+            &["arcane_boots", "magic_wand"],
+            &["blink", "solar_crest", "glimmer_cape", "force_staff"],
+            &["ultimate_scepter", "refresher", "lotus_orb", "guardian_greaves", "aghanims_shard"],
+        ),
+        ("undying", Role::Support5) | ("undying", Role::Offlane) => vecs(
+            &["tango", "blood_grenade", "ward_dispenser", "branches", "magic_stick"],
+            &["arcane_boots", "magic_wand", "mekansm"],
+            &["blade_mail", "force_staff", "glimmer_cape", "pipe"],
+            &["guardian_greaves", "lotus_orb", "heart", "aeon_disk", "aghanims_shard"],
+        ),
+        ("ogre_magi", Role::Support5) | ("ogre_magi", Role::Support4) | ("ogre_magi", Role::Offlane) => vecs(
+            &["tango", "blood_grenade", "ward_dispenser", "branches", "magic_stick"],
+            &["arcane_boots", "magic_wand", "hand_of_midas"],
+            &["force_staff", "glimmer_cape", "blink", "ultimate_scepter"],
+            &["sheepstick", "octarine_core", "lotus_orb", "aeon_disk", "aghanims_shard"],
+        ),
+        ("grimstroke", Role::Support4) | ("grimstroke", Role::Support5) => vecs(
+            &["tango", "blood_grenade", "ward_dispenser", "branches", "clarity"],
+            &["arcane_boots", "magic_wand"],
+            &["aether_lens", "glimmer_cape", "force_staff", "ultimate_scepter"],
+            &["blink", "ethereal_blade", "aeon_disk", "octarine_core", "aghanims_shard"],
+        ),
+        ("silencer", Role::Support5) | ("silencer", Role::Support4) | ("silencer", Role::Mid) => vecs(
+            &["tango", "blood_grenade", "ward_dispenser", "branches", "magic_stick"],
+            &["arcane_boots", "magic_wand"],
+            &["force_staff", "glimmer_cape", "witch_blade", "hurricane_pike"],
+            &["refresher", "sheepstick", "aeon_disk", "ultimate_scepter", "aghanims_shard"],
+        ),
         _ => return None,
     })
 }
@@ -1695,9 +2599,13 @@ mod tests {
             .iter()
             .any(|i| i.key == "black_king_bar" && !i.owned));
         assert!(plan
-            .core_path
+            .situational
             .iter()
             .any(|i| i.key == "monkey_king_bar" && !i.owned));
+        assert!(plan
+            .counter_advices
+            .iter()
+            .any(|c| c.item_key == "monkey_king_bar" && !c.vs_hero.is_empty()));
         assert!(plan.next_item.is_some());
     }
 
@@ -1776,5 +2684,155 @@ mod tests {
         assert!(!early.core_path.iter().any(|i| i.key == "tango"));
         assert!(late.core_path.iter().any(|i| i.key == "butterfly" || i.key == "abyssal_blade" || i.key == "satanic"));
         assert!(!late.core_path.iter().any(|i| i.key == "quelling_blade"));
+        assert!(!start.core_path[0].target_time_label.is_empty());
+        assert!(early.core_path.iter().all(|i| i.target_time_label.contains("мин")));
+    }
+
+    #[test]
+    fn fountain_spawn_removes_starting_items_and_surfaces_counter_advice() {
+        let db = MetaDatabase::default();
+        let spawned = NormalizedGameState {
+            map: GsiMap {
+                clock_time: -40,
+                game_state: "DOTA_GAMERULES_STATE_PRE_GAME".to_string(),
+                ..Default::default()
+            },
+            hero: GsiHero {
+                id: 8,
+                name: "npc_dota_hero_juggernaut".to_string(),
+                level: 1,
+                alive: true,
+                ..Default::default()
+            },
+            main_items: vec![(
+                "slot0".to_string(),
+                GsiItem {
+                    name: "item_tango".to_string(),
+                    ..Default::default()
+                },
+            )],
+            ..Default::default()
+        };
+
+        let enemies = vec!["npc_dota_hero_huskar".to_string()];
+        let plan = analyze_live_build(&spawned, Role::Support5, &[], &enemies, &db);
+        assert_eq!(plan.stage, MatchBuildStage::Early);
+        assert!(!plan.core_path.iter().any(|i| i.key == "tango" || i.key == "branches"));
+        assert!(plan.counter_advices.iter().any(|c| c.item_key == "spirit_vessel" && c.message.contains("Huskar")));
+    }
+
+    #[test]
+    fn starting_pack_fits_600_gold_and_gives_leftover_gold_advice() {
+        let db = MetaDatabase::default();
+        let stage = resolve_role_build_stages("juggernaut", 8, Role::Carry, &db);
+        let pack = fit_600g_starting_pack(&stage.start_items, &db);
+        let total_cost: i32 = pack.iter().map(|k| db.item_cost(k)).sum();
+        assert!(total_cost <= 600, "start pack cost {total_cost} exceeded 600");
+
+        let pregame_leftover = NormalizedGameState {
+            map: GsiMap {
+                clock_time: -30,
+                game_state: "DOTA_GAMERULES_STATE_PRE_GAME".to_string(),
+                ..Default::default()
+            },
+            player: GsiPlayer {
+                gold: 250,
+                ..Default::default()
+            },
+            hero: GsiHero {
+                name: "npc_dota_hero_storm_spirit".to_string(),
+                level: 1,
+                alive: true,
+                ..Default::default()
+            },
+            main_items: vec![(
+                "slot0".to_string(),
+                GsiItem {
+                    name: "item_tango".to_string(),
+                    ..Default::default()
+                },
+            )],
+            ..Default::default()
+        };
+        let mid_tip = evaluate_starting_gold_advice(&pregame_leftover, Role::Mid, &[])
+            .expect("should give leftover advice");
+        assert!(mid_tip.contains("Bottle"));
+    }
+
+    #[test]
+    fn all_128_heroes_have_consistent_role_builds_and_threats() {
+        let db = MetaDatabase::default();
+        assert!(crate::coach::heroes::ALL_HEROES.len() >= 120);
+        for hero in crate::coach::heroes::ALL_HEROES {
+            for &role in hero.roles {
+                let resolved = resolve_role_build_stages(hero.key, hero.id, role, &db);
+                assert!(!resolved.start_items.is_empty(), "empty start for {}", hero.key);
+                assert!(!resolved.early_items.is_empty(), "empty early for {}", hero.key);
+                assert!(!resolved.mid_items.is_empty(), "empty mid for {}", hero.key);
+                assert!(!resolved.late_items.is_empty(), "empty late for {}", hero.key);
+
+                let pack = fit_600g_starting_pack(&resolved.start_items, &db);
+                let cost: i32 = pack.iter().map(|k| db.item_cost(k)).sum();
+                assert!(cost <= 600, "{} start pack exceeded 600g ({cost})", hero.key);
+
+                if hero.is_ranged {
+                    for k in resolved.mid_items.iter().chain(resolved.late_items.iter()) {
+                        assert!(
+                            !matches!(k.as_str(), "bfury" | "echo_sabre" | "harpoon" | "abyssal_blade"),
+                            "ranged {} should not build melee item {k}",
+                            hero.key
+                        );
+                    }
+                }
+            }
+
+            let cards = build_board_threat_cards(&[hero.key.to_string()]);
+            assert_eq!(cards.len(), 1);
+            assert!(!cards[0].title.is_empty());
+            assert_ne!(cards[0].tag, "Угроза пика");
+        }
+
+        // Before spawning at fountain (StrategyTime / level 0): ONLY starter items, no early/core items
+        let pre_spawn = NormalizedGameState {
+            map: GsiMap {
+                clock_time: 0,
+                game_state: "DOTA_GAMERULES_STATE_STRATEGY_TIME".to_string(),
+                ..Default::default()
+            },
+            hero: GsiHero {
+                id: 8,
+                name: "npc_dota_hero_juggernaut".to_string(),
+                level: 0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let start_plan = analyze_live_build(&pre_spawn, Role::Carry, &[], &[], &db);
+        assert_eq!(start_plan.stage, MatchBuildStage::Start);
+        assert!(start_plan.core_path.iter().all(|i| i.cost < 400));
+
+        // Immediately after appearing on fountain (PreGame, level 1, -80s): ONLY main-game items
+        let on_fountain = NormalizedGameState {
+            map: GsiMap {
+                clock_time: -80,
+                game_state: "DOTA_GAMERULES_STATE_PRE_GAME".to_string(),
+                ..Default::default()
+            },
+            hero: GsiHero {
+                id: 8,
+                name: "npc_dota_hero_juggernaut".to_string(),
+                level: 1,
+                alive: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let main_plan = analyze_live_build(&on_fountain, Role::Carry, &[], &[], &db);
+        assert_eq!(main_plan.stage, MatchBuildStage::Early);
+        assert!(
+            !main_plan.core_path.iter().any(|i| is_starting_consumable(&i.key)),
+            "fountain spawn still showed starting consumables: {:?}",
+            main_plan.core_path.iter().map(|i| &i.key).collect::<Vec<_>>()
+        );
     }
 }

@@ -1,4 +1,6 @@
-use crate::coach::TipSeverity;
+use crate::audio::{AudioEngine, AudioMode, CueTone};
+use crate::coach::wards::WardKind;
+use crate::coach::{Role, TipSeverity};
 use crate::meta::DecodedIcon;
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -35,6 +37,103 @@ pub struct OverlayToast {
     pub severity: TipSeverity,
     pub duration: Duration,
     pub icon: Option<Arc<DecodedIcon>>,
+    pub sound: Option<(CueTone, String)>,
+}
+
+#[derive(Clone, Default)]
+pub struct BuildWindowItem {
+    pub name: String,
+    pub cost: i32,
+    pub target_time: String,
+    pub owned: bool,
+    pub affordable: bool,
+    pub is_counter: bool,
+    pub icon: Option<Arc<DecodedIcon>>,
+}
+
+#[derive(Clone, Default)]
+pub struct BuildCounterPin {
+    pub name: String,
+    pub vs_hero: String,
+    pub cost: i32,
+    pub owned: bool,
+    pub affordable: bool,
+    pub icon: Option<Arc<DecodedIcon>>,
+}
+
+#[derive(Clone, Default)]
+pub struct BuildWindowData {
+    pub visible: bool,
+    pub stage_tag: String,
+    pub role_label: String,
+    pub counters: Vec<BuildCounterPin>,
+    pub items: Vec<BuildWindowItem>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MinimapWardPin {
+    pub kind: WardKind,
+    pub u: f32,
+    pub v: f32,
+}
+
+#[derive(Clone)]
+pub struct MinimapMissingHeroPin {
+    pub hero_name: String,
+    pub u: f32,
+    pub v: f32,
+    pub missing_secs: u32,
+    pub icon: Option<Arc<DecodedIcon>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MinimapEnemyWardPin {
+    pub u: f32,
+    pub v: f32,
+    pub is_sentry: bool,
+    pub remaining_secs: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnemyPresenceStatusKind {
+    Visible,
+    Missing,
+    Unknown,
+}
+
+#[derive(Clone)]
+pub struct MinimapEnemyStripPin {
+    pub hero_name: String,
+    pub status: EnemyPresenceStatusKind,
+    pub missing_secs: u32,
+    pub icon: Option<Arc<DecodedIcon>>,
+    pub scanning: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct MenuOverlayData {
+    pub visible: bool,
+    pub role: Role,
+    pub live_dot: [u8; 4],
+}
+
+impl Default for MenuOverlayData {
+    fn default() -> Self {
+        Self {
+            visible: false,
+            role: Role::Carry,
+            live_dot: [224, 70, 94, 255],
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct MinimapOverlayData {
+    pub in_match: bool,
+    pub ward_spots: Vec<MinimapWardPin>,
+    pub missing_heroes: Vec<MinimapMissingHeroPin>,
+    pub enemy_wards: Vec<MinimapEnemyWardPin>,
+    pub enemy_strip: Vec<MinimapEnemyStripPin>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -68,10 +167,11 @@ pub struct BoardBuildItem {
     pub icon: Option<Arc<DecodedIcon>>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct BoardThreatItem {
     pub title: String,
     pub tag: String,
+    pub icon: Option<Arc<DecodedIcon>>,
 }
 
 /// Full 3-column In-Game Coach Board payload (toggled via Alt+X or app button).
@@ -128,6 +228,10 @@ pub enum HotkeyEvent {
     ToggleBoard,
     ToggleHud,
     CycleAudio,
+    MenuSelectRole(Role),
+    MenuOpenApp,
+    MenuStartSimMatch,
+    MenuToggleBoard,
 }
 
 enum OverlayCmd {
@@ -136,10 +240,18 @@ enum OverlayCmd {
     SetHud(OverlayHudSnapshot),
     SetBoardData(CoachBoardData),
     SetBoardVisible(bool),
+    SetBuildWindow(BuildWindowData),
+    SetMinimapData(MinimapOverlayData),
+    SetMenuData(MenuOverlayData),
+    SetMinimapConfig {
+        on_left: bool,
+        large: bool,
+        wards_enabled: bool,
+    },
     SetPosition(OverlayPosition),
     SetToastsEnabled(bool),
     SetHudEnabled(bool),
-    SetAudioMuted(bool),
+    SetAudioMode(AudioMode),
     SetAppearance { scale_mul: f32, opacity: f32 },
     SetBoardHotkey(OverlayHotkey),
 }
@@ -150,15 +262,15 @@ pub struct OverlayController {
 }
 
 impl OverlayController {
-    pub fn new() -> Self {
+    pub fn new(audio: AudioEngine) -> Self {
         let (tx, rx) = mpsc::channel::<OverlayCmd>();
         let (hk_tx, hk_rx) = mpsc::channel::<HotkeyEvent>();
 
         #[cfg(windows)]
-        std::thread::spawn(move || win32_overlay::run_overlay_loop(rx, hk_tx));
+        std::thread::spawn(move || win32_overlay::run_overlay_loop(rx, hk_tx, audio));
 
         #[cfg(not(windows))]
-        let _ = (rx, hk_tx);
+        let _ = (rx, hk_tx, audio);
 
         Self {
             tx,
@@ -186,6 +298,26 @@ impl OverlayController {
         let _ = self.tx.send(OverlayCmd::SetBoardData(board));
     }
 
+    pub fn update_build_window(&self, data: BuildWindowData) {
+        let _ = self.tx.send(OverlayCmd::SetBuildWindow(data));
+    }
+
+    pub fn update_minimap(&self, data: MinimapOverlayData) {
+        let _ = self.tx.send(OverlayCmd::SetMinimapData(data));
+    }
+
+    pub fn update_menu(&self, data: MenuOverlayData) {
+        let _ = self.tx.send(OverlayCmd::SetMenuData(data));
+    }
+
+    pub fn set_minimap_config(&self, on_left: bool, large: bool, wards_enabled: bool) {
+        let _ = self.tx.send(OverlayCmd::SetMinimapConfig {
+            on_left,
+            large,
+            wards_enabled,
+        });
+    }
+
     pub fn set_board_visible(&self, visible: bool) {
         let _ = self.tx.send(OverlayCmd::SetBoardVisible(visible));
     }
@@ -202,8 +334,8 @@ impl OverlayController {
         let _ = self.tx.send(OverlayCmd::SetHudEnabled(enabled));
     }
 
-    pub fn set_audio_muted(&self, muted: bool) {
-        let _ = self.tx.send(OverlayCmd::SetAudioMuted(muted));
+    pub fn set_audio_mode(&self, mode: AudioMode) {
+        let _ = self.tx.send(OverlayCmd::SetAudioMode(mode));
     }
 
     pub fn set_appearance(&self, scale_pct: u32, opacity_pct: u32) {
@@ -235,8 +367,8 @@ mod win32_overlay {
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-        SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+        ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC,
+        ReleaseDC, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
         BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -245,23 +377,45 @@ mod win32_overlay {
         RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW, GetCursorPos,
-        GetSystemMetrics, GetWindowRect, IsIconic, IsWindowVisible, PeekMessageW, RegisterClassExW,
-        SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, MSG,
-        PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_HOTKEY, WNDCLASSEXW,
-        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-        WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW, GetClientRect,
+        GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect, IsIconic,
+        IsWindowVisible, PeekMessageW, RegisterClassExW, SetWindowPos, ShowWindow,
+        TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, MSG, PM_REMOVE, SM_CXSCREEN,
+        SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
+        SW_SHOWNOACTIVATE, ULW_ALPHA, WM_HOTKEY, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
     const LOGICAL_W: f32 = 504.0;
     const BOARD_W: f32 = 860.0;
-    const BOARD_H: f32 = 316.0;
+    const BOARD_H: f32 = 340.0;
+    const BUILD_W: f32 = 382.0;
     const DOCK_W: f32 = 42.0;
     const DOCK_H: f32 = 118.0;
+    const MENU_W: f32 = 282.0;
+    const MENU_H_COLLAPSED: f32 = 46.0;
+    const MENU_H_EXPANDED: f32 = 116.0;
     const HOTKEY_ROSHAN_ID: i32 = 1;
     const HOTKEY_BOARD_ID: i32 = 2;
     const DB_AVATAR_PNG: &[u8] = include_bytes!("../../assets/db_avatar.png");
+
+    #[derive(Clone, Copy)]
+    enum MenuClick {
+        SelectRole(Role),
+        OpenApp,
+        StartSim,
+        ToggleBoard,
+    }
+
+    struct MenuBridge {
+        hwnd_menu: isize,
+        scale: f32,
+        role: Role,
+        expanded: bool,
+        hovered_id: i32,
+        dirty: bool,
+        clicks: Vec<MenuClick>,
+    }
 
     fn load_db_avatar() -> Option<DecodedIcon> {
         let img = image::load_from_memory(DB_AVATAR_PNG).ok()?.to_rgba8();
@@ -289,6 +443,15 @@ mod win32_overlay {
             hovered_btn: -1,
             dirty: false,
             clicked: Vec::new(),
+        });
+        static MENU_BRIDGE: std::cell::RefCell<MenuBridge> = std::cell::RefCell::new(MenuBridge {
+            hwnd_menu: 0,
+            scale: 1.0,
+            role: Role::Carry,
+            expanded: true,
+            hovered_id: -1,
+            dirty: true,
+            clicks: Vec::new(),
         });
     }
 
@@ -329,17 +492,42 @@ mod win32_overlay {
         }
     }
 
-    pub fn run_overlay_loop(rx: Receiver<OverlayCmd>, hk_tx: Sender<HotkeyEvent>) {
+    fn activate_toast(
+        toast: OverlayToast,
+        active_toast: &mut Option<ActiveToast>,
+        audio: &AudioEngine,
+        audio_mode: AudioMode,
+    ) {
+        if let Some((tone, ref text)) = toast.sound {
+            audio.notify(audio_mode, tone, text);
+        }
+        *active_toast = Some(ActiveToast {
+            toast,
+            started_at: Instant::now(),
+        });
+    }
+
+    pub fn run_overlay_loop(rx: Receiver<OverlayCmd>, hk_tx: Sender<HotkeyEvent>, audio: AudioEngine) {
         let fonts = Fonts::load();
         let db_avatar = load_db_avatar();
 
         let toast_class: Vec<u16> = "DotaBoosterOverlayWnd\0".encode_utf16().collect();
         let board_class: Vec<u16> = "DotaBoosterBoardWnd\0".encode_utf16().collect();
         let dock_class: Vec<u16> = "DotaBoosterDockWnd\0".encode_utf16().collect();
+        let build_class: Vec<u16> = "DotaBoosterBuildWnd\0".encode_utf16().collect();
+        let minimap_class: Vec<u16> = "DotaBoosterMinimapWnd\0".encode_utf16().collect();
+        let menu_class: Vec<u16> = "DotaBoosterMenuWnd\0".encode_utf16().collect();
         let empty_title: Vec<u16> = "\0".encode_utf16().collect();
         let hinstance = unsafe { GetModuleHandleW(null_mut()) };
 
-        for cls in [&toast_class, &board_class, &dock_class] {
+        for cls in [
+            &toast_class,
+            &board_class,
+            &dock_class,
+            &build_class,
+            &minimap_class,
+            &menu_class,
+        ] {
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 style: 0,
@@ -398,6 +586,40 @@ mod win32_overlay {
             )
         };
 
+        let hwnd_build = unsafe {
+            CreateWindowExW(
+                ex_style,
+                build_class.as_ptr(),
+                empty_title.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                BUILD_W as i32,
+                110,
+                null_mut(),
+                null_mut(),
+                hinstance,
+                null_mut(),
+            )
+        };
+
+        let hwnd_minimap = unsafe {
+            CreateWindowExW(
+                ex_style,
+                minimap_class.as_ptr(),
+                empty_title.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                264,
+                264,
+                null_mut(),
+                null_mut(),
+                hinstance,
+                null_mut(),
+            )
+        };
+
         let hwnd_dock = unsafe {
             CreateWindowExW(
                 dock_ex_style,
@@ -414,6 +636,24 @@ mod win32_overlay {
                 null_mut(),
             )
         };
+
+        let hwnd_menu = unsafe {
+            CreateWindowExW(
+                dock_ex_style,
+                menu_class.as_ptr(),
+                empty_title.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                282,
+                116,
+                null_mut(),
+                null_mut(),
+                hinstance,
+                null_mut(),
+            )
+        };
+
         DOCK_BRIDGE.with(|b| {
             let mut m = b.borrow_mut();
             m.hwnd_dock = hwnd_dock as isize;
@@ -421,6 +661,16 @@ mod win32_overlay {
             m.hovered_btn = -1;
             m.dirty = true;
             m.clicked.clear();
+        });
+        MENU_BRIDGE.with(|b| {
+            let mut m = b.borrow_mut();
+            m.hwnd_menu = hwnd_menu as isize;
+            m.scale = 1.0;
+            m.role = Role::Carry;
+            m.expanded = true;
+            m.hovered_id = -1;
+            m.dirty = true;
+            m.clicks.clear();
         });
 
         if hwnd_toast.is_null() {
@@ -437,24 +687,38 @@ mod win32_overlay {
         let mut position = OverlayPosition::TopCenter;
         let mut toasts_enabled = true;
         let mut hud_enabled = true;
-        let mut audio_muted = false;
+        let mut audio_mode = AudioMode::Chime;
+        let mut minimap_on_left = true;
+        let mut minimap_large = false;
+        let mut minimap_wards_enabled = true;
         let mut user_scale = 1.0_f32;
         let mut user_opacity = 1.0_f32;
         let mut cur_hotkey = OverlayHotkey::AltX;
         let mut hud = OverlayHudSnapshot::default();
         let mut board_data = CoachBoardData::default();
+        let mut build_win_data = BuildWindowData::default();
+        let mut minimap_data = MinimapOverlayData::default();
+        let mut menu_data = MenuOverlayData::default();
         let mut board_visible = false;
         let mut board_dirty = false;
+        let mut build_dirty = false;
         let mut dock_dirty = true;
+        let mut menu_dirty = true;
         let mut active_toast: Option<ActiveToast> = None;
         let mut active_skill: Option<ActiveSkillPill> = None;
         let mut toast_queue: VecDeque<OverlayToast> = VecDeque::new();
         let mut toast_shown = false;
         let mut board_shown = false;
+        let mut build_shown = false;
+        let mut minimap_shown = false;
         let mut dock_shown = false;
+        let mut menu_shown = false;
         let mut last_toast_topmost = Instant::now();
         let mut last_board_topmost = Instant::now();
+        let mut last_build_topmost = Instant::now();
+        let mut last_minimap_topmost = Instant::now();
         let mut last_dock_topmost = Instant::now();
+        let mut last_menu_topmost = Instant::now();
 
         loop {
             let mut msg: MSG = unsafe { std::mem::zeroed() };
@@ -482,13 +746,27 @@ mod win32_overlay {
                 match rx.try_recv() {
                     Ok(OverlayCmd::ShowToast(toast)) => {
                         if toasts_enabled {
-                            if toast.severity == TipSeverity::Warning || active_toast.is_none() {
-                                active_toast = Some(ActiveToast {
-                                    toast,
-                                    started_at: Instant::now(),
-                                });
-                            } else if toast_queue.len() < 4 {
-                                toast_queue.push_back(toast);
+                            let dup_active = active_toast
+                                .as_ref()
+                                .map(|a| a.toast.title == toast.title)
+                                .unwrap_or(false);
+                            let dup_queued = toast_queue.iter().any(|t| t.title == toast.title);
+                            if !dup_active && !dup_queued {
+                                if active_toast.is_none() {
+                                    activate_toast(toast, &mut active_toast, &audio, audio_mode);
+                                } else if toast_queue.len() < 6 {
+                                    // Never stack two toasts or fire two sounds at once: queue for next notification.
+                                    if toast.severity == TipSeverity::Warning
+                                        && toast_queue
+                                            .front()
+                                            .map(|f| f.severity != TipSeverity::Warning)
+                                            .unwrap_or(true)
+                                    {
+                                        toast_queue.push_front(toast);
+                                    } else {
+                                        toast_queue.push_back(toast);
+                                    }
+                                }
                             }
                         }
                     }
@@ -508,6 +786,64 @@ mod win32_overlay {
                     Ok(OverlayCmd::SetBoardData(data)) => {
                         board_data = data;
                         board_dirty = true;
+                    }
+                    Ok(OverlayCmd::SetBuildWindow(data)) => {
+                        let changed = build_win_data.visible != data.visible
+                            || build_win_data.stage_tag != data.stage_tag
+                            || build_win_data.role_label != data.role_label
+                            || build_win_data.counters.len() != data.counters.len()
+                            || build_win_data.counters.iter().zip(data.counters.iter()).any(|(a, b)| {
+                                a.name != b.name
+                                    || a.vs_hero != b.vs_hero
+                                    || a.cost != b.cost
+                                    || a.owned != b.owned
+                                    || a.affordable != b.affordable
+                                    || a.icon.is_some() != b.icon.is_some()
+                            })
+                            || build_win_data.items.len() != data.items.len()
+                            || build_win_data.items.iter().zip(data.items.iter()).any(|(a, b)| {
+                                a.name != b.name
+                                    || a.cost != b.cost
+                                    || a.target_time != b.target_time
+                                    || a.owned != b.owned
+                                    || a.affordable != b.affordable
+                                    || a.is_counter != b.is_counter
+                                    || a.icon.is_some() != b.icon.is_some()
+                            });
+                        build_win_data = data;
+                        if changed {
+                            build_dirty = true;
+                        }
+                    }
+                    Ok(OverlayCmd::SetMinimapData(data)) => {
+                        minimap_data = data;
+                    }
+                    Ok(OverlayCmd::SetMenuData(data)) => {
+                        if menu_data.visible != data.visible
+                            || menu_data.role != data.role
+                            || menu_data.live_dot != data.live_dot
+                        {
+                            menu_data = data;
+                            MENU_BRIDGE.with(|b| {
+                                b.borrow_mut().role = menu_data.role;
+                            });
+                            menu_dirty = true;
+                        }
+                    }
+                    Ok(OverlayCmd::SetMinimapConfig {
+                        on_left,
+                        large,
+                        wards_enabled,
+                    }) => {
+                        if minimap_on_left != on_left
+                            || minimap_large != large
+                            || minimap_wards_enabled != wards_enabled
+                        {
+                            minimap_on_left = on_left;
+                            minimap_large = large;
+                            minimap_wards_enabled = wards_enabled;
+                            build_dirty = true;
+                        }
                     }
                     Ok(OverlayCmd::SetBoardVisible(vis)) => {
                         if board_visible != vis {
@@ -533,9 +869,9 @@ mod win32_overlay {
                             dock_dirty = true;
                         }
                     }
-                    Ok(OverlayCmd::SetAudioMuted(m)) => {
-                        if audio_muted != m {
-                            audio_muted = m;
+                    Ok(OverlayCmd::SetAudioMode(mode)) => {
+                        if audio_mode != mode {
+                            audio_mode = mode;
                             dock_dirty = true;
                         }
                     }
@@ -546,6 +882,7 @@ mod win32_overlay {
                             user_scale = scale_mul;
                             user_opacity = opacity;
                             board_dirty = true;
+                            build_dirty = true;
                         }
                     }
                     Ok(OverlayCmd::SetBoardHotkey(hk)) => {
@@ -608,7 +945,11 @@ mod win32_overlay {
                         let _ = hk_tx.send(HotkeyEvent::ToggleHud);
                     }
                     1 => {
-                        audio_muted = !audio_muted;
+                        audio_mode = if audio_mode == AudioMode::Muted {
+                            AudioMode::Chime
+                        } else {
+                            AudioMode::Muted
+                        };
                         dock_dirty = true;
                         let _ = hk_tx.send(HotkeyEvent::CycleAudio);
                     }
@@ -622,18 +963,43 @@ mod win32_overlay {
                 }
             }
 
+            // Process clicks coming from the In-Game Dota 2 Main Menu Role Pill overlay
+            let menu_clicks: Vec<MenuClick> = MENU_BRIDGE.with(|b| {
+                let mut m = b.borrow_mut();
+                if m.dirty {
+                    menu_dirty = true;
+                    m.dirty = false;
+                }
+                std::mem::take(&mut m.clicks)
+            });
+            for mc in menu_clicks {
+                match mc {
+                    MenuClick::SelectRole(r) => {
+                        menu_data.role = r;
+                        menu_dirty = true;
+                        let _ = hk_tx.send(HotkeyEvent::MenuSelectRole(r));
+                    }
+                    MenuClick::OpenApp => {
+                        let _ = hk_tx.send(HotkeyEvent::MenuOpenApp);
+                    }
+                    MenuClick::StartSim => {
+                        let _ = hk_tx.send(HotkeyEvent::MenuStartSimMatch);
+                    }
+                    MenuClick::ToggleBoard => {
+                        let _ = hk_tx.send(HotkeyEvent::MenuToggleBoard);
+                    }
+                }
+            }
+
             if let Some(ref active) = active_toast {
                 if active.started_at.elapsed() >= active.toast.duration {
-                    active_toast = toast_queue.pop_front().map(|toast| ActiveToast {
-                        toast,
-                        started_at: Instant::now(),
-                    });
+                    active_toast = None;
+                    if let Some(next_toast) = toast_queue.pop_front() {
+                        activate_toast(next_toast, &mut active_toast, &audio, audio_mode);
+                    }
                 }
             } else if let Some(next_toast) = toast_queue.pop_front() {
-                active_toast = Some(ActiveToast {
-                    toast: next_toast,
-                    started_at: Instant::now(),
-                });
+                activate_toast(next_toast, &mut active_toast, &audio, audio_mode);
             }
 
             if let Some(ref sk) = active_skill {
@@ -646,6 +1012,7 @@ mod win32_overlay {
             let scale = (dpi / 96.0).clamp(1.0, 2.5) * user_scale;
             let win_alpha = (user_opacity * 255.0).round().clamp(40.0, 255.0) as u8;
             DOCK_BRIDGE.with(|b| b.borrow_mut().scale = (dpi / 96.0).clamp(1.0, 2.5));
+            MENU_BRIDGE.with(|b| b.borrow_mut().scale = (dpi / 96.0).clamp(1.0, 2.5));
             let vp = target_viewport_rect();
 
             // 1. Update Top Toast / Mini-HUD / Skill Pill Window
@@ -744,7 +1111,110 @@ mod win32_overlay {
                 }
             }
 
-            // 3. Clickable 3-Button In-Game Quick Control Pill (Screenshot #12)
+            // 3. Horizontal In-Game Build Window (★ counters strip ABOVE + horizontal item-card strip with icons)
+            if !hwnd_build.is_null() {
+                let show_build_win = build_win_data.visible && !build_win_data.items.is_empty();
+                if !show_build_win {
+                    if build_shown {
+                        unsafe { ShowWindow(hwnd_build, SW_HIDE) };
+                        build_shown = false;
+                    }
+                } else {
+                    let need_topmost =
+                        !build_shown || last_build_topmost.elapsed() >= Duration::from_secs(2);
+                    if build_dirty || !build_shown || need_topmost {
+                        build_dirty = false;
+                        let bscale = (dpi / 96.0).clamp(1.0, 2.5) * user_scale.clamp(0.75, 1.35);
+                        let col_count = build_win_data.items.len().clamp(1, 5);
+                        let has_counters = !build_win_data.counters.is_empty();
+                        let logical_bw = (26.0
+                            + (col_count as f32 * 64.0)
+                            + ((col_count.saturating_sub(1)) as f32 * 9.0))
+                            .max(260.0);
+                        let logical_bh = 108.0 + if has_counters { 42.0 } else { 0.0 };
+                        let bw = (logical_bw * bscale).round() as i32;
+                        let bh = (logical_bh * bscale).round() as i32;
+                        let mut bcanvas = Canvas::new(bw as usize, bh as usize);
+                        render_build_window(&mut bcanvas, &fonts, bscale, &build_win_data);
+                        let margin_x = (14.0 * bscale).round() as i32;
+                        let shop_reserve_y = (206.0 * (vp.3 as f32 / 1080.0)).round() as i32;
+                        let bx = if minimap_on_left {
+                            vp.0 + vp.2 - bw - margin_x
+                        } else {
+                            vp.0 + margin_x
+                        };
+                        let by = (vp.1 + vp.3 - shop_reserve_y - bh).max(vp.1 + 48);
+                        present_layered(
+                            hwnd_build,
+                            &bcanvas,
+                            bx,
+                            by,
+                            win_alpha,
+                            !build_shown,
+                            need_topmost,
+                        );
+                        build_shown = true;
+                        if need_topmost {
+                            last_build_topmost = Instant::now();
+                        }
+                    }
+                }
+            }
+
+            // 4. Transparent Minimap Overlay (Enemy Presence Strip above minimap + Ward Spots + Missing Heroes + Enemy Wards)
+            let has_enemy_strip = !minimap_data.enemy_strip.is_empty();
+            let has_minimap_markers = minimap_data.in_match
+                && ((minimap_wards_enabled && !minimap_data.ward_spots.is_empty())
+                    || !minimap_data.missing_heroes.is_empty()
+                    || !minimap_data.enemy_wards.is_empty()
+                    || has_enemy_strip);
+            if !hwnd_minimap.is_null() {
+                if !has_minimap_markers {
+                    if minimap_shown {
+                        unsafe { ShowWindow(hwnd_minimap, SW_HIDE) };
+                        minimap_shown = false;
+                    }
+                } else {
+                    let (mx, my, mw, mh) =
+                        crate::vision::minimap_rect_in_viewport(vp, minimap_on_left, minimap_large);
+                    let ms = (mw as f32 / 240.0).clamp(0.65, 1.8);
+                    let strip_h = if has_enemy_strip {
+                        (46.0 * ms).round() as i32
+                    } else {
+                        0
+                    };
+                    let pad_px = 14;
+                    let win_w = mw + pad_px * 2;
+                    let win_h = mh + pad_px * 2 + strip_h;
+                    let mut mcanvas = Canvas::new(win_w as usize, win_h as usize);
+                    render_minimap_overlay(
+                        &mut mcanvas,
+                        &fonts,
+                        pad_px as f32,
+                        (pad_px + strip_h) as f32,
+                        mw as f32,
+                        minimap_wards_enabled,
+                        &minimap_data,
+                    );
+                    let need_topmost =
+                        !minimap_shown || last_minimap_topmost.elapsed() >= Duration::from_secs(2);
+                    present_layered(
+                        hwnd_minimap,
+                        &mcanvas,
+                        mx - pad_px,
+                        my - pad_px - strip_h,
+                        255,
+                        !minimap_shown,
+                        need_topmost,
+                    );
+                    minimap_shown = true;
+                    if need_topmost {
+                        last_minimap_topmost = Instant::now();
+                    }
+                }
+            }
+
+            // 5. Clickable 3-Button In-Game Quick Control Pill (Screenshot #12)
             let show_dock = !hwnd_dock.is_null() && (hud.in_match || board_visible);
             if !hwnd_dock.is_null() {
                 if !show_dock {
@@ -789,7 +1259,7 @@ mod win32_overlay {
                             db_avatar.as_ref(),
                             dock_scale,
                             hud_enabled,
-                            audio_muted,
+                            audio_mode == AudioMode::Muted,
                             board_visible,
                             hovered,
                         );
@@ -804,7 +1274,81 @@ mod win32_overlay {
                 }
             }
 
-            let sleep_ms = if show_toast || show_skill { 16 } else { 70 };
+            // 6. Clickable In-Game Dota 2 Main Menu Role Pill Bar
+            let dota_fg = is_dota_foreground();
+            let show_menu = !hwnd_menu.is_null() && menu_data.visible && !hud.in_match && dota_fg;
+            if !hwnd_menu.is_null() {
+                if !show_menu {
+                    if menu_shown {
+                        unsafe { ShowWindow(hwnd_menu, SW_HIDE) };
+                        menu_shown = false;
+                    }
+                } else {
+                    let (mut menu_hovered, menu_expanded, cur_menu_role) = MENU_BRIDGE.with(|b| {
+                        let m = b.borrow();
+                        (m.hovered_id, m.expanded, m.role)
+                    });
+                    if menu_shown && menu_hovered != -1 {
+                        let mut pt = POINT { x: 0, y: 0 };
+                        let mut rc = RECT {
+                            left: 0,
+                            top: 0,
+                            right: 0,
+                            bottom: 0,
+                        };
+                        let inside = unsafe {
+                            GetCursorPos(&mut pt) != 0
+                                && GetWindowRect(hwnd_menu, &mut rc) != 0
+                                && pt.x >= rc.left
+                                && pt.x < rc.right
+                                && pt.y >= rc.top
+                                && pt.y < rc.bottom
+                        };
+                        if !inside {
+                            menu_hovered = -1;
+                            menu_dirty = true;
+                            MENU_BRIDGE.with(|b| b.borrow_mut().hovered_id = -1);
+                        }
+                    }
+                    let need_topmost =
+                        !menu_shown || last_menu_topmost.elapsed() >= Duration::from_secs(2);
+                    let mscale = (dpi / 96.0).clamp(1.0, 2.5);
+                    if menu_dirty || !menu_shown || need_topmost {
+                        menu_dirty = false;
+                        let mw = (MENU_W * mscale).round() as i32;
+                        let mh_log = if menu_expanded {
+                            MENU_H_EXPANDED
+                        } else {
+                            MENU_H_COLLAPSED
+                        };
+                        let mh = (mh_log * mscale).round() as i32;
+                        let mut mcanvas = Canvas::new(mw as usize, mh as usize);
+                        render_in_game_menu_overlay(
+                            &mut mcanvas,
+                            &fonts,
+                            mscale,
+                            cur_menu_role,
+                            menu_expanded,
+                            menu_hovered,
+                            db_avatar.as_ref(),
+                            menu_data.live_dot,
+                        );
+                        let mx = vp.0 + (vp.2 - mw) / 2;
+                        let my = vp.1 + ((56.0 * (vp.3 as f32 / 1080.0).max(0.5)).round() as i32);
+                        present_layered(hwnd_menu, &mcanvas, mx, my, 255, !menu_shown, need_topmost);
+                        menu_shown = true;
+                        if need_topmost {
+                            last_menu_topmost = Instant::now();
+                        }
+                    }
+                }
+            }
+
+            let sleep_ms = if show_toast || show_skill || has_minimap_markers || show_menu {
+                24
+            } else {
+                70
+            };
             std::thread::sleep(Duration::from_millis(sleep_ms));
         }
     }
@@ -827,10 +1371,11 @@ mod win32_overlay {
         const MA_NOACTIVATE: LRESULT = 3;
 
         let is_dock = DOCK_BRIDGE.with(|b| b.borrow().hwnd_dock == hwnd as isize);
+        let is_menu = MENU_BRIDGE.with(|b| b.borrow().hwnd_menu == hwnd as isize);
 
         match msg {
             WM_NCHITTEST => {
-                if is_dock {
+                if is_dock || is_menu {
                     HTCLIENT
                 } else {
                     HTTRANSPARENT
@@ -850,6 +1395,19 @@ mod win32_overlay {
                 });
                 0
             }
+            WM_MOUSEMOVE if is_menu => {
+                let x = (lparam & 0xFFFF) as i16 as f32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as f32;
+                MENU_BRIDGE.with(|b| {
+                    let mut m = b.borrow_mut();
+                    let id = menu_hit_id(x, y, m.scale, m.expanded);
+                    if m.hovered_id != id {
+                        m.hovered_id = id;
+                        m.dirty = true;
+                    }
+                });
+                0
+            }
             WM_MOUSELEAVE if is_dock => {
                 DOCK_BRIDGE.with(|b| {
                     let mut m = b.borrow_mut();
@@ -860,7 +1418,17 @@ mod win32_overlay {
                 });
                 0
             }
-            WM_LBUTTONDOWN if is_dock => 0,
+            WM_MOUSELEAVE if is_menu => {
+                MENU_BRIDGE.with(|b| {
+                    let mut m = b.borrow_mut();
+                    if m.hovered_id != -1 {
+                        m.hovered_id = -1;
+                        m.dirty = true;
+                    }
+                });
+                0
+            }
+            WM_LBUTTONDOWN if is_dock || is_menu => 0,
             WM_LBUTTONUP if is_dock => {
                 let y = ((lparam >> 16) & 0xFFFF) as i16 as f32;
                 DOCK_BRIDGE.with(|b| {
@@ -873,7 +1441,250 @@ mod win32_overlay {
                 });
                 0
             }
+            WM_LBUTTONUP if is_menu => {
+                let x = (lparam & 0xFFFF) as i16 as f32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as f32;
+                MENU_BRIDGE.with(|b| {
+                    let mut m = b.borrow_mut();
+                    let id = menu_hit_id(x, y, m.scale, m.expanded);
+                    match id {
+                        0 => {
+                            m.expanded = !m.expanded;
+                            m.dirty = true;
+                        }
+                        1 => {
+                            m.clicks.push(MenuClick::OpenApp);
+                        }
+                        2 => {
+                            m.clicks.push(MenuClick::StartSim);
+                        }
+                        3 => {
+                            m.clicks.push(MenuClick::ToggleBoard);
+                        }
+                        10..=13 => {
+                            let idx = (id - 10) as usize;
+                            let others: Vec<Role> =
+                                Role::ALL.iter().copied().filter(|r| *r != m.role).collect();
+                            if let Some(&picked) = others.get(idx) {
+                                m.role = picked;
+                                m.clicks.push(MenuClick::SelectRole(picked));
+                                m.dirty = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                });
+                0
+            }
             _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        }
+    }
+
+    fn menu_hit_id(x_px: f32, y_px: f32, scale: f32, expanded: bool) -> i32 {
+        let lx = x_px / scale.max(0.5);
+        let ly = y_px / scale.max(0.5);
+        if (6.0..=40.0).contains(&ly) {
+            if (47.0..=145.0).contains(&lx) {
+                return 0;
+            }
+            if (150.0..=180.0).contains(&lx) {
+                return 1;
+            }
+            if (186.0..=216.0).contains(&lx) {
+                return 2;
+            }
+            if (222.0..=252.0).contains(&lx) {
+                return 3;
+            }
+        }
+        if expanded && (48.0..=114.0).contains(&ly) {
+            for i in 0..4 {
+                let x0 = 15.0 + i as f32 * 65.0;
+                if (x0..=(x0 + 58.0)).contains(&lx) {
+                    return 10 + i as i32;
+                }
+            }
+        }
+        -1
+    }
+
+    fn draw_canvas_role_icon(c: &mut Canvas, role: Role, cx: f32, cy: f32, s: f32, fg: [u8; 4], cutout: [u8; 4]) {
+        match role {
+            Role::Carry => {
+                c.draw_line_thick(cx - 5.5 * s, cy + 5.5 * s, cx + 6.5 * s, cy - 6.5 * s, 1.8 * s, fg);
+                c.draw_line_thick(cx - 4.0 * s, cy - 1.0 * s, cx + 1.0 * s, cy + 4.0 * s, 1.2 * s, fg);
+                c.fill_circle(cx - 6.0 * s, cy + 6.0 * s, 1.6 * s, fg);
+            }
+            Role::Mid => {
+                c.draw_line_thick(cx - 4.5 * s, cy - 5.0 * s, cx + 5.0 * s, cy - 5.5 * s, 1.1 * s, fg);
+                c.draw_line_thick(cx + 5.0 * s, cy - 5.5 * s, cx + 5.0 * s, cy + 4.5 * s, 1.1 * s, fg);
+                c.draw_line_thick(cx - 4.5 * s, cy - 5.0 * s, cx + 5.0 * s, cy + 4.5 * s, 0.7 * s, fg);
+                c.draw_line_thick(cx - 6.0 * s, cy + 6.0 * s, cx + 6.2 * s, cy - 6.2 * s, 1.2 * s, fg);
+                c.fill_circle(cx + 6.4 * s, cy - 6.4 * s, 1.8 * s, fg);
+            }
+            Role::Offlane => {
+                c.fill_rounded_rect(cx - 5.8 * s, cy - 6.2 * s, 11.6 * s, 12.2 * s, 3.5 * s, fg);
+                c.draw_line_thick(cx + 1.2 * s, cy - 4.2 * s, cx - 2.0 * s, cy + 0.2 * s, 1.1 * s, cutout);
+                c.draw_line_thick(cx - 2.0 * s, cy + 0.2 * s, cx + 1.6 * s, cy + 0.2 * s, 1.1 * s, cutout);
+                c.draw_line_thick(cx + 1.6 * s, cy + 0.2 * s, cx - 1.2 * s, cy + 4.4 * s, 1.1 * s, cutout);
+            }
+            Role::Support4 => {
+                c.fill_rounded_rect(cx - 5.5 * s, cy + 2.5 * s, 11.0 * s, 3.6 * s, 1.8 * s, fg);
+                c.fill_circle(cx - 0.5 * s, cy - 2.5 * s, 2.2 * s, fg);
+                c.draw_line_thick(cx - 0.5 * s, cy - 6.2 * s, cx - 0.5 * s, cy + 1.2 * s, 0.9 * s, fg);
+                c.draw_line_thick(cx - 4.2 * s, cy - 2.5 * s, cx + 3.2 * s, cy - 2.5 * s, 0.9 * s, fg);
+                c.fill_circle(cx + 4.6 * s, cy - 5.2 * s, 1.4 * s, fg);
+            }
+            Role::Support5 => {
+                c.fill_rounded_rect(cx - 5.5 * s, cy + 2.8 * s, 11.0 * s, 3.6 * s, 1.8 * s, fg);
+                c.fill_circle(cx, cy - 2.2 * s, 3.4 * s, fg);
+                c.fill_circle(cx, cy - 2.0 * s, 1.2 * s, cutout);
+                c.draw_line_thick(cx, cy - 6.8 * s, cx, cy - 3.6 * s, 1.4 * s, fg);
+            }
+        }
+    }
+
+    fn render_in_game_menu_overlay(
+        c: &mut Canvas,
+        fonts: &Fonts,
+        scale: f32,
+        role: Role,
+        expanded: bool,
+        hovered: i32,
+        db_avatar: Option<&DecodedIcon>,
+        live_dot: [u8; 4],
+    ) {
+        let pill_w = 272.0 * scale;
+        let pill_h = 42.0 * scale;
+        let pill_x = 5.0 * scale;
+        let pill_y = 2.0 * scale;
+
+        c.draw_card(
+            pill_x,
+            pill_y,
+            pill_w,
+            pill_h,
+            21.0 * scale,
+            [20, 19, 24, 244],
+            [56, 52, 66, 238],
+        );
+
+        let cy = pill_y + pill_h * 0.5;
+        if let Some(av) = db_avatar {
+            c.blit_icon_rounded(
+                pill_x + 10.0 * scale,
+                cy - 13.0 * scale,
+                26.0 * scale,
+                26.0 * scale,
+                6.0 * scale,
+                av,
+                1.0,
+            );
+            c.fill_circle(pill_x + 34.0 * scale, cy + 10.0 * scale, 3.2 * scale, live_dot);
+        } else {
+            c.fill_circle(pill_x + 23.0 * scale, cy, 9.0 * scale, [224, 70, 94, 245]);
+        }
+
+        let rpill_x = 47.0 * scale;
+        let rpill_y = pill_y + 6.0 * scale;
+        let rpill_w = 98.0 * scale;
+        let rpill_h = 30.0 * scale;
+        let rpill_bg = if expanded || hovered == 0 {
+            [58, 56, 65, 250]
+        } else {
+            [46, 44, 52, 248]
+        };
+        c.fill_rounded_rect(rpill_x, rpill_y, rpill_w, rpill_h, 15.0 * scale, rpill_bg);
+        draw_canvas_role_icon(
+            c,
+            role,
+            rpill_x + 17.0 * scale,
+            cy,
+            scale,
+            [246, 245, 250, 255],
+            rpill_bg,
+        );
+        c.draw_text_clipped(
+            fonts.bold(),
+            role.label(),
+            rpill_x + 31.0 * scale,
+            cy,
+            13.0 * scale,
+            [246, 245, 250, 255],
+            62.0 * scale,
+        );
+
+        let btn_centers = [(1, 165.0), (2, 201.0), (3, 237.0)];
+        for (bid, bx_log) in btn_centers {
+            let bx = bx_log * scale;
+            let bg = if hovered == bid {
+                [56, 54, 66, 250]
+            } else {
+                [38, 37, 44, 248]
+            };
+            c.fill_circle(bx, cy, 15.0 * scale, bg);
+            let fg = [242, 240, 246, 255];
+            match bid {
+                1 => {
+                    c.stroke_circle(bx - 2.0 * scale, cy - 2.2 * scale, 2.5 * scale, 1.1 * scale, fg);
+                    c.draw_line_thick(bx - 5.2 * scale, cy + 4.4 * scale, bx + 1.2 * scale, cy + 4.4 * scale, 1.0 * scale, fg);
+                    c.stroke_circle(bx + 3.2 * scale, cy - 2.6 * scale, 2.0 * scale, 1.0 * scale, fg);
+                }
+                2 => {
+                    c.fill_rounded_rect(bx - 6.0 * scale, cy - 3.6 * scale, 12.0 * scale, 7.2 * scale, 3.0 * scale, fg);
+                    c.draw_line_thick(bx - 3.6 * scale, cy, bx - 1.2 * scale, cy, 0.9 * scale, bg);
+                    c.draw_line_thick(bx - 2.4 * scale, cy - 1.2 * scale, bx - 2.4 * scale, cy + 1.2 * scale, 0.9 * scale, bg);
+                    c.fill_circle(bx + 2.8 * scale, cy - 0.6 * scale, 1.1 * scale, bg);
+                }
+                _ => {
+                    c.draw_line_thick(bx - 4.4 * scale, cy + 4.4 * scale, bx + 4.2 * scale, cy + 4.4 * scale, 0.9 * scale, fg);
+                    c.draw_line_thick(bx - 4.4 * scale, cy - 4.2 * scale, bx - 4.4 * scale, cy + 4.4 * scale, 0.9 * scale, fg);
+                    c.draw_line_thick(bx, cy, bx + 4.6 * scale, cy - 4.6 * scale, 1.0 * scale, fg);
+                    c.fill_circle(bx + 4.6 * scale, cy - 4.6 * scale, 1.4 * scale, fg);
+                }
+            }
+        }
+
+        if expanded {
+            let mut slot_i = 0usize;
+            for &r in &Role::ALL {
+                if r == role {
+                    continue;
+                }
+                let mx = (15.0 + slot_i as f32 * 65.0 + 29.0) * scale;
+                let mcy = 68.0 * scale;
+                let hid = 10 + slot_i as i32;
+                let mbg = if hovered == hid {
+                    [44, 42, 54, 248]
+                } else {
+                    [20, 19, 24, 244]
+                };
+                c.fill_circle(mx, mcy, 18.0 * scale, mbg);
+                c.stroke_circle(mx, mcy, 18.0 * scale, 1.0 * scale, [52, 48, 62, 235]);
+                draw_canvas_role_icon(c, r, mx, mcy, scale, [246, 245, 250, 255], mbg);
+
+                let lp_x = (15.0 + slot_i as f32 * 65.0) * scale;
+                let lp_y = 90.0 * scale;
+                let lp_w = 58.0 * scale;
+                let lp_h = 19.0 * scale;
+                let lbg = if hovered == hid {
+                    [42, 40, 50, 248]
+                } else {
+                    [18, 17, 22, 246]
+                };
+                c.fill_rounded_rect(lp_x, lp_y, lp_w, lp_h, 9.5 * scale, lbg);
+                let tw = c.measure_text(fonts.bold(), r.label(), 10.5 * scale);
+                c.draw_text_clipped(
+                    fonts.bold(),
+                    r.label(),
+                    lp_x + ((lp_w - tw).max(4.0) * 0.5),
+                    lp_y + lp_h * 0.5,
+                    10.5 * scale,
+                    [246, 245, 250, 255],
+                    lp_w - 4.0,
+                );
+                slot_i += 1;
+            }
         }
     }
 
@@ -1012,6 +1823,21 @@ mod win32_overlay {
         }
     }
 
+    fn is_dota_foreground() -> bool {
+        let cls_sdl: Vec<u16> = "SDL_app\0".encode_utf16().collect();
+        let title_dota: Vec<u16> = "Dota 2\0".encode_utf16().collect();
+        unsafe {
+            let mut hwnd = FindWindowW(cls_sdl.as_ptr(), title_dota.as_ptr());
+            if hwnd.is_null() {
+                hwnd = FindWindowW(std::ptr::null(), title_dota.as_ptr());
+            }
+            !hwnd.is_null()
+                && IsWindowVisible(hwnd) != 0
+                && IsIconic(hwnd) == 0
+                && GetForegroundWindow() == hwnd
+        }
+    }
+
     fn target_viewport_rect() -> (i32, i32, i32, i32) {
         let cls_sdl: Vec<u16> = "SDL_app\0".encode_utf16().collect();
         let title_dota: Vec<u16> = "Dota 2\0".encode_utf16().collect();
@@ -1021,6 +1847,17 @@ mod win32_overlay {
                 hwnd = FindWindowW(std::ptr::null(), title_dota.as_ptr());
             }
             if !hwnd.is_null() && IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
+                let mut crc: RECT = std::mem::zeroed();
+                if GetClientRect(hwnd, &mut crc) != 0 {
+                    let mut pt = POINT { x: 0, y: 0 };
+                    if ClientToScreen(hwnd, &mut pt) != 0 {
+                        let cw = crc.right - crc.left;
+                        let ch = crc.bottom - crc.top;
+                        if cw >= 640 && ch >= 480 {
+                            return (pt.x, pt.y, cw, ch);
+                        }
+                    }
+                }
                 let mut rc: RECT = std::mem::zeroed();
                 if GetWindowRect(hwnd, &mut rc) != 0 {
                     let w = rc.right - rc.left;
@@ -1495,6 +2332,423 @@ mod win32_overlay {
         }
     }
 
+    fn draw_canvas_star(c: &mut Canvas, cx: f32, cy: f32, r_outer: f32, col: [u8; 4]) {
+        let r_inner = r_outer * 0.44;
+        c.fill_circle(cx, cy, r_inner * 1.15, col);
+        for i in 0..5 {
+            let ang = -std::f32::consts::FRAC_PI_2 + i as f32 * (std::f32::consts::TAU / 5.0);
+            let tx = cx + ang.cos() * r_outer;
+            let ty = cy + ang.sin() * r_outer;
+            c.draw_line_thick(cx, cy, tx, ty, r_outer * 0.24, col);
+        }
+    }
+
+    fn render_build_window(
+        c: &mut Canvas,
+        fonts: &Fonts,
+        scale: f32,
+        data: &BuildWindowData,
+    ) {
+        let pad = 4.0 * scale;
+        let total_w = c.w as f32 - pad * 2.0;
+        let mut top_y = pad;
+
+        if !data.counters.is_empty() {
+            let bar_h = 34.0 * scale;
+            c.draw_card(
+                pad,
+                top_y,
+                total_w,
+                bar_h,
+                9.0 * scale,
+                [24, 20, 29, 240],
+                [178, 134, 62, 232],
+            );
+
+            let star_cx = pad + 14.0 * scale;
+            let star_cy = top_y + bar_h * 0.5;
+            draw_canvas_star(c, star_cx, star_cy, 6.0 * scale, [252, 208, 76, 255]);
+
+            let mut cx = pad + 26.0 * scale;
+            let chip_max_x = pad + total_w - 8.0 * scale;
+            for ctr in data.counters.iter().take(3) {
+                let tag_txt = if ctr.owned {
+                    format!("✓ {}", ctr.name)
+                } else if !ctr.vs_hero.is_empty() {
+                    format!("{} · {}", ctr.name, ctr.vs_hero)
+                } else {
+                    ctr.name.clone()
+                };
+                let tw = c.measure_text(fonts.bold(), &tag_txt, 9.8 * scale);
+                let chip_w = (tw + 32.0 * scale).min((chip_max_x - cx).max(0.0));
+                if chip_w < 54.0 * scale {
+                    break;
+                }
+                let (cbg, ctxt) = if ctr.owned {
+                    ([24, 52, 38, 238], [96, 224, 152, 255])
+                } else if ctr.affordable {
+                    ([32, 62, 42, 244], [120, 242, 168, 255])
+                } else {
+                    ([46, 36, 24, 240], [248, 202, 98, 255])
+                };
+                c.fill_rounded_rect(cx, top_y + 4.5 * scale, chip_w, bar_h - 9.0 * scale, 6.0 * scale, cbg);
+                let mut tx = cx + 5.0 * scale;
+                if let Some(ref ic) = ctr.icon {
+                    c.blit_icon_rounded(tx, top_y + 7.5 * scale, 22.0 * scale, 17.0 * scale, 3.0 * scale, ic, 1.0);
+                    tx += 26.0 * scale;
+                }
+                let avail_tw = (cx + chip_w - 5.0 * scale - tx).max(16.0 * scale);
+                c.draw_text_clipped(fonts.bold(), &tag_txt, tx, star_cy, 9.8 * scale, ctxt, avail_tw);
+                cx += chip_w + 6.0 * scale;
+            }
+            top_y += bar_h + 6.0 * scale;
+        }
+
+        let card_h = (c.h as f32 - pad - top_y).max(96.0 * scale);
+        c.draw_card(
+            pad,
+            top_y,
+            total_w,
+            card_h,
+            11.0 * scale,
+            [16, 15, 20, 244],
+            [68, 56, 74, 240],
+        );
+
+        let hy = top_y + 14.0 * scale;
+        c.fill_circle(pad + 13.0 * scale, hy, 3.6 * scale, [224, 70, 94, 255]);
+        c.draw_text(
+            fonts.bold(),
+            "СБОРКА",
+            pad + 22.0 * scale,
+            hy,
+            11.0 * scale,
+            [242, 240, 245, 255],
+        );
+        if !data.stage_tag.is_empty() {
+            let st_w = c.measure_text(fonts.bold(), &data.stage_tag, 9.5 * scale);
+            let st_x = pad + 76.0 * scale;
+            c.fill_rounded_rect(st_x, hy - 8.0 * scale, st_w + 10.0 * scale, 16.0 * scale, 4.5 * scale, [46, 36, 26, 238]);
+            c.draw_text(fonts.bold(), &data.stage_tag, st_x + 5.0 * scale, hy, 9.5 * scale, [238, 184, 82, 255]);
+        }
+        if !data.role_label.is_empty() {
+            let rw = c.measure_text(fonts.bold(), &data.role_label, 9.8 * scale);
+            c.draw_text(
+                fonts.bold(),
+                &data.role_label,
+                pad + total_w - rw - 11.0 * scale,
+                hy,
+                9.8 * scale,
+                [158, 152, 170, 240],
+            );
+        }
+
+        let tile_w = 64.0 * scale;
+        let tile_h = 72.0 * scale;
+        let gap = 9.0 * scale;
+        let row_y = top_y + 26.0 * scale;
+        let first_unowned_idx = data.items.iter().position(|it| !it.owned);
+
+        for (idx, item) in data.items.iter().take(5).enumerate() {
+            let tx = pad + 9.0 * scale + idx as f32 * (tile_w + gap);
+            let is_next = first_unowned_idx == Some(idx);
+
+            let (tbg, tborder, sub_col) = if item.owned {
+                ([24, 52, 38, 242], [58, 186, 122, 248], [96, 232, 154, 255])
+            } else if item.affordable {
+                ([28, 60, 44, 246], [96, 236, 164, 255], [128, 248, 182, 255])
+            } else if is_next {
+                ([38, 30, 32, 244], [230, 172, 78, 250], [238, 186, 86, 255])
+            } else {
+                ([28, 26, 34, 236], [56, 52, 68, 235], [176, 170, 192, 245])
+            };
+
+            c.draw_card(tx, row_y, tile_w, tile_h, 7.5 * scale, tbg, tborder);
+
+            let img_w = 52.0 * scale;
+            let img_h = 37.0 * scale;
+            let img_x = tx + (tile_w - img_w) * 0.5;
+            let img_y = row_y + 5.0 * scale;
+            if let Some(ref ic) = item.icon {
+                c.blit_icon_rounded(
+                    img_x,
+                    img_y,
+                    img_w,
+                    img_h,
+                    4.5 * scale,
+                    ic,
+                    if item.owned { 0.72 } else { 1.0 },
+                );
+            } else {
+                c.fill_rounded_rect(img_x, img_y, img_w, img_h, 4.5 * scale, [44, 40, 54, 220]);
+            }
+
+            if item.owned || item.affordable {
+                let badge = if item.owned { "✓" } else { "$" };
+                let bcol = if item.owned { [48, 178, 114, 245] } else { [230, 172, 78, 248] };
+                c.fill_rounded_rect(img_x + img_w - 13.0 * scale, img_y + 2.0 * scale, 12.0 * scale, 12.0 * scale, 3.0 * scale, bcol);
+                c.draw_text(fonts.bold(), badge, img_x + img_w - 10.0 * scale, img_y + 8.0 * scale, 8.8 * scale, [16, 16, 20, 255]);
+            }
+
+            let ntw = c.measure_text(fonts.bold(), &item.name, 8.8 * scale).min(tile_w - 6.0 * scale);
+            c.draw_text_clipped(
+                fonts.bold(),
+                &item.name,
+                tx + ((tile_w - ntw) * 0.5),
+                row_y + 49.0 * scale,
+                8.8 * scale,
+                [238, 236, 242, 250],
+                tile_w - 6.0 * scale,
+            );
+
+            let sub_txt = if item.owned {
+                "Готово".to_string()
+            } else if item.affordable {
+                format!("КУПИТЬ · {}", item.target_time)
+            } else if item.cost > 0 {
+                format!("{} · {}", item.cost, item.target_time)
+            } else {
+                item.target_time.clone()
+            };
+            let stw = c.measure_text(fonts.bold(), &sub_txt, 8.5 * scale).min(tile_w - 6.0 * scale);
+            c.draw_text_clipped(
+                fonts.bold(),
+                &sub_txt,
+                tx + ((tile_w - stw) * 0.5),
+                row_y + 62.0 * scale,
+                8.5 * scale,
+                sub_col,
+                tile_w - 6.0 * scale,
+            );
+
+            if idx + 1 < data.items.len().min(5) {
+                let ax = tx + tile_w + gap * 0.5;
+                let ay = row_y + tile_h * 0.42;
+                c.draw_line_thick(ax - 2.0 * scale, ay - 3.5 * scale, ax + 1.8 * scale, ay, 1.0 * scale, [134, 128, 150, 220]);
+                c.draw_line_thick(ax + 1.8 * scale, ay, ax - 2.0 * scale, ay + 3.5 * scale, 1.0 * scale, [134, 128, 150, 220]);
+            }
+        }
+    }
+
+    fn render_minimap_overlay(
+        c: &mut Canvas,
+        fonts: &Fonts,
+        pad_x: f32,
+        pad_y: f32,
+        map_sz: f32,
+        wards_enabled: bool,
+        data: &MinimapOverlayData,
+    ) {
+        let s = (map_sz / 240.0).clamp(0.65, 1.8);
+
+        if !data.enemy_strip.is_empty() {
+            let count = data.enemy_strip.len().min(5);
+            let slot_w = ((map_sz - 12.0 * s) / 5.0).max(36.0 * s);
+            let gap = 4.0 * s;
+            let bar_w = (count as f32 * slot_w + (count.saturating_sub(1)) as f32 * gap + 12.0 * s)
+                .min(map_sz + pad_x);
+            let bar_h = 40.0 * s;
+            let bar_x = (pad_x + (map_sz - bar_w) * 0.5).max(2.0);
+            let bar_y = (pad_y - bar_h - 4.0 * s).max(2.0);
+
+            c.draw_card(
+                bar_x,
+                bar_y,
+                bar_w,
+                bar_h,
+                8.0 * s,
+                [15, 14, 20, 232],
+                [56, 52, 66, 225],
+            );
+
+            let icon_sz = 22.0 * s;
+            let step = (bar_w - 10.0 * s) / count.max(1) as f32;
+            for (idx, ep) in data.enemy_strip.iter().take(5).enumerate() {
+                let scx = bar_x + 5.0 * s + (idx as f32 + 0.5) * step;
+                let scy = bar_y + 14.0 * s;
+                let (ring_col, badge_bg, badge_col, badge_txt, gray_icon) = if ep.scanning {
+                    (
+                        [82, 78, 92, 195],
+                        [22, 21, 28, 220],
+                        [134, 130, 146, 220],
+                        "···".to_string(),
+                        true,
+                    )
+                } else {
+                    match ep.status {
+                        EnemyPresenceStatusKind::Visible => (
+                            [64, 214, 128, 255],
+                            [18, 48, 30, 238],
+                            [108, 240, 162, 255],
+                            "ВИДНО".to_string(),
+                            false,
+                        ),
+                        EnemyPresenceStatusKind::Missing => {
+                            let t = if ep.missing_secs >= 60 {
+                                format!("{}:{:02}", ep.missing_secs / 60, ep.missing_secs % 60)
+                            } else {
+                                format!("{}с", ep.missing_secs)
+                            };
+                            (
+                                [234, 68, 92, 255],
+                                [54, 16, 24, 242],
+                                [255, 124, 138, 255],
+                                t,
+                                false,
+                            )
+                        }
+                        EnemyPresenceStatusKind::Unknown => (
+                            [124, 120, 136, 215],
+                            [28, 27, 34, 230],
+                            [158, 154, 168, 230],
+                            "—".to_string(),
+                            true,
+                        ),
+                    }
+                };
+
+                c.fill_circle(scx, scy, icon_sz * 0.5 + 1.8 * s, ring_col);
+                c.fill_circle(scx, scy, icon_sz * 0.5, [22, 20, 28, 245]);
+                if let Some(ref ic) = ep.icon {
+                    c.blit_icon_rounded_styled(
+                        scx - icon_sz * 0.5,
+                        scy - icon_sz * 0.5,
+                        icon_sz,
+                        icon_sz,
+                        icon_sz * 0.5,
+                        ic,
+                        if gray_icon { 0.62 } else { 0.98 },
+                        gray_icon,
+                    );
+                } else {
+                    let short: String = ep.hero_name.chars().take(2).collect();
+                    c.draw_text_clipped(
+                        fonts.bold(),
+                        &short,
+                        scx - 6.0 * s,
+                        scy,
+                        8.5 * s,
+                        ring_col,
+                        14.0 * s,
+                    );
+                }
+
+                let tw = c.measure_text(fonts.bold(), &badge_txt, 8.2 * s);
+                let pw = (tw + 6.0 * s).clamp(20.0 * s, step - 2.0 * s);
+                let px = scx - pw * 0.5;
+                let py = bar_y + bar_h - 12.0 * s;
+                c.fill_rounded_rect(px, py, pw, 10.5 * s, 3.0 * s, badge_bg);
+                c.draw_text_clipped(
+                    fonts.bold(),
+                    &badge_txt,
+                    px + ((pw - tw).max(2.0) * 0.5),
+                    py + 5.2 * s,
+                    8.0 * s,
+                    badge_col,
+                    pw - 2.0,
+                );
+            }
+        }
+
+        if wards_enabled {
+            for spot in &data.ward_spots {
+                let cx = pad_x + spot.u.clamp(0.02, 0.98) * map_sz;
+                let cy = pad_y + spot.v.clamp(0.02, 0.98) * map_sz;
+                let (col, glow, tag) = match spot.kind {
+                    WardKind::Observer => ([250, 208, 56, 245], [250, 208, 56, 70], "OBS"),
+                    WardKind::Sentry => ([64, 168, 255, 245], [64, 168, 255, 70], "SEN"),
+                };
+                c.fill_circle(cx, cy, 11.5 * s, glow);
+                c.fill_circle(cx, cy, 8.2 * s, [14, 16, 22, 215]);
+                c.stroke_circle(cx, cy, 8.2 * s, 2.0 * s, col);
+                c.draw_line_thick(cx - 4.2 * s, cy, cx, cy - 2.6 * s, 0.9 * s, col);
+                c.draw_line_thick(cx, cy - 2.6 * s, cx + 4.2 * s, cy, 0.9 * s, col);
+                c.draw_line_thick(cx + 4.2 * s, cy, cx, cy + 2.6 * s, 0.9 * s, col);
+                c.draw_line_thick(cx, cy + 2.6 * s, cx - 4.2 * s, cy, 0.9 * s, col);
+                c.fill_circle(cx, cy, 1.7 * s, col);
+
+                let tw = c.measure_text(fonts.bold(), tag, 8.5 * s);
+                let pw = (tw + 8.0 * s).max(24.0 * s);
+                let px = (cx - pw * 0.5).clamp(2.0, c.w as f32 - pw - 2.0);
+                let py = (cy + 9.5 * s).min(c.h as f32 - 13.0 * s);
+                c.fill_rounded_rect(px, py, pw, 11.5 * s, 3.0 * s, [14, 16, 22, 232]);
+                c.draw_text_clipped(fonts.bold(), tag, px + 4.0 * s, py + 5.8 * s, 8.5 * s, col, pw);
+            }
+        }
+
+        for ew in &data.enemy_wards {
+            let cx = pad_x + ew.u.clamp(0.02, 0.98) * map_sz;
+            let cy = pad_y + ew.v.clamp(0.02, 0.98) * map_sz;
+            let fade = (ew.remaining_secs / 0.8).clamp(0.0, 1.0);
+            let a = (245.0 * fade).round() as u8;
+            let (col, glow) = if ew.is_sentry {
+                ([196, 108, 255, a], [196, 108, 255, ((75.0 * fade) as u8)])
+            } else {
+                ([242, 72, 92, a], [242, 72, 92, ((75.0 * fade) as u8)])
+            };
+            c.fill_circle(cx, cy, 12.0 * s, glow);
+            c.fill_circle(cx, cy, 7.5 * s, [24, 12, 16, ((220.0 * fade) as u8)]);
+            c.stroke_circle(cx, cy, 7.5 * s, 1.8 * s, col);
+            c.fill_circle(cx, cy, 2.2 * s, col);
+
+            let lbl = "ВАРД";
+            let tw = c.measure_text(fonts.bold(), lbl, 8.4 * s);
+            let pw = (tw + 8.0 * s).max(28.0 * s);
+            let px = (cx - pw * 0.5).clamp(2.0, c.w as f32 - pw - 2.0);
+            let py = (cy - 20.0 * s).max(2.0);
+            c.fill_rounded_rect(px, py, pw, 11.5 * s, 3.0 * s, [28, 12, 18, ((235.0 * fade) as u8)]);
+            c.draw_text_clipped(fonts.bold(), lbl, px + 4.0 * s, py + 5.8 * s, 8.4 * s, col, pw);
+        }
+
+        for mh in &data.missing_heroes {
+            let cx = pad_x + mh.u.clamp(0.02, 0.98) * map_sz;
+            let cy = pad_y + mh.v.clamp(0.02, 0.98) * map_sz;
+            let r = 10.5 * s;
+
+            c.fill_circle(cx, cy, r + 2.0 * s, [224, 62, 86, 225]);
+            c.fill_circle(cx, cy, r, [20, 18, 26, 235]);
+            if let Some(ref ic) = mh.icon {
+                let isz = r * 1.8;
+                c.blit_icon_rounded(
+                    cx - isz * 0.5,
+                    cy - isz * 0.5,
+                    isz,
+                    isz,
+                    isz * 0.45,
+                    ic,
+                    0.95,
+                );
+            } else {
+                let short: String = mh.hero_name.chars().take(2).collect();
+                c.draw_text_clipped(
+                    fonts.bold(),
+                    &short,
+                    cx - 6.0 * s,
+                    cy,
+                    9.5 * s,
+                    [242, 240, 245, 255],
+                    14.0 * s,
+                );
+            }
+
+            let sec_txt = format!("{}с", mh.missing_secs);
+            let tw = c.measure_text(fonts.bold(), &sec_txt, 9.2 * s);
+            let pw = (tw + 8.0 * s).max(20.0 * s);
+            let px = (cx - pw * 0.5).clamp(2.0, c.w as f32 - pw - 2.0);
+            let py = (cy + r + 1.5 * s).min(c.h as f32 - 13.0 * s);
+            c.fill_rounded_rect(px, py, pw, 12.0 * s, 3.5 * s, [18, 16, 22, 240]);
+            c.draw_text_clipped(
+                fonts.bold(),
+                &sec_txt,
+                px + 4.0 * s,
+                py + 6.0 * s,
+                9.2 * s,
+                [250, 206, 84, 255],
+                pw,
+            );
+        }
+    }
+
     /// Renders the 3-column In-Game "Доска тренера".
     fn render_coach_board(
         c: &mut Canvas,
@@ -1864,42 +3118,60 @@ mod win32_overlay {
         if data.threats.is_empty() {
             c.draw_text_clipped(
                 fonts.regular(),
-                "Укажи врагов во вкладке Драфт",
+                "Считываю пики врагов автоматически...",
                 c3_x + 12.0 * scale,
                 y3 + 12.0 * scale,
-                11.5 * scale,
+                11.3 * scale,
                 [149, 143, 158, 255],
                 col_w - 24.0 * scale,
             );
         } else {
-            for th in data.threats.iter().take(3) {
+            let max_y3 = col_top + col_h - 6.0 * scale;
+            for th in data.threats.iter().take(5) {
+                if y3 + 22.0 * scale > max_y3 {
+                    break;
+                }
                 c.fill_rounded_rect(
                     c3_x + 12.0 * scale,
                     y3,
                     col_w - 24.0 * scale,
-                    24.0 * scale,
+                    22.0 * scale,
                     5.0 * scale,
                     [36, 33, 42, 240],
                 );
+                let mut text_x = c3_x + 18.0 * scale;
+                if let Some(ref ic) = th.icon {
+                    c.blit_icon_rounded(
+                        c3_x + 15.0 * scale,
+                        y3 + 2.0 * scale,
+                        22.0 * scale,
+                        18.0 * scale,
+                        3.5 * scale,
+                        ic,
+                        1.0,
+                    );
+                    text_x = c3_x + 42.0 * scale;
+                }
+                let title_w = (c3_x + col_w - 72.0 * scale - text_x).max(40.0 * scale);
                 c.draw_text_clipped(
                     fonts.regular(),
                     &th.title,
-                    c3_x + 20.0 * scale,
-                    y3 + 12.0 * scale,
-                    11.5 * scale,
+                    text_x,
+                    y3 + 11.0 * scale,
+                    11.0 * scale,
                     [242, 240, 245, 255],
-                    col_w - 94.0 * scale,
+                    title_w,
                 );
                 c.draw_text_clipped(
                     fonts.bold(),
                     &th.tag,
                     c3_x + col_w - 66.0 * scale,
-                    y3 + 12.0 * scale,
-                    10.0 * scale,
+                    y3 + 11.0 * scale,
+                    9.8 * scale,
                     [230, 172, 78, 255],
                     54.0 * scale,
                 );
-                y3 += 28.0 * scale;
+                y3 += 24.5 * scale;
             }
         }
     }
@@ -2008,6 +3280,13 @@ mod win32_overlay {
                 accent: [246, 164, 78],
                 badge_bg: [184, 88, 38],
                 glow: [236, 132, 54],
+            },
+            "ВАРДЫ" => ToastTheme {
+                bg: [16, 26, 38],
+                border: [74, 168, 245],
+                accent: [250, 208, 72],
+                badge_bg: [48, 122, 204],
+                glow: [64, 168, 255],
             },
             "ДРАФТ" => ToastTheme {
                 bg: [32, 17, 24],
@@ -2230,6 +3509,20 @@ mod win32_overlay {
             icon: &DecodedIcon,
             alpha_mul: f32,
         ) {
+            self.blit_icon_rounded_styled(x, y, w, h, r, icon, alpha_mul, false);
+        }
+
+        fn blit_icon_rounded_styled(
+            &mut self,
+            x: f32,
+            y: f32,
+            w: f32,
+            h: f32,
+            r: f32,
+            icon: &DecodedIcon,
+            alpha_mul: f32,
+            grayscale: bool,
+        ) {
             if icon.w == 0 || icon.h == 0 || w <= 1.0 || h <= 1.0 {
                 return;
             }
@@ -2286,16 +3579,18 @@ mod win32_overlay {
                     }
                     let inv = 1.0 / sum_a;
                     let a = (sum_a * cov).round().clamp(0.0, 255.0) as u8;
-                    self.blend_pixel(
-                        px,
-                        py,
-                        [
-                            (sum_r * inv).round().clamp(0.0, 255.0) as u8,
-                            (sum_g * inv).round().clamp(0.0, 255.0) as u8,
-                            (sum_b * inv).round().clamp(0.0, 255.0) as u8,
-                            a,
-                        ],
-                    );
+                    let r_val = (sum_r * inv).round().clamp(0.0, 255.0);
+                    let g_val = (sum_g * inv).round().clamp(0.0, 255.0);
+                    let b_val = (sum_b * inv).round().clamp(0.0, 255.0);
+                    let (ro, go, bo) = if grayscale {
+                        let luma = (0.299 * r_val + 0.587 * g_val + 0.114 * b_val)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                        (luma, luma, luma)
+                    } else {
+                        (r_val as u8, g_val as u8, b_val as u8)
+                    };
+                    self.blend_pixel(px, py, [ro, go, bo, a]);
                 }
             }
         }

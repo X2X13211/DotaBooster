@@ -7,6 +7,7 @@ mod meta;
 mod overlay;
 mod steam;
 mod ui;
+mod vision;
 
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily, ViewportBuilder};
 use gsi::server::{spawn_gsi_server, SharedGsiState, DEFAULT_GSI_PORT};
