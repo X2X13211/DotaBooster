@@ -41,12 +41,13 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use visuals::{
     build_banner_bg_shape, build_nick_badge_texture, draw_account_icon, draw_account_row_icon,
-    draw_ban_icon, draw_chevron_icon, draw_crimson_slider, draw_crossed_swords_icon,
+    draw_ban_icon, draw_chevron_icon, draw_crimson_slider,
     draw_heart_icon, draw_hero_pool_tile, draw_map_legend_icon, draw_minimap_showcase_card,
     draw_pace_gauge, draw_profile_avatar, draw_pts_toggle, draw_role_icon, draw_screen_preview,
-    draw_segmented_bar, draw_segmented_choices, draw_setting_icon, draw_stat_kpi, draw_timer_tile,
-    draw_toast_preview_card, draw_window_control_icon, palette, set_active_app_theme, AppTheme,
-    AvatarFrame, BannerBackground, HERO_POOL_TILE_H, MapMarkerKind, NickBadge, SettingIcon,
+    draw_segmented_bar, draw_segmented_choices, draw_setting_icon, draw_sidebar_icon,
+    draw_stat_kpi, draw_timer_tile, draw_toast_preview_card, draw_window_control_icon, palette,
+    set_active_app_theme, AppTheme, AvatarFrame, BannerBackground, HERO_POOL_TILE_H, MapMarkerKind,
+    NickBadge, SettingIcon, SidebarIcon,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1589,7 +1590,7 @@ impl eframe::App for DotaBusterApp {
                 });
 
             egui::SidePanel::left("nav_sidebar")
-                .exact_width(232.0)
+                .exact_width(248.0)
                 .resizable(false)
                 .frame(
                     egui::Frame::NONE
@@ -1868,7 +1869,7 @@ impl DotaBusterApp {
                 let free_resp = header_capsule_pill(
                     ui,
                     "Бесплатный доступ",
-                    HeaderPillKind::CrossedSwords,
+                    HeaderPillKind::None,
                 );
                 buttons_left = free_resp.rect.left();
                 if free_resp.clicked() {
@@ -2037,28 +2038,19 @@ impl DotaBusterApp {
             .map(|s| s.phase() == MatchPhase::Drafting)
             .unwrap_or(false);
 
-        let nav_items = [
-            (NavTab::Home, "Главная", None),
-            (NavTab::Meta, "Мета и сборки", None),
-            (
-                NavTab::Draft,
-                "Драфт",
-                is_draft.then_some(("LIVE", palette::crimson())),
-            ),
-            (NavTab::Overlay, "Оверлей в игре", None),
-            (
-                NavTab::Match,
-                "Матч и таймеры",
-                (in_match && !is_draft).then_some(("LIVE", palette::green())),
-            ),
-            (NavTab::MyHeroes, "Мои герои", None),
-            (NavTab::Settings, "Настройки", None),
-        ];
+        fn sidebar_nav_pill(
+            ui: &mut egui::Ui,
+            anim_id: egui::Id,
+            active: bool,
+            title: &str,
+            use_heading: bool,
+            badge: Option<(&str, Color32)>,
+            draw_icon: impl FnOnce(&egui::Painter, egui::Pos2, Color32),
+        ) -> bool {
+            const NAV_BTN_H: f32 = 45.0;
+            const NAV_CORNER: CornerRadius = CornerRadius::same(15);
+            const NAV_ICON_SIZE: f32 = 20.0;
 
-        ui.spacing_mut().item_spacing.y = 3.0;
-        for (tab_id, title, badge) in nav_items {
-            let active = self.tab == tab_id;
-            let anim_id = ui.make_persistent_id(("sidebar_nav", title));
             let (was_hov, was_prs) = ui
                 .ctx()
                 .data(|d| d.get_temp::<(bool, bool)>(anim_id).unwrap_or((false, false)));
@@ -2067,11 +2059,7 @@ impl DotaBusterApp {
             let press_t = smooth_anim_t(ui.ctx(), anim_id.with("prs"), was_prs, 24.0);
 
             // Paint 100% opaque backgrounds matching sidebar_bg -> hover -> active so nothing bleeds through
-            let base_fill = blend_color(
-                palette::sidebar_bg(),
-                palette::hover(),
-                hover_t,
-            );
+            let base_fill = blend_color(palette::sidebar_bg(), palette::hover(), hover_t);
             let fill = blend_color(base_fill, palette::active(), active_t);
             let fill = blend_color(fill, palette::press(), press_t * 0.55);
             let text_col = blend_color(
@@ -2082,31 +2070,29 @@ impl DotaBusterApp {
 
             let row_w = ui.available_width();
             let (rr, resp) =
-                ui.allocate_exact_size(Vec2::new(row_w, 36.0), egui::Sense::click());
+                ui.allocate_exact_size(Vec2::new(row_w, NAV_BTN_H), egui::Sense::click());
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             let down = resp.is_pointer_button_down_on();
             ui.ctx()
                 .data_mut(|d| d.insert_temp(anim_id, (resp.hovered(), down)));
 
             let p = ui.painter();
-            let shift = 3.2 * active_t;
+            let shift = 3.5 * active_t;
             if active_t > 0.01 {
-                let crescent_col = blend_color(
-                    palette::sidebar_bg(),
-                    palette::crimson(),
-                    active_t,
-                );
+                let crescent_col =
+                    blend_color(palette::sidebar_bg(), palette::crimson(), active_t);
                 p.rect_filled(
-                    egui::Rect::from_min_size(rr.min, Vec2::new(28.0_f32.min(rr.width()), rr.height())),
-                    CornerRadius::same(13),
+                    egui::Rect::from_min_size(
+                        rr.min,
+                        Vec2::new(30.0_f32.min(rr.width()), rr.height()),
+                    ),
+                    NAV_CORNER,
                     crescent_col,
                 );
             }
-            let pill_rect = egui::Rect::from_min_max(
-                egui::Pos2::new(rr.left() + shift, rr.top()),
-                rr.max,
-            );
-            p.rect_filled(pill_rect, CornerRadius::same(13), fill);
+            let pill_rect =
+                egui::Rect::from_min_max(egui::Pos2::new(rr.left() + shift, rr.top()), rr.max);
+            p.rect_filled(pill_rect, NAV_CORNER, fill);
 
             let inner = pill_rect.shrink2(Vec2::new(14.0, 0.0));
             ui.allocate_new_ui(
@@ -2114,10 +2100,16 @@ impl DotaBusterApp {
                     .max_rect(inner)
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 |ui| {
-                    ui.add(
-                        egui::Label::new(RichText::new(title).size(13.0).color(text_col))
-                            .wrap_mode(egui::TextWrapMode::Extend),
-                    );
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let (_, ir) = ui.allocate_space(Vec2::splat(NAV_ICON_SIZE));
+                    draw_icon(ui.painter(), ir.center(), text_col);
+                    let mut rich = RichText::new(title).color(text_col);
+                    rich = if use_heading {
+                        rich.font(heading_font(14.5))
+                    } else {
+                        rich.size(14.5)
+                    };
+                    ui.add(egui::Label::new(rich).wrap_mode(egui::TextWrapMode::Extend));
                     if let Some((b_txt, b_col)) = badge {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             status_chip(ui, b_txt, b_col);
@@ -2125,85 +2117,62 @@ impl DotaBusterApp {
                     }
                 },
             );
-            if resp.clicked() {
+            resp.clicked()
+        }
+
+        let nav_items = [
+            (NavTab::Home, SidebarIcon::Home, "Главная", None),
+            (NavTab::Meta, SidebarIcon::Meta, "Мета и сборки", None),
+            (
+                NavTab::Draft,
+                SidebarIcon::Draft,
+                "Драфт",
+                is_draft.then_some(("LIVE", palette::crimson())),
+            ),
+            (
+                NavTab::Overlay,
+                SidebarIcon::Overlay,
+                "Оверлей в игре",
+                None,
+            ),
+            (
+                NavTab::Match,
+                SidebarIcon::Match,
+                "Матч и таймеры",
+                (in_match && !is_draft).then_some(("LIVE", palette::green())),
+            ),
+            (NavTab::MyHeroes, SidebarIcon::MyHeroes, "Мои герои", None),
+            (NavTab::Settings, SidebarIcon::Settings, "Настройки", None),
+        ];
+
+        ui.spacing_mut().item_spacing.y = 4.0;
+        for (tab_id, icon, title, badge) in nav_items {
+            let anim_id = ui.make_persistent_id(("sidebar_nav", title));
+            if sidebar_nav_pill(
+                ui,
+                anim_id,
+                self.tab == tab_id,
+                title,
+                false,
+                badge,
+                |painter, c, col| draw_sidebar_icon(painter, c, icon, col),
+            ) {
                 self.tab = tab_id;
             }
         }
 
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
             // Clickable "Аккаунт" footer button with matching curved crimson crescent
-            let acct_active = self.tab == NavTab::Account;
             let anim_id = ui.make_persistent_id("sidebar_account_btn");
-            let (was_hov, was_prs) = ui
-                .ctx()
-                .data(|d| d.get_temp::<(bool, bool)>(anim_id).unwrap_or((false, false)));
-            let active_t = smooth_anim_t(ui.ctx(), anim_id.with("act"), acct_active, 16.0);
-            let hover_t = smooth_anim_t(ui.ctx(), anim_id.with("hov"), was_hov && !acct_active, 18.0);
-            let press_t = smooth_anim_t(ui.ctx(), anim_id.with("prs"), was_prs, 24.0);
-
-            let base_fill = blend_color(
-                palette::sidebar_bg(),
-                palette::hover(),
-                hover_t,
-            );
-            let fill = blend_color(base_fill, palette::active(), active_t);
-            let fill = blend_color(fill, palette::press(), press_t * 0.55);
-            let acct_col = blend_color(
-                blend_color(
-                    palette::muted(),
-                    palette::text(),
-                    hover_t * 0.72,
-                ),
-                palette::text(),
-                active_t,
-            );
-
-            let row_w = ui.available_width();
-            let (rr, acct_resp) =
-                ui.allocate_exact_size(Vec2::new(row_w, 36.0), egui::Sense::click());
-            let acct_resp = acct_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-            let down = acct_resp.is_pointer_button_down_on();
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(anim_id, (acct_resp.hovered(), down)));
-
-            let p = ui.painter();
-            let shift = 3.2 * active_t;
-            if active_t > 0.01 {
-                let crescent_col = blend_color(
-                    palette::sidebar_bg(),
-                    palette::crimson(),
-                    active_t,
-                );
-                p.rect_filled(
-                    egui::Rect::from_min_size(rr.min, Vec2::new(28.0_f32.min(rr.width()), rr.height())),
-                    CornerRadius::same(13),
-                    crescent_col,
-                );
-            }
-            let pill_rect = egui::Rect::from_min_max(
-                egui::Pos2::new(rr.left() + shift, rr.top()),
-                rr.max,
-            );
-            p.rect_filled(pill_rect, CornerRadius::same(13), fill);
-
-            let inner = pill_rect.shrink2(Vec2::new(14.0, 0.0));
-            ui.allocate_new_ui(
-                egui::UiBuilder::new()
-                    .max_rect(inner)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let (r, _) =
-                        ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
-                    draw_account_icon(ui.painter(), r.center(), acct_col);
-                    ui.label(
-                        RichText::new("Аккаунт")
-                            .font(heading_font(13.0))
-                            .color(acct_col),
-                    );
-                },
-            );
-            if acct_resp.clicked() {
+            if sidebar_nav_pill(
+                ui,
+                anim_id,
+                self.tab == NavTab::Account,
+                "Аккаунт",
+                true,
+                None,
+                draw_account_icon,
+            ) {
                 self.tab = NavTab::Account;
             }
 
@@ -6661,7 +6630,6 @@ fn status_chip(ui: &mut egui::Ui, text: &str, color: Color32) {
 enum HeaderPillKind {
     None,
     Dot(Color32),
-    CrossedSwords,
 }
 
 fn header_capsule_pill(
@@ -6674,7 +6642,6 @@ fn header_capsule_pill(
     let (icon_w, gap) = match kind {
         HeaderPillKind::None => (0.0, 0.0),
         HeaderPillKind::Dot(_) => (10.0, 7.0),
-        HeaderPillKind::CrossedSwords => (15.0, 7.0),
     };
     let pad_x = 12.0;
     let w = pad_x * 2.0 + icon_w + gap + galley.size().x;
@@ -6720,9 +6687,6 @@ fn header_capsule_pill(
         HeaderPillKind::None => {}
         HeaderPillKind::Dot(c) => {
             p.circle_filled(ic_center, 3.6, c);
-        }
-        HeaderPillKind::CrossedSwords => {
-            draw_crossed_swords_icon(p, ic_center, palette::muted());
         }
     }
 

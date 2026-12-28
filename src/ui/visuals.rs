@@ -272,17 +272,221 @@ pub mod palette {
 
 /// Minimal outlined user-account silhouette icon.
 pub fn draw_account_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
-    let s = Stroke::new(1.5_f32, color);
-    painter.circle_stroke(Pos2::new(c.x, c.y - 2.8), 3.3, s);
+    let s = Stroke::new(1.6_f32, color);
+    painter.circle_stroke(Pos2::new(c.x, c.y - 3.2), 3.6, s);
     let shoulder = vec![
-        Pos2::new(c.x - 5.5, c.y + 5.8),
-        Pos2::new(c.x - 4.2, c.y + 2.7),
-        Pos2::new(c.x - 1.5, c.y + 1.8),
-        Pos2::new(c.x + 1.5, c.y + 1.8),
-        Pos2::new(c.x + 4.2, c.y + 2.7),
-        Pos2::new(c.x + 5.5, c.y + 5.8),
+        Pos2::new(c.x - 6.3, c.y + 6.4),
+        Pos2::new(c.x - 5.4, c.y + 3.4),
+        Pos2::new(c.x - 2.6, c.y + 1.9),
+        Pos2::new(c.x + 2.6, c.y + 1.9),
+        Pos2::new(c.x + 5.4, c.y + 3.4),
+        Pos2::new(c.x + 6.3, c.y + 6.4),
     ];
     painter.add(egui::Shape::line(shoulder, s));
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SidebarIcon {
+    Home,
+    Meta,
+    Draft,
+    Overlay,
+    Match,
+    MyHeroes,
+    Settings,
+}
+
+fn cubic_bezier_pt(p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, t: f32) -> Pos2 {
+    let u = 1.0 - t;
+    let uu = u * u;
+    let tt = t * t;
+    let uuu = uu * u;
+    let ttt = tt * t;
+    Pos2::new(
+        uuu * p0.x + 3.0 * uu * t * p1.x + 3.0 * u * tt * p2.x + ttt * p3.x,
+        uuu * p0.y + 3.0 * uu * t * p1.y + 3.0 * u * tt * p2.y + ttt * p3.y,
+    )
+}
+
+/// Draw crisp vector icons for each left-sidebar navigation tab.
+pub fn draw_sidebar_icon(painter: &egui::Painter, c: Pos2, kind: SidebarIcon, color: Color32) {
+    let st = Stroke::new(1.6_f32, color);
+    let p = |vx: f32, vy: f32| Pos2::new(c.x + (vx - 12.0) * 0.85, c.y + (vy - 12.0) * 0.85);
+
+    match kind {
+        SidebarIcon::Home => {
+            let house = vec![
+                Pos2::new(c.x - 6.8, c.y - 1.6),
+                Pos2::new(c.x, c.y - 7.3),
+                Pos2::new(c.x + 6.8, c.y - 1.6),
+                Pos2::new(c.x + 6.8, c.y + 6.1),
+                Pos2::new(c.x + 5.9, c.y + 6.9),
+                Pos2::new(c.x - 5.9, c.y + 6.9),
+                Pos2::new(c.x - 6.8, c.y + 6.1),
+            ];
+            painter.add(egui::Shape::closed_line(house, st));
+            let door = vec![
+                Pos2::new(c.x - 2.3, c.y + 6.9),
+                Pos2::new(c.x - 2.3, c.y + 0.3),
+                Pos2::new(c.x - 1.7, c.y - 0.3),
+                Pos2::new(c.x + 1.7, c.y - 0.3),
+                Pos2::new(c.x + 2.3, c.y + 0.3),
+                Pos2::new(c.x + 2.3, c.y + 6.9),
+            ];
+            painter.add(egui::Shape::line(door, st));
+        }
+        SidebarIcon::Draft => {
+            // Foreground sword: top-left to bottom-right
+            painter.add(egui::Shape::line(
+                vec![
+                    p(14.5, 17.5),
+                    p(3.0, 6.0),
+                    p(3.0, 3.0),
+                    p(6.0, 3.0),
+                    p(17.5, 14.5),
+                ],
+                st,
+            ));
+            painter.line_segment([p(13.0, 19.0), p(19.0, 13.0)], st);
+            painter.line_segment([p(16.0, 16.0), p(20.0, 20.0)], st);
+            painter.line_segment([p(18.8, 21.2), p(21.2, 18.8)], st);
+
+            // Background sword: top-right to bottom-left (split cleanly under foreground blade)
+            painter.add(egui::Shape::line(
+                vec![
+                    p(13.2, 7.8),
+                    p(18.0, 3.0),
+                    p(21.0, 3.0),
+                    p(21.0, 6.0),
+                    p(16.2, 10.8),
+                ],
+                st,
+            ));
+            painter.line_segment([p(5.0, 14.0), p(10.0, 19.0)], st);
+            painter.line_segment([p(7.5, 16.5), p(4.0, 20.0)], st);
+            painter.line_segment([p(2.8, 18.8), p(5.2, 21.2)], st);
+        }
+        SidebarIcon::Settings => {
+            // 6-tooth cog outline with center ring
+            let mut pts = Vec::with_capacity(42);
+            let r_out = 7.45_f32;
+            let r_shoulder = 7.15_f32;
+            let r_in = 5.1_f32;
+            for k in 0..6 {
+                let a0 = -std::f32::consts::FRAC_PI_2 + (k as f32) * std::f32::consts::TAU / 6.0;
+                for (da, rad) in [
+                    (-0.22, r_in),
+                    (-0.19, r_shoulder),
+                    (-0.11, r_out),
+                    (0.11, r_out),
+                    (0.19, r_shoulder),
+                    (0.22, r_in),
+                    (0.5236, r_in),
+                ] {
+                    let ang = a0 + da;
+                    pts.push(Pos2::new(c.x + ang.cos() * rad, c.y + ang.sin() * rad));
+                }
+            }
+            painter.add(egui::Shape::closed_line(pts, st));
+            painter.circle_stroke(c, 2.45, st);
+        }
+        SidebarIcon::Match => {
+            // 5 rising vertical bars + zigzag upward trend line
+            let bars = [
+                (-6.6_f32, 4.5_f32),
+                (-3.3_f32, 1.4_f32),
+                (0.0_f32, 3.0_f32),
+                (3.3_f32, 1.4_f32),
+                (6.6_f32, -1.5_f32),
+            ];
+            for (bx, top_y) in bars {
+                let r = Rect::from_min_max(
+                    Pos2::new(c.x + bx - 0.85, c.y + top_y),
+                    Pos2::new(c.x + bx + 0.85, c.y + 7.4),
+                );
+                painter.rect_filled(r, CornerRadius::same(1), color);
+            }
+            let trend = vec![
+                Pos2::new(c.x - 7.1, c.y + 1.9),
+                Pos2::new(c.x - 2.6, c.y - 2.8),
+                Pos2::new(c.x + 0.7, c.y + 0.2),
+                Pos2::new(c.x + 7.2, c.y - 6.5),
+            ];
+            painter.add(egui::Shape::line(trend, Stroke::new(1.65_f32, color)));
+        }
+        SidebarIcon::Overlay => {
+            let diamond = vec![
+                Pos2::new(c.x, c.y - 6.9),
+                Pos2::new(c.x + 7.2, c.y - 3.3),
+                Pos2::new(c.x, c.y + 0.3),
+                Pos2::new(c.x - 7.2, c.y - 3.3),
+            ];
+            painter.add(egui::Shape::closed_line(diamond, st));
+            painter.add(egui::Shape::line(
+                vec![
+                    Pos2::new(c.x - 7.2, c.y + 0.2),
+                    Pos2::new(c.x, c.y + 3.8),
+                    Pos2::new(c.x + 7.2, c.y + 0.2),
+                ],
+                st,
+            ));
+            painter.add(egui::Shape::line(
+                vec![
+                    Pos2::new(c.x - 7.2, c.y + 3.6),
+                    Pos2::new(c.x, c.y + 7.2),
+                    Pos2::new(c.x + 7.2, c.y + 3.6),
+                ],
+                st,
+            ));
+        }
+        SidebarIcon::Meta => {
+            let map = vec![
+                Pos2::new(c.x - 6.9, c.y - 4.4),
+                Pos2::new(c.x - 2.3, c.y - 6.6),
+                Pos2::new(c.x + 2.3, c.y - 4.4),
+                Pos2::new(c.x + 6.9, c.y - 6.6),
+                Pos2::new(c.x + 6.9, c.y + 4.4),
+                Pos2::new(c.x + 2.3, c.y + 6.6),
+                Pos2::new(c.x - 2.3, c.y + 4.4),
+                Pos2::new(c.x - 6.9, c.y + 6.6),
+            ];
+            painter.add(egui::Shape::closed_line(map, st));
+            painter.line_segment(
+                [Pos2::new(c.x - 2.3, c.y - 6.6), Pos2::new(c.x - 2.3, c.y + 4.4)],
+                st,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x + 2.3, c.y - 4.4), Pos2::new(c.x + 2.3, c.y + 6.6)],
+                st,
+            );
+        }
+        SidebarIcon::MyHeroes => {
+            // Smooth outlined heart matching the My Heroes aesthetic
+            let p0 = Pos2::new(0.0, -3.3);
+            let p1 = Pos2::new(1.7, -6.5);
+            let p2 = Pos2::new(7.2, -6.1);
+            let p3 = Pos2::new(7.0, -1.5);
+            let q1 = Pos2::new(6.8, 1.5);
+            let q2 = Pos2::new(2.9, 4.1);
+            let q3 = Pos2::new(0.0, 6.5);
+
+            let mut right_half = Vec::with_capacity(14);
+            for i in 0..=6 {
+                right_half.push(cubic_bezier_pt(p0, p1, p2, p3, i as f32 / 6.0));
+            }
+            for i in 1..=6 {
+                right_half.push(cubic_bezier_pt(p3, q1, q2, q3, i as f32 / 6.0));
+            }
+            let mut pts = Vec::with_capacity(right_half.len() * 2);
+            for pt in &right_half {
+                pts.push(Pos2::new(c.x + pt.x, c.y + pt.y));
+            }
+            for pt in right_half.iter().rev().skip(1).take(right_half.len().saturating_sub(2)) {
+                pts.push(Pos2::new(c.x - pt.x, c.y + pt.y));
+            }
+            painter.add(egui::Shape::closed_line(pts, st));
+        }
+    }
 }
 
 pub fn draw_heart_icon(painter: &egui::Painter, c: Pos2, size: f32, filled: bool, color: Color32) {
@@ -2486,6 +2690,142 @@ pub fn attr_color(attr: HeroAttr) -> Color32 {
 
 pub const HERO_POOL_TILE_H: f32 = 150.0_f32;
 
+fn sdf_grid_mesh(
+    rect: Rect,
+    corner_r: f32,
+    cols: usize,
+    rows: usize,
+    mut shade: impl FnMut(f32, f32, f32) -> Color32,
+) -> egui::Shape {
+    let mut mesh = egui::epaint::Mesh::default();
+    let hw = rect.width() * 0.5;
+    let hh = rect.height() * 0.5;
+    let cr = corner_r.min(hw).min(hh);
+
+    for ry in 0..=rows {
+        let v = ry as f32 / rows as f32;
+        let y = rect.top() + v * rect.height();
+        for rx in 0..=cols {
+            let u = rx as f32 / cols as f32;
+            let x = rect.left() + u * rect.width();
+
+            let sdx = (x - rect.center().x).abs() - (hw - cr);
+            let sdy = (y - rect.center().y).abs() - (hh - cr);
+            let dist = sdx.max(0.0).hypot(sdy.max(0.0)) + sdx.max(sdy).min(0.0) - cr;
+            let cov = (0.65 - dist).clamp(0.0, 1.0);
+
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: Pos2::new(x, y),
+                uv: Pos2::ZERO,
+                color: shade(u, v, cov),
+            });
+        }
+    }
+
+    let stride = (cols + 1) as u32;
+    for ry in 0..(rows as u32) {
+        for rx in 0..(cols as u32) {
+            let i0 = ry * stride + rx;
+            let i1 = i0 + 1;
+            let i2 = i0 + stride;
+            let i3 = i2 + 1;
+            mesh.indices.extend_from_slice(&[i0, i1, i3, i0, i3, i2]);
+        }
+    }
+
+    egui::Shape::mesh(mesh)
+}
+
+fn hero_card_backdrop_mesh(
+    rect: Rect,
+    corner_r: f32,
+    base_fill: Color32,
+    attr_col: Color32,
+    hovered: bool,
+    selected: bool,
+) -> egui::Shape {
+    let boost = if selected {
+        1.26
+    } else if hovered {
+        1.14
+    } else {
+        1.0
+    };
+    let crimson = palette::crimson();
+
+    sdf_grid_mesh(rect, corner_r, 14, 16, |u, v, cov| {
+        // Vertical depth ramp + edge vignette so card recesses cleanly from frame border
+        let vert_shade = 1.08 - v * 0.34;
+        let edge_dark = 1.0 - (((u - 0.5).abs() * 2.0).powi(2) * 0.17);
+        let mut r = base_fill.r() as f32 * vert_shade * edge_dark;
+        let mut g = base_fill.g() as f32 * vert_shade * edge_dark;
+        let mut b = base_fill.b() as f32 * vert_shade * edge_dark;
+
+        // Smooth atmospheric studio spotlight behind hero torso
+        let dx = (u - 0.5) * 1.52;
+        let dy = (v - 0.37) * 1.30;
+        let radial = (-(dx * dx + dy * dy) * 2.0).exp();
+        let aura_k = radial * 0.30 * boost;
+        r += (attr_col.r() as f32 - r) * aura_k;
+        g += (attr_col.g() as f32 - g) * aura_k;
+        b += (attr_col.b() as f32 - b) * aura_k;
+
+        // Soft pale core scatter so dark hero silhouettes separate cleanly from background
+        let core_k = radial.powi(3) * 0.13 * boost;
+        let core_r = (attr_col.r() as f32 * 0.65 + 88.0).min(255.0);
+        let core_g = (attr_col.g() as f32 * 0.65 + 88.0).min(255.0);
+        let core_b = (attr_col.b() as f32 * 0.65 + 88.0).min(255.0);
+        r += (core_r - r) * core_k;
+        g += (core_g - g) * core_k;
+        b += (core_b - b) * core_k;
+
+        // Smooth diagonal prism light beam fading seamlessly near borders
+        let beam = (1.0 - ((u * 0.85 - v * 0.62 - 0.08).abs() * 2.7))
+            .clamp(0.0, 1.0)
+            .powi(2)
+            * (1.0 - v * 0.55)
+            * (v * 3.8).clamp(0.0, 1.0);
+        r += (attr_col.r() as f32 * 0.38 + 20.0) * beam * 0.22;
+        g += (attr_col.g() as f32 * 0.38 + 20.0) * beam * 0.22;
+        b += (attr_col.b() as f32 * 0.38 + 20.0) * beam * 0.22;
+
+        // Subtle elliptical ground-stage reflection underneath hero boots
+        let fdx = (u - 0.5) * 1.9;
+        let fdy = (v - 0.74) * 5.2;
+        let ground = (-(fdx * fdx + fdy * fdy) * 1.6).exp() * 0.14 * boost;
+        r += (attr_col.r() as f32 - r) * ground;
+        g += (attr_col.g() as f32 - g) * ground;
+        b += (attr_col.b() as f32 - b) * ground;
+
+        if selected {
+            let sel_glow = ((v - 0.52).max(0.0) / 0.48).powi(2) * 0.24;
+            r += (crimson.r() as f32 - r) * sel_glow;
+            g += (crimson.g() as f32 - g) * sel_glow;
+            b += (crimson.b() as f32 - b) * sel_glow;
+        }
+
+        Color32::from_rgba_unmultiplied(
+            r.clamp(0.0, 255.0) as u8,
+            g.clamp(0.0, 255.0) as u8,
+            b.clamp(0.0, 255.0) as u8,
+            (cov * 255.0).round() as u8,
+        )
+    })
+}
+
+fn hero_card_name_fade_mesh(rect: Rect, corner_r: f32) -> egui::Shape {
+    let base_dark = palette::bg();
+    let dr = (base_dark.r() as u16 * 3 / 4) as u8;
+    let dg = (base_dark.g() as u16 * 3 / 4) as u8;
+    let db = (base_dark.b() as u16 * 3 / 4) as u8;
+
+    sdf_grid_mesh(rect, corner_r, 8, 8, |_u, v, cov| {
+        let local_t = ((v - 0.66).max(0.0) / 0.34).clamp(0.0, 1.0);
+        let fade_a = local_t.powf(1.25) * 0.94;
+        Color32::from_rgba_unmultiplied(dr, dg, db, (fade_a * cov * 255.0).round() as u8)
+    })
+}
+
 /// Fixed-height hero card modeled after PTS Booster with 3D model render and aligned uniform sizing.
 pub fn draw_hero_pool_tile(
     ui: &mut egui::Ui,
@@ -2517,29 +2857,46 @@ pub fn draw_hero_pool_tile(
         palette::border()
     };
 
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(10),
-        fill,
-        Stroke::new(if selected { 1.3_f32 } else { 1.0_f32 }, border),
-        egui::StrokeKind::Middle,
+    // Multi-layered procedural backdrop with SDF radial hero spotlight, diagonal prism beam & ground glow
+    ui.painter()
+        .add(hero_card_backdrop_mesh(rect, 10.0, fill, attr_col, resp.hovered(), selected));
+
+    let cp = ui.painter().with_clip_rect(rect.shrink(1.0));
+    let stage_center = Pos2::new(rect.center().x, rect.top() + (tile_h - 32.0) * 0.48);
+    let ring_r = (w * 0.37).min(41.0);
+
+    // Delicate orbital halo + diamond reticles framing the hero without hard edges
+    let halo_col = Color32::from_rgba_unmultiplied(attr_col.r(), attr_col.g(), attr_col.b(), 32);
+    let inner_halo_col = Color32::from_rgba_unmultiplied(255, 255, 255, 16);
+    cp.circle_stroke(stage_center, ring_r, Stroke::new(1.0_f32, halo_col));
+    cp.circle_stroke(
+        Pos2::new(stage_center.x, stage_center.y + 3.0),
+        ring_r * 0.72,
+        Stroke::new(0.8_f32, inner_halo_col),
+    );
+    for (sx, sy) in [(-1.0_f32, -1.0_f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let px = stage_center.x + sx * ring_r * 0.707;
+        let py = stage_center.y + sy * ring_r * 0.707;
+        cp.circle_filled(
+            Pos2::new(px, py),
+            1.5,
+            Color32::from_rgba_unmultiplied(attr_col.r(), attr_col.g(), attr_col.b(), 68),
+        );
+    }
+
+    // Subtle top inner glass specular highlight
+    cp.line_segment(
+        [
+            Pos2::new(rect.left() + 12.0, rect.top() + 1.5),
+            Pos2::new(rect.right() - 12.0, rect.top() + 1.5),
+        ],
+        Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(255, 255, 255, if selected { 40 } else { 22 }),
+        ),
     );
 
-    // Subtle atmospheric radial aura behind the 3D hero model
-    let glow_center = Pos2::new(rect.center().x, rect.top() + (tile_h - 32.0) * 0.5);
-    let glow_r = (w * 0.46).min(54.0);
-    ui.painter().circle_filled(
-        glow_center,
-        glow_r,
-        Color32::from_rgba_unmultiplied(attr_col.r(), attr_col.g(), attr_col.b(), 20),
-    );
-    ui.painter().circle_filled(
-        glow_center,
-        glow_r * 0.65,
-        Color32::from_rgba_unmultiplied(attr_col.r(), attr_col.g(), attr_col.b(), 28),
-    );
-
-    // Character artwork area (upper 94 px inside fixed 128 px card)
+    // Character artwork area clipped cleanly to the rounded card frame
     let art_area = Rect::from_min_max(
         Pos2::new(rect.left() + 4.0, rect.top() + 6.0),
         Pos2::new(rect.right() - 4.0, rect.bottom() - 28.0),
@@ -2561,7 +2918,8 @@ pub fn draw_hero_pool_tile(
             Pos2::new(art_area.center().x, art_area.center().y + 2.0),
             Vec2::new(draw_w, draw_h),
         );
-        let clipped_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(1.0)));
+        let mut clipped_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(1.0)));
+        clipped_ui.set_clip_rect(rect.shrink(1.0));
         egui::Image::new((tid, img_rect.size())).paint_at(&clipped_ui, img_rect);
     } else if let Some(tid) = hero_portrait {
         let pw = (art_area.width() - 8.0).min(72.0);
@@ -2590,12 +2948,40 @@ pub fn draw_hero_pool_tile(
 
     let p = ui.painter();
 
-    // Top-left compact attribute pill
+    // Seamless vertical gradient bottom vignette holding centered hero name without harsh box seam
+    p.add(hero_card_name_fade_mesh(rect, 10.0));
+    let div_y = rect.bottom() - 29.0;
+    let div_col = if selected { palette::crimson() } else { attr_col };
+    let div_a = if selected { 72 } else { 30 };
+    p.line_segment(
+        [Pos2::new(rect.left() + 26.0, div_y), Pos2::new(rect.right() - 26.0, div_y)],
+        Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(div_col.r(), div_col.g(), div_col.b(), div_a / 2),
+        ),
+    );
+    p.line_segment(
+        [
+            Pos2::new(rect.center().x - w * 0.18, div_y),
+            Pos2::new(rect.center().x + w * 0.18, div_y),
+        ],
+        Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(div_col.r(), div_col.g(), div_col.b(), div_a),
+        ),
+    );
+
+    // Top-left compact attribute pill with tinted hairline border
     let badge_rect = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.top() + 6.0), Vec2::new(28.0, 15.0));
-    p.rect_filled(
+    p.rect(
         badge_rect,
-        CornerRadius::same(4),
-        Color32::from_rgba_unmultiplied(16, 15, 20, 210),
+        CornerRadius::same(5),
+        Color32::from_rgba_unmultiplied(14, 14, 20, 215),
+        Stroke::new(
+            0.8_f32,
+            Color32::from_rgba_unmultiplied(attr_col.r(), attr_col.g(), attr_col.b(), 80),
+        ),
+        egui::StrokeKind::Inside,
     );
     p.text(
         badge_rect.center(),
@@ -2605,24 +2991,13 @@ pub fn draw_hero_pool_tile(
         attr_col,
     );
 
-    // Smooth dark bottom vignette holding centered hero name without word-splitting single words
     let name_bar = Rect::from_min_max(
-        Pos2::new(rect.left() + 1.0, rect.bottom() - 32.0),
+        Pos2::new(rect.left() + 1.0, rect.bottom() - 30.0),
         Pos2::new(rect.right() - 1.0, rect.bottom() - 1.0),
-    );
-    p.rect_filled(
-        name_bar,
-        CornerRadius {
-            nw: 0,
-            ne: 0,
-            sw: 9,
-            se: 9,
-        },
-        Color32::from_rgba_unmultiplied(18, 16, 22, 220),
     );
 
     let max_text_w = (w - 6.0).max(40.0);
-    let hero_bar_text = Color32::from_rgb(242, 240, 245);
+    let hero_bar_text = Color32::from_rgb(244, 243, 248);
     let mut name_size = 11.2_f32;
     let longest_word = hero.name.split_whitespace().max_by_key(|s| s.len()).unwrap_or(hero.name);
     while name_size > 9.0 {
@@ -2653,6 +3028,14 @@ pub fn draw_hero_pool_tile(
         name_bar.center().y - galley.size().y * 0.5,
     );
     p.galley(text_pos, galley, hero_bar_text);
+
+    // Outer frame drawn last so rounded corners stay crisp over artwork and nameplate fade
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(10),
+        Stroke::new(if selected { 1.4_f32 } else { 1.0_f32 }, border),
+        egui::StrokeKind::Inside,
+    );
 
     resp
 }
@@ -3041,29 +3424,6 @@ pub fn draw_toast_preview_card(ui: &mut egui::Ui, scale_pct: i32, opacity_pct: i
         ),
         CornerRadius::same(2),
         alpha_c(palette::gold(), 255),
-    );
-}
-
-/// Crossed-swords vector icon for the header status pill (Screenshot #4).
-pub fn draw_crossed_swords_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
-    let s = Stroke::new(1.35_f32, color);
-    // Blade 1 (bottom-left to top-right) + crossguard + pommel
-    painter.line_segment(
-        [Pos2::new(c.x - 4.8, c.y + 4.8), Pos2::new(c.x + 5.2, c.y - 5.2)],
-        s,
-    );
-    painter.line_segment(
-        [Pos2::new(c.x - 4.8, c.y + 1.6), Pos2::new(c.x - 1.6, c.y + 4.8)],
-        s,
-    );
-    // Blade 2 (bottom-right to top-left) + crossguard
-    painter.line_segment(
-        [Pos2::new(c.x + 4.8, c.y + 4.8), Pos2::new(c.x - 5.2, c.y - 5.2)],
-        s,
-    );
-    painter.line_segment(
-        [Pos2::new(c.x + 4.8, c.y + 1.6), Pos2::new(c.x + 1.6, c.y + 4.8)],
-        s,
     );
 }
 
