@@ -4,16 +4,17 @@
 
 ## Основные возможности
 
-- **Локальный GSI-сервер (`127.0.0.1:47520`)**: получает состояние матча, драфта, способностей, инвентаря, событий и Рошана в реальном времени без внедрения в память игры.
-- **Автонастройка Steam / Dota 2**: находит библиотеку Steam через реестр Windows и `libraryfolders.vdf`, создаёт `gamestate_integration_dotabuster.cfg`, проверяет флаг `-gamestateintegration` и видеорежим игры.
-- **Мета и живые сборки (OpenDota + Steam CDN)**: подгружает статистику героев, популярные сборки, контрпики и кэширует JSON и PNG-иконки локально в `%LOCALAPPDATA%\DotaBuster\cache`.
-- **Ролевые таймеры и алерты**: отслеживает руны (воды 2:00/4:00, усиления 6:00+, мудрости 7:00+, богатства), лотосы (автоотключение лотосов на миде и мидовых рун для саппортов/керри), Терзателя, Рошана/Аегис, стаки, покупку вардов, отсутствие TP, нехватку BKB и рекомендации прокачки способностей с учётом ограничений уровня.
+- **Локальный GSI-сервер (`127.0.0.1:47520`)**: получает состояние матча, драфта, способностей, инвентаря, событий, миникарты (`minimap_objects`, `spectator_heroes`) и Рошана в реальном времени без внедрения в память игры; сбрасывает последний сырой пакет в `%LOCALAPPDATA%\DotaBuster\logs\gsi_latest.json`.
+- **Автонастройка Steam / Dota 2**: находит библиотеку Steam через реестр Windows и `libraryfolders.vdf`, создаёт и автоматически обновляет устаревший `gamestate_integration_dotabuster.cfg` (`buffer 0.0`, `throttle 0.1`), проверяет флаг `-gamestateintegration`, видеорежим и подхватывает пользовательские настройки миникарты из `user_convars.vcfg` (`DotaUserSettings`).
+- **Аппаратный захват и распознавание (`Windows.Graphics.Capture` + Tab OCR + 183 портрета)**: быстрый GPU ROI-захват топбара/миникарты (`wgc.rs`), нативный фоновый `Windows.Media.Ocr` для таблицы `Tab` (`ocr.rs`), встроенный атлас `183` портретов Arcana/Persona, детектор вражеских вардов, трекинг пропавших героев и `__mm_*` маркеров последней позиции.
+- **Мета и живые сборки (OpenDota + Steam CDN)**: подгружает статистику героев, популярные сборки, средние тайминги предметов (`/api/scenarios/itemTimings`), составы матчей (`/api/live`), контрпики и кэширует JSON и PNG-иконки локально в `%LOCALAPPDATA%\DotaBuster\cache`.
+- **Ролевые таймеры, сборки и алерты**: отслеживает руны (воды 2:00/4:00, усиления 6:00+, мудрости 7:00+, богатства), лотосы (автоотключение лотосов на миде и мидовых рун для саппортов/керри), Терзателя, Рошана/Аегис, стаки, ролевой вардинг (`WardAdvisor`), покупку/нехватку выкупа (`До горна`, `Выкуп ОК`, `Выкуп КД`), отсутствие TP, нехватку BKB, ситуативные предметы для всех 128 героев и приоритеты кражи/морфа (`Rubick` / `Morphling`).
 - **Win32-оверлей поверх окна Dota 2** (`Окно без рамки` / `В окне`):
-  - Прозрачные не-блокирующие уведомления (`WS_EX_LAYERED | WS_EX_TRANSPARENT`) и мини-HUD в углу с настраиваемым размером (`50%–150%`) и прозрачностью (`25%–100%`).
-  - Всплывающая 3-колоночная **Доска тренера** по горячей клавише (`Тильда (~)` / `Alt + X` / `F9`).
-  - Кликабельная мини-панель быстрого управления (HUD / Звук / Доска).
-- **Голосовые подсказки и звуковые сигналы**: синтезированные WAV-сигналы (`winmm::PlaySoundW`) и русскоязычный TTS через `System.Speech` с настройкой диктора, скорости и громкости.
-- **Персональный пул героев**: экран «Мои герои» сохраняет избранных/исключённых героев в `%LOCALAPPDATA%\DotaBuster\hero_pool.json`.
+  - Прозрачные не-блокирующие уведомления (`WS_EX_LAYERED | WS_EX_TRANSPARENT`) и мини-HUD в углу с настраиваемым размером (`50%–150%`) и прозрачностью (`25%–100%`), очищенный от наложения с баннером «До горна».
+  - Горизонтальная панель сборки прямо над инвентарём (`compute_build_window_layout`) с иконками врагов на контр-слотах, полоса присутствия врагов и маркеры миникарты (`hwnd_minimap`), меню выбора роли в главном меню игры (`hwnd_menu`), а также 3-колоночная **Доска тренера** по горячей клавише (`Тильда (~)` / `Alt + X` / `F9`) и боковая мини-панель управления (`hwnd_dock`).
+- **Голосовые подсказки и звуковые сигналы**: синтезированные WAV-сигналы (`winmm::PlaySoundW`), два встроенных офлайн-пакета озвучки (по 36 клипов `24 kHz` WAV через Silero TTS — **«Аниме»** и **«Альтушка»**) и локальный диктор **«Грязнулька»** (`System.Speech` TTS) с WSOLA-растяжением речи по скорости (`50%–150%`), настройкой громкости и мгновенным предпрослушиванием.
+- **Темы оформления и кастомизация профиля**: 5 встроенных цветовых тем (**Багряная**, **Полночь**, **Изумруд**, **Пустота**, **Золото**), вкладка «Аккаунт» с загрузкой своего фото аватара (PNG/JPEG), выбором 10 анимированных рамок, 9 значков у ника и 6 фонов баннера.
+- **Персональный пул героев и одиночный запуск**: экран «Мои герои» сохраняет избранных/исключённых героев в `%LOCALAPPDATA%\DotaBuster\hero_pool.json`; встроенный `SingleInstanceGuard` защищает от дублирующего запуска приложения.
 
 ---
 
@@ -57,6 +58,45 @@
 - **Сборки на 128 героев и экономика старта (`src/coach/build.rs`)**: разделение стартового пака `<= 600` золота и основной сборки после появления на фонтане, советы по остатку стартового золота, ориентировочные тайминги слотов и отдельный слой 5v5 контр-предметов (`counter_advices`).
 - **Озвучка и последовательные оверлеи (`src/audio/mod.rs`, `src/overlay/mod.rs`)**: диктор `VoiceNarrator::Anime` и русские `ru-RU` голоса, очередь уведомлений `toast_queue` без наложения звуков, горизонтальное окно сборки `hwnd_build`, миникарта с полосой присутствия врагов `hwnd_minimap` и интерактивная панель выбора роли в главном меню Dota 2 `hwnd_menu`.
 - **Интеграция 5v5 (`src/ui/mod.rs`, `src/meta/mod.rs`, `src/gsi/types.rs`)**: объединение автодетекта CV, пакетов GSI (`minimap_objects`, `spectator_heroes`) и ручного выбора героев в драфте + 8 потоков предзагрузки портретов и иконок миникарты.
+
+### 8. Дизайн приложения, цветовые темы, аккаунт и сборки
+- **5 цветовых тем и единая палитра (`src/ui/visuals.rs`, `src/ui/mod.rs`)**:
+  - Добавлены темы `AppTheme` (`Багряная`, `Полночь`, `Изумруд`, `Пустота`, `Золото`) в таблице `THEMES` (`ThemePalette`) с переключателем в шапке и обновлением стилей `egui` через `apply_visual_style()`.
+  - Переведены на токены `palette::*` карточки настроек (`pts_setting_card_frame`), бейджи иконок (`pts_setting_icon_badge`), кнопки ролей на Главной и в «Мои герои», подложки `draw_minimap_showcase_card()` и `draw_screen_preview()`, а также убрана фоновая плашка у кнопок `-` и `X` (`header_window_ctrl_button`).
+- **Вкладка «Аккаунт» и загрузка фото (`src/ui/mod.rs`, `src/ui/visuals.rs`, `assets/badges/`, `Cargo.toml`, `Cargo.lock`)**:
+  - Реализованы кастомные анимированные рамки аватара (`AvatarFrame`, 10 вариантов в 2 ряда), значки у ника (`NickBadge`, 9 вариантов с `assets/badges/badge_*.png`), фоны баннера (`BannerBackground`, 6 вариантов) и сохранение профиля в `%LOCALAPPDATA%\DotaBuster\account_profile.json` (`AccountProfileCfg`).
+  - Добавлена загрузка собственного фото профиля (`spawn_avatar_file_picker` -> `%LOCALAPPDATA%\DotaBuster\account_avatar.png`); в `Cargo.toml` для крейта `image` включена поддержка `jpeg` (обновлён `Cargo.lock`).
+- **Выравнивание вкладок и «Ситуативные предметы» (`src/ui/mod.rs`, `src/ui/visuals.rs`, `src/coach/draft.rs`, `src/coach/build.rs`)**:
+  - В `src/coach/draft.rs` пул `HERO_POOL` расширен до **15 героев на каждую из 5 ролей** (`role_pool_heroes`), `HERO_POOL_TILE_H` настроена на `150.0` (сетка `5×3` на Главной без внешнего скроллбара), колонки Главной и «Мета и сборки» выровнены по нижней границе окна.
+  - В `src/coach/build.rs` (`RoleBuildStages::situational_items`, `resolve_situational_items()`, `hero_situational_signature()`, `style_situational_fallback()`) добавлены ситуативные предметы для всех 128 героев с фильтрацией дублей и сырых компонентов, отображаемые под «Поздней игрой» во вкладке «Мета и сборки».
+
+### 9. Озвучка, офлайн-пакеты и WSOLA (`src/audio/mod.rs`, `assets/voice/`)
+- **Офлайн-озвучка без облачных API и ключей**: удалена логика Gemini API; работают три диктора `VoiceNarrator` — `Gryaznulka` (`System.Speech` TTS), `Altushka` (`Silero TTS xenia`) и `Anime` (`Silero TTS baya`), настройки сохраняются в `%LOCALAPPDATA%\DotaBuster\voice_config.json` (`VoicePrefsCfg`).
+- **Встроенные клипы (`assets/voice/altushka/`, `assets/voice/anime/`)**: по **36 WAV-файлов** (`24 kHz`, 16-bit mono PCM, enum `VoiceClipKind`) вшиваются прямо в бинарник через макрос `define_voice_pack!`; клипы `altushka` перемастерены с чистой естественной интонацией без агрессивной фильтрации и искусственного сленга.
+- **Качественный тайм-стретч и живое предпрослушивание**: `time_stretch_wsola()` переведён на классический Verhelst–Roelands (1993) WSOLA без металлических искажений на нестандартной скорости (`50%–150%`), добавлено прерываемое асинхронное проигрывание `play_wav_async()` / `stop_wav_playback()` и автоматический перезапуск примера в `src/ui/mod.rs` (`voice_preview_due`) при движении ползунков `Скорость` и `Громкость`.
+
+### 10. Доработка навигации, карточек героев и слияние игровых механик из `develop_branch_1`
+- **Боковое меню, шапка и карточки героев (`src/ui/mod.rs`, `src/ui/visuals.rs`)**:
+  - Добавлены векторные иконки `SidebarIcon` для всех 7 вкладок левого меню (`Home`, `Meta`, `Draft`, `Overlay`, `Match`, `MyHeroes`, `Settings`) и обновлена иконка `draw_account_icon`.
+  - Кнопки навигации и «Аккаунт» увеличены на 25% (`36 -> 45 px` через единый хелпер `sidebar_nav_pill`, ширина панели `248 px`), с капсулы `Бесплатный доступ` в шапке удалён боковой стикер скрещённых мечей.
+  - Фоны карточек героев в `draw_hero_pool_tile` заменены на процедурные SDF-градиенты (`sdf_grid_mesh`, `hero_card_backdrop_mesh`, `hero_card_name_fade_mesh`) с подсветкой по атрибуту, диагональным световым лучом, тонким орбитальным ореолом и плавным нижним затуханием.
+- **Игровые механики из `develop_branch_1` (коммит `60077b2`)**:
+  - `src/vision/wgc.rs`, `src/vision/ocr.rs`, `src/vision/mod.rs`, `assets/portraits_atlas.png`, `assets/portraits_index.json`, `Cargo.toml`, `Cargo.lock`: WGC D3D11 ROI-захват, фоновый Tab WinRT OCR (`Windows.Media.Ocr`), встроенный 183-портретный атлас Arcana/Persona, 1080p-калибровка топбара, фильтр мёртвых слотов, `__mm_*` треки пропавших врагов, возврат табло (`confirmed_minimap_strip`, `confirmed_missing_markers`) и разбор `console.log`.
+  - `src/steam/mod.rs`, `src/gsi/server.rs`, `src/main.rs`: авточтение настроек миникарты `DotaUserSettings` из `user_convars.vcfg`, авто-обновление устаревшего `gamestate_integration_dotabuster.cfg`, дамп `gsi_latest.json` и мьютекс одиночного запуска `SingleInstanceGuard`.
+  - `src/meta/mod.rs`, `src/coach/build.rs`, `src/coach/mod.rs`, `src/coach/heroes.rs`: загрузка `/api/scenarios/itemTimings` и `/api/live`, сортировка OpenDota по таймингам (`sort_od_items_by_timing`, `item_progression_order_rank`), исправление `sanitize_progression`, приоритеты кражи/морфа (`Rubick` / `Morphling`), выкуп (`До горна`, `Выкуп ОК · {cost}з`), алиас `Bex & Bogg` (с сохранением блока ситуативных предметов).
+  - `src/overlay/mod.rs`, `src/ui/mod.rs`: позиционирование панели сборки над инвентарём (`compute_build_window_layout`), иконка вражеского героя на контр-слотах (`BuildCounterPin.hero_icon`), кроп портретов без искажения пропорций (`blit_icon_rounded_styled`), отступ верхнего HUD ниже баннера «До горна» (`68.0 * scale`) и показ меню выбора роли по живому GSI (`gsi_live`).
+
+### Изменённые и добавленные файлы (текущий релиз)
+| Область | Файл / каталог | Назначение изменений |
+|---|---|---|
+| Дизайн / UI | `src/ui/mod.rs` | Темы, боковые кнопки `sidebar_nav_pill`, «Аккаунт», блок «Ситуативные предметы», связка WGC/OCR/миникарты/контр-иконок и авто-синхронизация `DotaUserSettings` |
+| Дизайн / Виджеты | `src/ui/visuals.rs` | `AppTheme` (5 палитр), `SidebarIcon`/`draw_sidebar_icon`, процедурные фоны `hero_card_backdrop_mesh`, `AvatarFrame`, `NickBadge`, `BannerBackground`, `HERO_POOL_TILE_H = 150.0` |
+| Распознавание / CV | `src/vision/wgc.rs`, `src/vision/ocr.rs`, `src/vision/mod.rs` | Аппаратный WGC ROI-захват, WinRT OCR по `Tab`, 183-портретный атлас, детектор вардов и MIA-маркеры |
+| Оверлей | `src/overlay/mod.rs` | Позиция сборки над инвентарём, `BuildCounterPin.hero_icon`, aspect-crop портретов, HUD и `db_avatar` во всех окнах |
+| Бэкенд / Сборка | `src/steam/mod.rs`, `src/meta/mod.rs`, `src/gsi/server.rs`, `src/main.rs` | Чтение `user_convars.vcfg`, `itemTimings`, `/api/live`, дамп `gsi_latest.json`, `SingleInstanceGuard` |
+| Тренер и пул | `src/coach/draft.rs`, `src/coach/build.rs`, `src/coach/mod.rs`, `src/coach/heroes.rs` | Пул 15 героев на роль; ситуативные предметы для 128 героев; тайминги слотов, `Rubick`/`Morphling` угрозы, выкуп и алиасы `Bex & Bogg` |
+| Ресурсы и сборка | `Cargo.toml`, `Cargo.lock`, `assets/badges/*.png`, `assets/portraits_atlas.png`, `assets/portraits_index.json` | Фичи `windows = "0.58"` + `jpeg` в `image`; 6 значков профиля и 183-портретный атлас |
+| Озвучка и клипы | `src/audio/mod.rs`, `assets/voice/altushka/*.wav`, `assets/voice/anime/*.wav` | `VoiceNarrator` (`Gryaznulka`, `Altushka`, `Anime`), 36×2 WAV `24 kHz`, Verhelst–Roelands WSOLA и `play_wav_async` |
 
 ---
 

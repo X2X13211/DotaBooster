@@ -1375,9 +1375,11 @@ pub fn lookup_live_match_rosters(match_id: &str) -> Option<(Vec<String>, Vec<Str
     let body = opendota_get("/api/live").ok()?;
     let arr: Vec<serde_json::Value> = serde_json::from_str(&body).ok()?;
     for entry in arr {
-        let entry_id = entry
-            .get("match_id")
-            .and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string())));
+        let entry_id = entry.get("match_id").and_then(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .or_else(|| v.as_u64().map(|n| n.to_string()))
+        });
         if entry_id.as_deref() != Some(trimmed) {
             continue;
         }

@@ -196,6 +196,8 @@ pub struct NormalizedGameState {
     #[allow(dead_code)]
     pub last_packet_unix: u64,
     #[allow(dead_code)]
+    pub received_at: Option<std::time::Instant>,
+    #[allow(dead_code)]
     pub provider_timestamp: u64,
     pub packets_received: u64,
     pub is_spectating: bool,
@@ -204,6 +206,7 @@ pub struct NormalizedGameState {
     pub hero: GsiHero,
     pub main_items: Vec<(String, GsiItem)>,
     pub backpack_items: Vec<(String, GsiItem)>,
+    pub stash_items: Vec<(String, GsiItem)>,
     pub tp_scroll: Option<GsiItem>,
     pub neutral_item: Option<GsiItem>,
     pub abilities: Vec<GsiAbility>,
@@ -251,7 +254,7 @@ impl NormalizedGameState {
         let map = raw.map.clone().unwrap_or_default();
         let (player, is_spectating) = extract_player(raw.player.as_ref());
         let hero = extract_hero(raw.hero.as_ref());
-        let (main_items, backpack_items, tp_scroll, neutral_item) =
+        let (main_items, backpack_items, stash_items, tp_scroll, neutral_item) =
             extract_items(raw.items.as_ref());
         let abilities = extract_abilities(raw.abilities.as_ref());
         let draft = extract_draft(raw.draft.as_ref(), &player.team_name);
@@ -261,6 +264,7 @@ impl NormalizedGameState {
         Self {
             is_simulated: false,
             last_packet_unix: now_unix,
+            received_at: Some(std::time::Instant::now()),
             provider_timestamp: raw.provider.as_ref().map(|p| p.timestamp).unwrap_or(0),
             packets_received: packet_count,
             is_spectating,
@@ -269,6 +273,7 @@ impl NormalizedGameState {
             hero,
             main_items,
             backpack_items,
+            stash_items,
             tp_scroll,
             neutral_item,
             abilities,
@@ -285,6 +290,7 @@ impl NormalizedGameState {
         self.main_items
             .iter()
             .chain(self.backpack_items.iter())
+            .chain(self.stash_items.iter())
             .any(|(_, item)| item.name.to_ascii_lowercase().contains(&needle_lower))
     }
 
@@ -431,16 +437,18 @@ fn extract_items(
 ) -> (
     Vec<(String, GsiItem)>,
     Vec<(String, GsiItem)>,
+    Vec<(String, GsiItem)>,
     Option<GsiItem>,
     Option<GsiItem>,
 ) {
     let mut main_items = Vec::new();
     let mut backpack_items = Vec::new();
+    let mut stash_items = Vec::new();
     let mut tp_scroll = None;
     let mut neutral_item = None;
 
     let Some(v) = val else {
-        return (main_items, backpack_items, tp_scroll, neutral_item);
+        return (main_items, backpack_items, stash_items, tp_scroll, neutral_item);
     };
 
     let map: BTreeMap<String, serde_json::Value> =
@@ -457,6 +465,8 @@ fn extract_items(
             main_items.push((slot, item));
         } else if slot.starts_with("backpack") {
             backpack_items.push((slot, item));
+        } else if slot.starts_with("stash") {
+            stash_items.push((slot, item));
         } else if slot.starts_with("teleport") {
             tp_scroll = Some(item);
         } else if slot.starts_with("neutral") {
@@ -464,7 +474,7 @@ fn extract_items(
         }
     }
 
-    (main_items, backpack_items, tp_scroll, neutral_item)
+    (main_items, backpack_items, stash_items, tp_scroll, neutral_item)
 }
 
 fn extract_abilities(val: Option<&serde_json::Value>) -> Vec<GsiAbility> {
