@@ -2278,3 +2278,111 @@ html.js-reveal .reveal-block.reveal-settled {
   border-color: color-mix(in srgb, var(--red) 55%, transparent);
   background: color-mix(in srgb, var(--red) 14%, var(--card-solid));
 }
+
+/* Cookie Consent Floating Notice */
+@keyframes cookieSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.cookie-banner {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  width: min(410px, calc(100% - 32px));
+  z-index: 80;
+  padding: 16px 18px 15px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--card-solid) 95%, transparent);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--border-accent);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.66);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: cookieSlideUp 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+
+.cookie-banner-hiding {
+  opacity: 0;
+  transform: translateY(12px) scale(0.98);
+  pointer-events: none;
+}
+
+.cookie-banner-text {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.cookie-banner-link {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  transition: color 0.14s ease;
+}
+
+.cookie-banner-link:hover {
+  color: var(--accent-hover);
+}
+
+.cookie-banner-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.cookie-btn {
+  height: 34px;
+  padding: 0 15px;
+  border-radius: 9px;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease, transform 0.12s ease, box-shadow 0.16s ease;
+}
+
+.cookie-btn:active {
+  transform: scale(0.98);
+}
+
+.cookie-btn-muted {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+}
+
+.cookie-btn-muted:hover {
+  color: var(--text);
+}
+
+.cookie-btn-accept {
+  border: 1px solid color-mix(in srgb, var(--accent-hover) 55%, transparent);
+  background: linear-gradient(180deg, var(--accent-hover), var(--accent));
+  color: #ffffff;
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+.cookie-btn-accept:hover {
+  filter: brightness(1.06);
+}
+
+@media (max-width: 560px) {
+  .cookie-banner {
+    right: 16px;
+    left: 16px;
+    bottom: 16px;
+    width: auto;
+  }
+}
