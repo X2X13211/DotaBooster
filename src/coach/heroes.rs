@@ -207,7 +207,7 @@ pub const ALL_HEROES: &[CatalogHero] = &[
     hero!(137, "primal_beast", "Primal Beast", "PB", Strength, false, [Offlane, Mid], OfflaneInitiator, "pb праймал бист"),
     hero!(138, "muerta", "Muerta", "MU", Intelligence, true, [Carry, Support4], CarryRanged, "муэрта"),
     hero!(145, "kez", "Kez", "KZ", Agility, false, [Carry, Mid], CarryCleave, "кез"),
-    hero!(150, "bex", "Bex", "BX", Intelligence, true, [Support5, Support4, Mid], SupportBackline5, "бекс"),
+    hero!(150, "bex", "Bex", "BX", Intelligence, true, [Support5, Support4, Mid], SupportBackline5, "бекс бекс и богг bex & bogg"),
     hero!(155, "largo", "Largo", "LG", Strength, false, [Support5, Support4, Offlane], SupportBackline5, "ларго"),
 ];
 

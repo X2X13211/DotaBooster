@@ -116,6 +116,22 @@ pub struct RawItemPopularity {
     pub late_game_items: BTreeMap<String, u32>,
 }
 
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct RawItemTiming {
+    pub hero_id: u32,
+    pub item: String,
+    pub time: i32,
+    pub games: serde_json::Value,
+    pub wins: serde_json::Value,
+}
+
+fn parse_json_u64(v: &serde_json::Value) -> u64 {
+    v.as_u64()
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+        .unwrap_or(0)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct HeroPopularityBuild {
     pub start_items: Vec<String>,
@@ -160,6 +176,7 @@ pub struct MetaDatabase {
     pub items_by_id: HashMap<u32, String>,
     pub raw_hero_builds: HashMap<u32, RawItemPopularity>,
     pub hero_builds: HashMap<u32, HeroPopularityBuild>,
+    pub hero_item_timings: HashMap<u32, HashMap<String, i32>>,
     pub hero_matchups: HashMap<u32, HashMap<u32, HeroMatchup>>,
     pub pending_hero_fetches: HashMap<u32, u64>,
 }
@@ -342,6 +359,10 @@ impl MetaService {
             "famango",
             "aghanims_shard",
             "aegis",
+            "bottle_bounty",
+            "bottle_water",
+            "bottle_doubledamage",
+            "tome_of_knowledge",
             "tpscroll",
             "ward_observer",
             "black_king_bar",
@@ -553,6 +574,7 @@ impl MetaService {
                 return;
             };
             if guard.hero_builds.contains_key(&hero_id)
+                && guard.hero_item_timings.contains_key(&hero_id)
                 && guard.hero_matchups.contains_key(&hero_id)
             {
                 return;
@@ -570,6 +592,7 @@ impl MetaService {
         std::thread::spawn(move || {
             let cache_dir = meta_cache_dir();
             let build_cache = cache_dir.join(format!("build_{hero_id}.json"));
+            let timings_cache = cache_dir.join(format!("timings_{hero_id}.json"));
             let matchup_cache = cache_dir.join(format!("matchups_{hero_id}.json"));
 
             let pop_raw = read_fresh_cache(&build_cache, 12 * 3600)
@@ -586,6 +609,22 @@ impl MetaService {
                             fs::read_to_string(&build_cache)
                                 .ok()
                                 .and_then(|t| serde_json::from_str::<RawItemPopularity>(&t).ok())
+                        })
+                });
+            let timings_raw = read_fresh_cache(&timings_cache, 12 * 3600)
+                .and_then(|t| serde_json::from_str::<Vec<RawItemTiming>>(&t).ok())
+                .or_else(|| {
+                    opendota_get(&format!("/api/scenarios/itemTimings?hero_id={hero_id}"))
+                        .ok()
+                        .and_then(|txt| {
+                            let parsed = serde_json::from_str::<Vec<RawItemTiming>>(&txt).ok()?;
+                            let _ = write_cache(&timings_cache, &txt);
+                            Some(parsed)
+                        })
+                        .or_else(|| {
+                            fs::read_to_string(&timings_cache)
+                                .ok()
+                                .and_then(|t| serde_json::from_str::<Vec<RawItemTiming>>(&t).ok())
                         })
                 });
             let matchups = read_fresh_cache(&matchup_cache, 12 * 3600)
@@ -611,6 +650,31 @@ impl MetaService {
                     if !guard.items_by_id.is_empty() {
                         let parsed = parse_popularity_build(&raw_pop, &guard);
                         guard.hero_builds.insert(hero_id, parsed);
+                    }
+                }
+                if let Some(t_list) = timings_raw {
+                    let mut weighted: HashMap<String, (u64, u64)> = HashMap::new();
+                    for row in t_list {
+                        if row.time <= 0 {
+                            continue;
+                        }
+                        let g = parse_json_u64(&row.games);
+                        if g < 15 {
+                            continue;
+                        }
+                        let key = normalize_item_key(&row.item);
+                        let entry = weighted.entry(key).or_insert((0, 0));
+                        entry.0 = entry.0.saturating_add(g.saturating_mul(row.time as u64));
+                        entry.1 = entry.1.saturating_add(g);
+                    }
+                    let avg_map: HashMap<String, i32> = weighted
+                        .into_iter()
+                        .filter_map(|(k, (sum_t, sum_g))| {
+                            (sum_g > 0).then(|| (k, (sum_t / sum_g) as i32))
+                        })
+                        .collect();
+                    if !avg_map.is_empty() {
+                        guard.hero_item_timings.insert(hero_id, avg_map);
                     }
                 }
                 if let Some(list) = matchups {
@@ -1302,6 +1366,46 @@ fn cdn_get_bytes(path: &str) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(windows)]
+#[cfg_attr(test, allow(dead_code))]
+pub fn lookup_live_match_rosters(match_id: &str) -> Option<(Vec<String>, Vec<String>)> {
+    let trimmed = match_id.trim();
+    if trimmed.is_empty() || trimmed == "0" {
+        return None;
+    }
+    let body = opendota_get("/api/live").ok()?;
+    let arr: Vec<serde_json::Value> = serde_json::from_str(&body).ok()?;
+    for entry in arr {
+        let entry_id = entry
+            .get("match_id")
+            .and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string())));
+        if entry_id.as_deref() != Some(trimmed) {
+            continue;
+        }
+        let Some(players) = entry.get("players").and_then(|p| p.as_array()) else {
+            continue;
+        };
+        let mut radiant = Vec::new();
+        let mut dire = Vec::new();
+        for p in players {
+            let hid = p.get("hero_id").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            let team = p.get("team").and_then(|v| v.as_u64()).unwrap_or(99);
+            if let Some(ch) = crate::coach::heroes::find_catalog_hero_by_id(hid) {
+                let k = ch.key.to_string();
+                if team == 0 && !radiant.contains(&k) {
+                    radiant.push(k);
+                } else if team == 1 && !dire.contains(&k) {
+                    dire.push(k);
+                }
+            }
+        }
+        if !radiant.is_empty() || !dire.is_empty() {
+            return Some((radiant, dire));
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
 fn opendota_get(path: &str) -> Result<String, String> {
     let bytes = winhttp_get_bytes("api.opendota.com", path)?;
     String::from_utf8(bytes).map_err(|e| format!("UTF-8 error: {e}"))
@@ -1318,7 +1422,7 @@ fn winhttp_get_bytes(host_str: &str, path: &str) -> Result<Vec<u8>, String> {
         WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
     };
 
-    let agent: Vec<u16> = "DotaBuster/0.3\0".encode_utf16().collect();
+    let agent: Vec<u16> = "DotaBooster/0.3\0".encode_utf16().collect();
     let host: Vec<u16> = format!("{host_str}\0").encode_utf16().collect();
     let verb: Vec<u16> = "GET\0".encode_utf16().collect();
     let obj: Vec<u16> = format!("{path}\0").encode_utf16().collect();
@@ -1417,6 +1521,12 @@ fn winhttp_get_bytes(host_str: &str, path: &str) -> Result<Vec<u8>, String> {
 
         Ok(bytes)
     }
+}
+
+#[cfg(not(windows))]
+#[cfg_attr(test, allow(dead_code))]
+pub fn lookup_live_match_rosters(_match_id: &str) -> Option<(Vec<String>, Vec<String>)> {
+    None
 }
 
 #[cfg(not(windows))]

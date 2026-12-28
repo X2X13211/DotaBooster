@@ -291,7 +291,7 @@ impl NotificationDispatch {
                 alerts.push(OutgoingAlert {
                     category: AlertCategory::Draft,
                     title: format!("Драфт · {}", role.label()),
-                    detail: "Выбери вражеских героев в окне DotaBuster для точного контрпика."
+                    detail: "Выбери вражеских героев в окне DotaBooster для точного контрпика."
                         .to_string(),
                     severity: TipSeverity::Neutral,
                     tone: CueTone::Info,
@@ -1080,12 +1080,16 @@ fn evaluate_buyback(state: &NormalizedGameState) -> BuybackStatus {
     let cd = state.hero.buyback_cooldown;
     let gold = state.player.gold;
 
-    if cost <= 0 {
+    if state.map.clock_time < 0 || cost <= 0 {
         return BuybackStatus {
             ready: false,
             gold_needed: 0,
             cooldown: cd,
-            label: "Нет данных".to_string(),
+            label: if state.map.clock_time < 0 {
+                "До горна".to_string()
+            } else {
+                "Нет данных".to_string()
+            },
         };
     }
     if cd > 0 {
@@ -1093,7 +1097,7 @@ fn evaluate_buyback(state: &NormalizedGameState) -> BuybackStatus {
             ready: false,
             gold_needed: (cost - gold).max(0),
             cooldown: cd,
-            label: format!("КД {}", format_clock(cd)),
+            label: format!("Выкуп КД {} ({cost}з)", format_clock(cd)),
         };
     }
     if gold >= cost {
@@ -1101,7 +1105,7 @@ fn evaluate_buyback(state: &NormalizedGameState) -> BuybackStatus {
             ready: true,
             gold_needed: 0,
             cooldown: 0,
-            label: format!("Выкуп готов ({cost})"),
+            label: format!("Выкуп ОК · {cost}з"),
         }
     } else {
         let needed = cost - gold;
@@ -1109,7 +1113,7 @@ fn evaluate_buyback(state: &NormalizedGameState) -> BuybackStatus {
             ready: false,
             gold_needed: needed,
             cooldown: 0,
-            label: format!("До выкупа +{needed} з."),
+            label: format!("Выкуп {cost}з (+{needed})"),
         }
     }
 }

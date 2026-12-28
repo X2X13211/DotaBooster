@@ -59,6 +59,7 @@ pub struct BuildCounterPin {
     pub owned: bool,
     pub affordable: bool,
     pub icon: Option<Arc<DecodedIcon>>,
+    pub hero_icon: Option<Arc<DecodedIcon>>,
 }
 
 #[derive(Clone, Default)]
@@ -147,8 +148,6 @@ pub struct OverlayHudSnapshot {
     pub timer2_hot: bool,
     pub status_pill: String,
     pub status_ready: bool,
-    pub kda_label: String,
-    pub cs_label: String,
     pub farm_badge: String,
     pub farm_severity: TipSeverity,
 }
@@ -386,18 +385,6 @@ mod win32_overlay {
         WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
-    static DB_LOGO_PNG: &[u8] = include_bytes!("../../assets/db_logo.png");
-
-    fn decode_embedded_db_logo() -> Option<DecodedIcon> {
-        let img = image::load_from_memory(DB_LOGO_PNG).ok()?.into_rgba8();
-        let (w, h) = img.dimensions();
-        Some(DecodedIcon {
-            w,
-            h,
-            rgba: img.into_raw(),
-        })
-    }
-
     const LOGICAL_W: f32 = 504.0;
     const BOARD_W: f32 = 860.0;
     const BOARD_H: f32 = 340.0;
@@ -409,6 +396,7 @@ mod win32_overlay {
     const MENU_H_EXPANDED: f32 = 116.0;
     const HOTKEY_ROSHAN_ID: i32 = 1;
     const HOTKEY_BOARD_ID: i32 = 2;
+    const DB_AVATAR_PNG: &[u8] = include_bytes!("../../assets/db_avatar.png");
 
     #[derive(Clone, Copy)]
     enum MenuClick {
@@ -426,6 +414,16 @@ mod win32_overlay {
         hovered_id: i32,
         dirty: bool,
         clicks: Vec<MenuClick>,
+    }
+
+    fn load_db_avatar() -> Option<DecodedIcon> {
+        let img = image::load_from_memory(DB_AVATAR_PNG).ok()?.to_rgba8();
+        let (w, h) = img.dimensions();
+        Some(DecodedIcon {
+            w,
+            h,
+            rgba: img.into_raw(),
+        })
     }
 
     #[derive(Default)]
@@ -510,14 +508,14 @@ mod win32_overlay {
 
     pub fn run_overlay_loop(rx: Receiver<OverlayCmd>, hk_tx: Sender<HotkeyEvent>, audio: AudioEngine) {
         let fonts = Fonts::load();
-        let db_logo_icon = decode_embedded_db_logo();
+        let db_avatar = load_db_avatar();
 
-        let toast_class: Vec<u16> = "DotaBusterOverlayWnd\0".encode_utf16().collect();
-        let board_class: Vec<u16> = "DotaBusterBoardWnd\0".encode_utf16().collect();
-        let dock_class: Vec<u16> = "DotaBusterDockWnd\0".encode_utf16().collect();
-        let build_class: Vec<u16> = "DotaBusterBuildWnd\0".encode_utf16().collect();
-        let minimap_class: Vec<u16> = "DotaBusterMinimapWnd\0".encode_utf16().collect();
-        let menu_class: Vec<u16> = "DotaBusterMenuWnd\0".encode_utf16().collect();
+        let toast_class: Vec<u16> = "DotaBoosterOverlayWnd\0".encode_utf16().collect();
+        let board_class: Vec<u16> = "DotaBoosterBoardWnd\0".encode_utf16().collect();
+        let dock_class: Vec<u16> = "DotaBoosterDockWnd\0".encode_utf16().collect();
+        let build_class: Vec<u16> = "DotaBoosterBuildWnd\0".encode_utf16().collect();
+        let minimap_class: Vec<u16> = "DotaBoosterMinimapWnd\0".encode_utf16().collect();
+        let menu_class: Vec<u16> = "DotaBoosterMenuWnd\0".encode_utf16().collect();
         let empty_title: Vec<u16> = "\0".encode_utf16().collect();
         let hinstance = unsafe { GetModuleHandleW(null_mut()) };
 
@@ -714,9 +712,14 @@ mod win32_overlay {
         let mut minimap_shown = false;
         let mut dock_shown = false;
         let mut menu_shown = false;
+        let anim_start = Instant::now();
+        let mut hud_shown_at: Option<Instant> = None;
+        let mut build_shown_at: Option<Instant> = None;
+        let mut strip_shown_at: Option<Instant> = None;
         let mut last_toast_topmost = Instant::now();
         let mut last_board_topmost = Instant::now();
         let mut last_build_topmost = Instant::now();
+        let mut last_build_vp: (i32, i32, i32, i32) = (0, 0, 0, 0);
         let mut last_minimap_topmost = Instant::now();
         let mut last_dock_topmost = Instant::now();
         let mut last_menu_topmost = Instant::now();
@@ -800,6 +803,7 @@ mod win32_overlay {
                                     || a.owned != b.owned
                                     || a.affordable != b.affordable
                                     || a.icon.is_some() != b.icon.is_some()
+                                    || a.hero_icon.is_some() != b.hero_icon.is_some()
                             })
                             || build_win_data.items.len() != data.items.len()
                             || build_win_data.items.iter().zip(data.items.iter()).any(|(a, b)| {
@@ -1021,6 +1025,16 @@ mod win32_overlay {
             let show_toast = toasts_enabled && active_toast.is_some();
             let show_skill = toasts_enabled && active_skill.is_some();
 
+            let anim_t = anim_start.elapsed().as_secs_f32();
+            if show_hud {
+                hud_shown_at.get_or_insert_with(Instant::now);
+            } else {
+                hud_shown_at = None;
+            }
+            let hud_reveal = hud_shown_at
+                .map(|t0| ease_out_cubic((t0.elapsed().as_secs_f32() / 0.26).clamp(0.0, 1.0)))
+                .unwrap_or(1.0);
+
             if !show_hud && !show_toast && !show_skill {
                 if toast_shown {
                     unsafe { ShowWindow(hwnd_toast, SW_HIDE) };
@@ -1034,10 +1048,13 @@ mod win32_overlay {
                 render_overlay_frame(
                     &mut canvas,
                     &fonts,
+                    db_avatar.as_ref(),
                     scale,
                     active_toast.as_ref(),
                     active_skill.as_ref(),
                     show_hud.then_some(&hud),
+                    anim_t,
+                    hud_reveal,
                 );
                 let (screen_x, screen_y) = compute_window_origin(position, vp, width, height, scale);
                 let need_topmost = !toast_shown || last_toast_topmost.elapsed() >= Duration::from_secs(2);
@@ -1072,7 +1089,13 @@ mod win32_overlay {
                             let bw = (BOARD_W * scale).round() as i32;
                             let bh = (BOARD_H * scale).round() as i32;
                             let mut bcanvas = Canvas::new(bw as usize, bh as usize);
-                            render_coach_board(&mut bcanvas, &fonts, scale, &board_data);
+                            render_coach_board(
+                                &mut bcanvas,
+                                &fonts,
+                                db_avatar.as_ref(),
+                                scale,
+                                &board_data,
+                            );
                             let bx = vp.0 + (vp.2 - bw) / 2;
                             let by = vp.1 + ((vp.3 as f32 * 0.24).round() as i32).max(80);
                             present_layered(
@@ -1105,45 +1128,54 @@ mod win32_overlay {
                 }
             }
 
-            // 3. Horizontal In-Game Build Window (★ counters strip ABOVE + horizontal item-card strip with icons)
+            // 3. Translucent Horizontal In-Game Build Window aligned evenly above the Inventory
+            let show_build_win = build_win_data.visible && !build_win_data.items.is_empty();
             if !hwnd_build.is_null() {
-                let show_build_win = build_win_data.visible && !build_win_data.items.is_empty();
                 if !show_build_win {
+                    build_shown_at = None;
                     if build_shown {
                         unsafe { ShowWindow(hwnd_build, SW_HIDE) };
                         build_shown = false;
                     }
                 } else {
+                    let b_t0 = build_shown_at.get_or_insert_with(Instant::now);
+                    let b_reveal =
+                        ease_out_cubic((b_t0.elapsed().as_secs_f32() / 0.28).clamp(0.0, 1.0));
+                    if vp != last_build_vp {
+                        last_build_vp = vp;
+                        build_dirty = true;
+                    }
                     let need_topmost =
                         !build_shown || last_build_topmost.elapsed() >= Duration::from_secs(2);
-                    if build_dirty || !build_shown || need_topmost {
+                    // Smoothly animate pulse/shimmer while build bar is visible
+                    if build_dirty || !build_shown || need_topmost || show_build_win {
                         build_dirty = false;
-                        let bscale = (dpi / 96.0).clamp(1.0, 2.5) * user_scale.clamp(0.75, 1.35);
                         let col_count = build_win_data.items.len().clamp(1, 5);
                         let has_counters = !build_win_data.counters.is_empty();
-                        let logical_bw = (26.0
-                            + (col_count as f32 * 64.0)
-                            + ((col_count.saturating_sub(1)) as f32 * 9.0))
-                            .max(260.0);
-                        let logical_bh = 108.0 + if has_counters { 42.0 } else { 0.0 };
-                        let bw = (logical_bw * bscale).round() as i32;
-                        let bh = (logical_bh * bscale).round() as i32;
+                        let (bx, by, bw, bh, bscale) = compute_build_window_layout(
+                            vp,
+                            col_count,
+                            has_counters,
+                            minimap_on_left,
+                            minimap_large,
+                            user_scale,
+                        );
                         let mut bcanvas = Canvas::new(bw as usize, bh as usize);
-                        render_build_window(&mut bcanvas, &fonts, bscale, &build_win_data);
-                        let margin_x = (14.0 * bscale).round() as i32;
-                        let shop_reserve_y = (206.0 * (vp.3 as f32 / 1080.0)).round() as i32;
-                        let bx = if minimap_on_left {
-                            vp.0 + vp.2 - bw - margin_x
-                        } else {
-                            vp.0 + margin_x
-                        };
-                        let by = (vp.1 + vp.3 - shop_reserve_y - bh).max(vp.1 + 48);
+                        render_build_window(
+                            &mut bcanvas,
+                            &fonts,
+                            bscale,
+                            &build_win_data,
+                            anim_t,
+                            b_reveal,
+                        );
+                        let build_alpha = ((win_alpha as f32) * 0.90).round().clamp(50.0, 226.0) as u8;
                         present_layered(
                             hwnd_build,
                             &bcanvas,
                             bx,
                             by,
-                            win_alpha,
+                            build_alpha,
                             !build_shown,
                             need_topmost,
                         );
@@ -1157,6 +1189,14 @@ mod win32_overlay {
 
             // 4. Transparent Minimap Overlay (Enemy Presence Strip above minimap + Ward Spots + Missing Heroes + Enemy Wards)
             let has_enemy_strip = !minimap_data.enemy_strip.is_empty();
+            if has_enemy_strip {
+                strip_shown_at.get_or_insert_with(Instant::now);
+            } else {
+                strip_shown_at = None;
+            }
+            let strip_elapsed = strip_shown_at
+                .map(|t0| t0.elapsed().as_secs_f32())
+                .unwrap_or(1.0);
             let has_minimap_markers = minimap_data.in_match
                 && ((minimap_wards_enabled && !minimap_data.ward_spots.is_empty())
                     || !minimap_data.missing_heroes.is_empty()
@@ -1173,7 +1213,7 @@ mod win32_overlay {
                         crate::vision::minimap_rect_in_viewport(vp, minimap_on_left, minimap_large);
                     let ms = (mw as f32 / 240.0).clamp(0.65, 1.8);
                     let strip_h = if has_enemy_strip {
-                        (46.0 * ms).round() as i32
+                        (50.0 * ms).round() as i32
                     } else {
                         0
                     };
@@ -1189,6 +1229,8 @@ mod win32_overlay {
                         mw as f32,
                         minimap_wards_enabled,
                         &minimap_data,
+                        anim_t,
+                        strip_elapsed,
                     );
                     let need_topmost =
                         !minimap_shown || last_minimap_topmost.elapsed() >= Duration::from_secs(2);
@@ -1250,6 +1292,7 @@ mod win32_overlay {
                         let mut dcanvas = Canvas::new(dw as usize, dh as usize);
                         render_dock_pill(
                             &mut dcanvas,
+                            db_avatar.as_ref(),
                             dock_scale,
                             hud_enabled,
                             audio_mode == AudioMode::Muted,
@@ -1267,9 +1310,10 @@ mod win32_overlay {
                 }
             }
 
-            // 6. Clickable In-Game Dota 2 Main Menu Role Pill Bar (Screenshots 1-2 + DB Logo)
+            // 6. Clickable In-Game Dota 2 Main Menu Role Pill Bar
             let dota_fg = is_dota_foreground();
-            let show_menu = !hwnd_menu.is_null() && menu_data.visible && !hud.in_match && dota_fg;
+            let gsi_live = menu_data.live_dot[1] > 150;
+            let show_menu = !hwnd_menu.is_null() && menu_data.visible && gsi_live && !hud.in_match && dota_fg;
             if !hwnd_menu.is_null() {
                 if !show_menu {
                     if menu_shown {
@@ -1323,7 +1367,7 @@ mod win32_overlay {
                             cur_menu_role,
                             menu_expanded,
                             menu_hovered,
-                            db_logo_icon.as_ref(),
+                            db_avatar.as_ref(),
                             menu_data.live_dot,
                         );
                         let mx = vp.0 + (vp.2 - mw) / 2;
@@ -1337,10 +1381,10 @@ mod win32_overlay {
                 }
             }
 
-            let sleep_ms = if show_toast || show_skill || has_minimap_markers || show_menu {
-                24
+            let sleep_ms = if show_toast || show_skill || has_minimap_markers || show_hud || show_build_win || show_menu {
+                28
             } else {
-                70
+                80
             };
             std::thread::sleep(Duration::from_millis(sleep_ms));
         }
@@ -1544,7 +1588,7 @@ mod win32_overlay {
         role: Role,
         expanded: bool,
         hovered: i32,
-        db_logo: Option<&DecodedIcon>,
+        db_avatar: Option<&DecodedIcon>,
         live_dot: [u8; 4],
     ) {
         let pill_w = 272.0 * scale;
@@ -1552,7 +1596,6 @@ mod win32_overlay {
         let pill_x = 5.0 * scale;
         let pill_y = 2.0 * scale;
 
-        // Main dark pill (Screenshot 1)
         c.draw_card(
             pill_x,
             pill_y,
@@ -1564,14 +1607,14 @@ mod win32_overlay {
         );
 
         let cy = pill_y + pill_h * 0.5;
-        if let Some(logo) = db_logo {
+        if let Some(av) = db_avatar {
             c.blit_icon_rounded(
                 pill_x + 10.0 * scale,
                 cy - 13.0 * scale,
                 26.0 * scale,
                 26.0 * scale,
                 6.0 * scale,
-                logo,
+                av,
                 1.0,
             );
             c.fill_circle(pill_x + 34.0 * scale, cy + 10.0 * scale, 3.2 * scale, live_dot);
@@ -1579,7 +1622,6 @@ mod win32_overlay {
             c.fill_circle(pill_x + 23.0 * scale, cy, 9.0 * scale, [224, 70, 94, 245]);
         }
 
-        // Active Role clickable pill
         let rpill_x = 47.0 * scale;
         let rpill_y = pill_y + 6.0 * scale;
         let rpill_w = 98.0 * scale;
@@ -1609,7 +1651,6 @@ mod win32_overlay {
             62.0 * scale,
         );
 
-        // 3 circular quick action buttons on right
         let btn_centers = [(1, 165.0), (2, 201.0), (3, 237.0)];
         for (bid, bx_log) in btn_centers {
             let bx = bx_log * scale;
@@ -1621,20 +1662,17 @@ mod win32_overlay {
             c.fill_circle(bx, cy, 15.0 * scale, bg);
             let fg = [242, 240, 246, 255];
             match bid {
-                // People / Draft icon
                 1 => {
                     c.stroke_circle(bx - 2.0 * scale, cy - 2.2 * scale, 2.5 * scale, 1.1 * scale, fg);
                     c.draw_line_thick(bx - 5.2 * scale, cy + 4.4 * scale, bx + 1.2 * scale, cy + 4.4 * scale, 1.0 * scale, fg);
                     c.stroke_circle(bx + 3.2 * scale, cy - 2.6 * scale, 2.0 * scale, 1.0 * scale, fg);
                 }
-                // Gamepad icon
                 2 => {
                     c.fill_rounded_rect(bx - 6.0 * scale, cy - 3.6 * scale, 12.0 * scale, 7.2 * scale, 3.0 * scale, fg);
                     c.draw_line_thick(bx - 3.6 * scale, cy, bx - 1.2 * scale, cy, 0.9 * scale, bg);
                     c.draw_line_thick(bx - 2.4 * scale, cy - 1.2 * scale, bx - 2.4 * scale, cy + 1.2 * scale, 0.9 * scale, bg);
                     c.fill_circle(bx + 2.8 * scale, cy - 0.6 * scale, 1.1 * scale, bg);
                 }
-                // External box + diagonal arrow
                 _ => {
                     c.draw_line_thick(bx - 4.4 * scale, cy + 4.4 * scale, bx + 4.2 * scale, cy + 4.4 * scale, 0.9 * scale, fg);
                     c.draw_line_thick(bx - 4.4 * scale, cy - 4.2 * scale, bx - 4.4 * scale, cy + 4.4 * scale, 0.9 * scale, fg);
@@ -1644,7 +1682,6 @@ mod win32_overlay {
             }
         }
 
-        // Expanded 4 role medallions + label pills directly below (Screenshot 2)
         if expanded {
             let mut slot_i = 0usize;
             for &r in &Role::ALL {
@@ -1703,6 +1740,7 @@ mod win32_overlay {
 
     fn render_dock_pill(
         c: &mut Canvas,
+        avatar: Option<&DecodedIcon>,
         scale: f32,
         hud_enabled: bool,
         audio_muted: bool,
@@ -1789,25 +1827,37 @@ mod win32_overlay {
             c.draw_line_thick(cx + 8.5 * scale, y1 - 5.5 * scale, cx + 9.5 * scale, y1 + 5.5 * scale, 0.9 * scale, [68, 186, 130, 255]);
         }
 
-        // 2: Bottom Coach Board Toggle Button (Screenshot #12 wave `~` button!)
+        // 2: Bottom Coach Board Toggle Button with crisp DotaBooster DB hex avatar
         let btn_x = pad + 4.0 * scale;
         let btn_y = 78.0 * scale;
         let btn_w = w - 8.0 * scale;
         let btn_h = 28.0 * scale;
         let (btn_bg, btn_border) = if board_visible {
-            ([118, 42, 58, 250], [224, 70, 94, 255])
+            ([40, 62, 84, 250], [88, 178, 212, 255])
         } else if hovered == 2 {
-            ([54, 48, 62, 248], [160, 140, 108, 245])
+            ([42, 48, 60, 248], [116, 168, 196, 245])
         } else {
-            ([38, 34, 42, 245], [84, 76, 92, 240])
+            ([28, 30, 38, 245], [64, 72, 92, 240])
         };
         c.draw_card(btn_x, btn_y, btn_w, btn_h, 7.0 * scale, btn_bg, btn_border);
 
-        // Crisp `~` coach wave glyph inside button
         let y2 = btn_y + btn_h * 0.5;
-        c.draw_line_thick(cx - 7.5 * scale, y2 + 1.5 * scale, cx - 3.0 * scale, y2 - 2.5 * scale, 1.3 * scale, [242, 240, 245, 255]);
-        c.draw_line_thick(cx - 3.0 * scale, y2 - 2.5 * scale, cx + 3.0 * scale, y2 + 2.5 * scale, 1.3 * scale, [242, 240, 245, 255]);
-        c.draw_line_thick(cx + 3.0 * scale, y2 + 2.5 * scale, cx + 7.5 * scale, y2 - 1.5 * scale, 1.3 * scale, [242, 240, 245, 255]);
+        if let Some(av) = avatar {
+            let av_sz = 21.0 * scale;
+            c.blit_icon_rounded(
+                cx - av_sz * 0.5,
+                y2 - av_sz * 0.5,
+                av_sz,
+                av_sz,
+                0.0,
+                av,
+                1.0,
+            );
+        } else {
+            c.draw_line_thick(cx - 7.5 * scale, y2 + 1.5 * scale, cx - 3.0 * scale, y2 - 2.5 * scale, 1.3 * scale, [242, 240, 245, 255]);
+            c.draw_line_thick(cx - 3.0 * scale, y2 - 2.5 * scale, cx + 3.0 * scale, y2 + 2.5 * scale, 1.3 * scale, [242, 240, 245, 255]);
+            c.draw_line_thick(cx + 3.0 * scale, y2 + 2.5 * scale, cx + 7.5 * scale, y2 - 1.5 * scale, 1.3 * scale, [242, 240, 245, 255]);
+        }
     }
 
     fn is_dota_foreground() -> bool {
@@ -1863,7 +1913,7 @@ mod win32_overlay {
     fn compute_overlay_logical_height(show_hud: bool, show_skill: bool, show_toast: bool) -> f32 {
         let mut h = 20.0_f32;
         if show_hud {
-            h += 58.0 + 7.0;
+            h += 42.0 + 7.0;
         }
         if show_skill {
             h += 36.0 + 7.0;
@@ -1885,10 +1935,10 @@ mod win32_overlay {
         let margin_x = (20.0 * scale).round() as i32;
 
         match pos {
-            OverlayPosition::TopCenter => (vp_x + (vp_w - win_w) / 2, vp_y + (52.0 * scale).round() as i32),
+            OverlayPosition::TopCenter => (vp_x + (vp_w - win_w) / 2, vp_y + (68.0 * scale).round() as i32),
             OverlayPosition::TopRight => (
                 vp_x + vp_w - win_w - margin_x,
-                vp_y + (52.0 * scale).round() as i32,
+                vp_y + (68.0 * scale).round() as i32,
             ),
             OverlayPosition::AboveMinimap => {
                 let minimap_reserve = (310.0 * scale).round() as i32;
@@ -2010,133 +2060,224 @@ mod win32_overlay {
     fn render_overlay_frame(
         c: &mut Canvas,
         fonts: &Fonts,
+        avatar: Option<&DecodedIcon>,
         scale: f32,
         toast: Option<&ActiveToast>,
         skill: Option<&ActiveSkillPill>,
         hud: Option<&OverlayHudSnapshot>,
+        anim_t: f32,
+        hud_reveal: f32,
     ) {
         let pad = 12.0 * scale;
         let card_w = LOGICAL_W * scale - pad * 2.0;
         let mut cursor_y = pad;
 
-        // 1. Compact In-Game Mini-HUD strip (Timers + Live KDA / Creeps / Farm Pace)
+        // 1. Compact In-Game Mini-HUD strip (Avatar + Timers + Farm Pace + Buyback / Roshan)
         if let Some(h) = hud {
-            let hud_h = 58.0 * scale;
+            let reveal = hud_reveal.clamp(0.0, 1.0);
+            let slide_y = (1.0 - reveal) * (-6.0 * scale);
+            let hud_h = 42.0 * scale;
+            let px_sz = 11.0 * scale;
+            let chip_h = 26.0 * scale;
+            let chip_y = cursor_y + slide_y + 8.0 * scale;
+            let chip_cy = chip_y + chip_h * 0.5;
+            let chip_r = 7.5 * scale;
+            let gap = 5.0 * scale;
+            let inner_pad = 7.0 * scale;
+            let pulse = 0.5 + 0.5 * (anim_t * 3.4).sin();
+
+            // Measure each chip upfront so the pill fits its essential telemetry tightly without clipping
+            struct HudChip {
+                text: String,
+                bold: bool,
+                with_avatar: bool,
+                with_check: bool,
+                bg: [u8; 4],
+                border: [u8; 4],
+                fg: [u8; 4],
+                desired_w: f32,
+            }
+
+            let mut chips: Vec<HudChip> = Vec::with_capacity(5);
+            let av_w = if avatar.is_some() { 22.0 * scale } else { 0.0 };
+            let clock_tw = c.measure_text(fonts.bold(), &h.clock_label, 11.8 * scale);
+            chips.push(HudChip {
+                text: h.clock_label.clone(),
+                bold: true,
+                with_avatar: avatar.is_some(),
+                with_check: false,
+                bg: [30, 38, 62, (244.0 * reveal) as u8],
+                border: [112, 186, 255, (228.0 * reveal) as u8],
+                fg: [255, 214, 102, (255.0 * reveal) as u8],
+                desired_w: av_w + clock_tw + 14.0 * scale,
+            });
+
+            if !h.timer1_label.is_empty() {
+                let tw = c.measure_text(fonts.bold(), &h.timer1_label, px_sz);
+                let (bg, border, fg) = if h.timer1_hot {
+                    let b_a = ((210.0 + 45.0 * pulse) * reveal) as u8;
+                    ([72, 46, 16, (246.0 * reveal) as u8], [255, 206, 78, b_a], [255, 240, 164, (255.0 * reveal) as u8])
+                } else {
+                    ([24, 36, 58, (238.0 * reveal) as u8], [84, 134, 214, (218.0 * reveal) as u8], [238, 246, 255, (255.0 * reveal) as u8])
+                };
+                chips.push(HudChip {
+                    text: h.timer1_label.clone(),
+                    bold: h.timer1_hot,
+                    with_avatar: false,
+                    with_check: false,
+                    bg,
+                    border,
+                    fg,
+                    desired_w: tw + 14.0 * scale,
+                });
+            }
+
+            if !h.timer2_label.is_empty() {
+                let tw = c.measure_text(fonts.bold(), &h.timer2_label, px_sz);
+                let (bg, border, fg) = if h.timer2_hot {
+                    let b_a = ((210.0 + 45.0 * pulse) * reveal) as u8;
+                    ([72, 46, 16, (246.0 * reveal) as u8], [255, 206, 78, b_a], [255, 240, 164, (255.0 * reveal) as u8])
+                } else {
+                    ([30, 32, 60, (236.0 * reveal) as u8], [116, 124, 208, (216.0 * reveal) as u8], [220, 228, 255, (252.0 * reveal) as u8])
+                };
+                chips.push(HudChip {
+                    text: h.timer2_label.clone(),
+                    bold: h.timer2_hot,
+                    with_avatar: false,
+                    with_check: false,
+                    bg,
+                    border,
+                    fg,
+                    desired_w: tw + 14.0 * scale,
+                });
+            }
+
+            if !h.farm_badge.is_empty() {
+                let tw = c.measure_text(fonts.bold(), &h.farm_badge, px_sz);
+                let (bg, border, fg) = match h.farm_severity {
+                    TipSeverity::Neutral => ([18, 58, 46, (244.0 * reveal) as u8], [64, 222, 154, (238.0 * reveal) as u8], [138, 255, 202, (255.0 * reveal) as u8]),
+                    TipSeverity::Timing => ([64, 44, 18, (244.0 * reveal) as u8], [246, 186, 74, (238.0 * reveal) as u8], [255, 228, 144, (255.0 * reveal) as u8]),
+                    TipSeverity::Warning => ([70, 22, 36, (244.0 * reveal) as u8], [242, 84, 112, (238.0 * reveal) as u8], [255, 184, 198, (255.0 * reveal) as u8]),
+                };
+                chips.push(HudChip {
+                    text: h.farm_badge.clone(),
+                    bold: true,
+                    with_avatar: false,
+                    with_check: false,
+                    bg,
+                    border,
+                    fg,
+                    desired_w: tw + 14.0 * scale,
+                });
+            }
+
+            if !h.status_pill.is_empty() {
+                let tw = c.measure_text(fonts.bold(), &h.status_pill, px_sz);
+                let is_pre_horn = h.status_pill == "До горна" || h.status_pill == "Нет данных";
+                let is_rosh = h.status_pill.contains("Рошан");
+                let check_extra = if h.status_ready { 12.0 * scale } else { 0.0 };
+                let (bg, border, fg) = if h.status_ready {
+                    let b_a = ((216.0 + 38.0 * pulse) * reveal) as u8;
+                    ([16, 66, 46, (248.0 * reveal) as u8], [72, 242, 164, b_a], [146, 255, 204, (255.0 * reveal) as u8])
+                } else if is_pre_horn {
+                    ([22, 48, 74, (242.0 * reveal) as u8], [86, 188, 250, (236.0 * reveal) as u8], [166, 230, 255, (255.0 * reveal) as u8])
+                } else if is_rosh {
+                    ([72, 40, 16, (248.0 * reveal) as u8], [250, 172, 66, (248.0 * reveal) as u8], [255, 220, 140, (255.0 * reveal) as u8])
+                } else {
+                    ([74, 22, 38, (248.0 * reveal) as u8], [246, 88, 118, (248.0 * reveal) as u8], [255, 190, 202, (255.0 * reveal) as u8])
+                };
+                chips.push(HudChip {
+                    text: h.status_pill.clone(),
+                    bold: true,
+                    with_avatar: false,
+                    with_check: h.status_ready,
+                    bg,
+                    border,
+                    fg,
+                    desired_w: tw + 14.0 * scale + check_extra,
+                });
+            }
+
+            let raw_chips_w: f32 = chips.iter().map(|ch| ch.desired_w).sum::<f32>()
+                + gap * (chips.len().saturating_sub(1)) as f32;
+            let needed_w = raw_chips_w + inner_pad * 2.0;
+            let hud_w = needed_w.clamp(240.0 * scale, card_w);
+            let hud_x = pad + (card_w - hud_w) * 0.5;
+            let hud_y = cursor_y + slide_y;
+
+            // Sleek dark obsidian HUD capsule with animated dual gradient sheen
             c.draw_card(
-                pad,
-                cursor_y,
-                card_w,
+                hud_x,
+                hud_y,
+                hud_w,
                 hud_h,
-                10.0 * scale,
-                [17, 16, 20, 236],
-                [58, 50, 64, 240],
-            );
-
-            // Top Row: Match Clock + 2 Timers + Buyback/Roshan status
-            let cy1 = cursor_y + 17.0 * scale;
-            let mut x = pad + 14.0 * scale;
-
-            c.draw_text(
-                fonts.bold(),
-                &h.clock_label,
-                x,
-                cy1,
-                13.0 * scale,
-                [230, 172, 78, 255],
-            );
-            x += 54.0 * scale;
-
-            let t1_col = if h.timer1_hot {
-                [230, 172, 78, 255]
-            } else {
-                [236, 234, 240, 245]
-            };
-            c.draw_text_clipped(
-                fonts.regular(),
-                &h.timer1_label,
-                x,
-                cy1,
                 12.0 * scale,
-                t1_col,
-                134.0 * scale,
+                [14, 18, 30, (236.0 * reveal) as u8],
+                [98, 156, 236, (232.0 * reveal) as u8],
             );
-            x += 138.0 * scale;
-
-            let t2_col = if h.timer2_hot {
-                [230, 172, 78, 255]
-            } else {
-                [168, 163, 178, 235]
-            };
-            c.draw_text_clipped(
-                fonts.regular(),
-                &h.timer2_label,
-                x,
-                cy1,
-                12.0 * scale,
-                t2_col,
-                134.0 * scale,
-            );
-
-            let status_col = if h.status_ready {
-                [68, 186, 130, 255]
-            } else {
-                [224, 70, 94, 255]
-            };
-            let right_x = pad + card_w - 134.0 * scale;
-            c.draw_text_clipped(
-                fonts.bold(),
-                &h.status_pill,
-                right_x,
-                cy1,
-                11.6 * scale,
-                status_col,
-                122.0 * scale,
-            );
-
-            // Subtle divider line between timers & farm telemetry row
+            let sheen_w = (hud_w - 28.0 * scale).max(20.0);
             c.fill_rounded_rect(
-                pad + 12.0 * scale,
-                cursor_y + 32.0 * scale,
-                card_w - 24.0 * scale,
+                hud_x + 14.0 * scale,
+                hud_y + 1.5 * scale,
+                sheen_w * 0.52,
+                1.8 * scale,
+                0.9 * scale,
+                [84, 212, 255, (215.0 * reveal) as u8],
+            );
+            c.fill_rounded_rect(
+                hud_x + 14.0 * scale + sheen_w * 0.52,
+                hud_y + 1.5 * scale,
+                sheen_w * 0.48,
+                1.8 * scale,
+                0.9 * scale,
+                [250, 194, 78, (215.0 * reveal) as u8],
+            );
+            let sweep = (anim_t * 0.42).fract();
+            let glint_w = 52.0 * scale;
+            let gx = hud_x + 14.0 * scale + sweep * (sheen_w - glint_w).max(0.0);
+            c.fill_rounded_rect(
+                gx,
+                hud_y + 1.4 * scale,
+                glint_w.min(sheen_w),
+                2.0 * scale,
                 1.0 * scale,
-                0.5 * scale,
-                [46, 42, 54, 220],
+                [255, 255, 255, (145.0 * reveal) as u8],
             );
 
-            // Bottom Row: KDA + Last Hits / Denies / GPM + Farm Pace Rating
-            let cy2 = cursor_y + 45.0 * scale;
-            c.draw_text_clipped(
-                fonts.bold(),
-                &h.kda_label,
-                pad + 14.0 * scale,
-                cy2,
-                11.5 * scale,
-                [236, 234, 240, 250],
-                128.0 * scale,
-            );
-            c.draw_text_clipped(
-                fonts.regular(),
-                &h.cs_label,
-                pad + 148.0 * scale,
-                cy2,
-                11.5 * scale,
-                [188, 182, 200, 245],
-                205.0 * scale,
-            );
-            let farm_col = match h.farm_severity {
-                TipSeverity::Neutral => [68, 186, 130, 255],
-                TipSeverity::Timing => [230, 172, 78, 255],
-                TipSeverity::Warning => [224, 70, 94, 255],
-            };
-            c.draw_text_clipped(
-                fonts.bold(),
-                &h.farm_badge,
-                pad + card_w - 122.0 * scale,
-                cy2,
-                11.5 * scale,
-                farm_col,
-                110.0 * scale,
-            );
+            let avail_for_chips = (hud_w - inner_pad * 2.0 - gap * (chips.len().saturating_sub(1)) as f32).max(60.0);
+            let raw_sum: f32 = chips.iter().map(|ch| ch.desired_w).sum::<f32>().max(1.0);
+            let width_scale = (avail_for_chips / raw_sum).min(1.0);
+
+            let mut cx = hud_x + inner_pad;
+            for ch in &chips {
+                let cw = (ch.desired_w * width_scale).max(26.0 * scale);
+                c.draw_card(cx, chip_y, cw, chip_h, chip_r, ch.bg, ch.border);
+
+                let mut tx = cx + 7.0 * scale;
+                if ch.with_avatar {
+                    if let Some(av) = avatar {
+                        let av_sz = 18.0 * scale;
+                        c.blit_icon_rounded(
+                            cx + 5.0 * scale,
+                            chip_cy - av_sz * 0.5,
+                            av_sz,
+                            av_sz,
+                            4.0 * scale,
+                            av,
+                            reveal,
+                        );
+                        tx = cx + 5.0 * scale + av_sz + 4.0 * scale;
+                    }
+                } else if ch.with_check {
+                    c.draw_checkmark(cx + 10.5 * scale, chip_cy, 4.2 * scale, ch.fg);
+                    tx = cx + 17.5 * scale;
+                }
+                let fnt = if ch.bold { fonts.bold() } else { fonts.regular() };
+                let fsz = if ch.with_avatar { 11.8 * scale } else { px_sz };
+                let max_tw = (cx + cw - 5.0 * scale - tx).max(12.0 * scale);
+                c.draw_text_clipped(fnt, &ch.text, tx, chip_cy, fsz, ch.fg, max_tw);
+                cx += cw + gap;
+            }
 
             cursor_y += hud_h + 7.0 * scale;
         }
@@ -2313,7 +2454,6 @@ mod win32_overlay {
         }
     }
 
-    /// Renders the dedicated always-available In-Game Item Build window above shop/inventory.
     fn draw_canvas_star(c: &mut Canvas, cx: f32, cy: f32, r_outer: f32, col: [u8; 4]) {
         let r_inner = r_outer * 0.44;
         c.fill_circle(cx, cy, r_inner * 1.15, col);
@@ -2325,199 +2465,326 @@ mod win32_overlay {
         }
     }
 
+    fn compute_build_window_layout(
+        vp: (i32, i32, i32, i32),
+        col_count: usize,
+        has_counters: bool,
+        minimap_on_left: bool,
+        minimap_large: bool,
+        user_scale: f32,
+    ) -> (i32, i32, i32, i32, f32) {
+        let hud_scale = (vp.3 as f32 / 1080.0).clamp(0.65, 2.2);
+        let bscale = hud_scale * user_scale.clamp(0.75, 1.25);
+        let cols = col_count.clamp(1, 5);
+        let tile_w = 56.0_f32;
+        let gap = 6.0_f32;
+        let side_pad = 10.0_f32;
+        let min_w = if has_counters { 276.0 } else { 246.0 };
+        let logical_bw = (side_pad * 2.0
+            + cols as f32 * tile_w
+            + (cols.saturating_sub(1)) as f32 * gap)
+            .max(min_w);
+        let logical_bh = 102.0 + if has_counters { 34.0 } else { 0.0 };
+        let bw = (logical_bw * bscale).round() as i32;
+        let bh = (logical_bh * bscale).round() as i32;
+
+        // Align symmetrically directly above Dota 2's 6-slot Inventory (cx + 269*s, y_top ~ vp_h - 166*s),
+        // clear of Spells/Buffs on the left and Scan/Glyph/Quickbuy/Stash/Shop on the right.
+        let target_cx = (vp.0 as f32 + vp.2 as f32 * 0.5) + 269.0 * hud_scale;
+        let mrect = crate::vision::minimap_rect_in_viewport(vp, minimap_on_left, minimap_large);
+        let min_x = if minimap_on_left {
+            (mrect.0 + mrect.2 + 12).max(vp.0 + 12)
+        } else {
+            vp.0 + 12
+        };
+        let max_x = if !minimap_on_left {
+            (mrect.0 - bw - 12).min(vp.0 + vp.2 - bw - 12)
+        } else {
+            vp.0 + vp.2 - bw - 12
+        }
+        .max(min_x);
+        let bx = ((target_cx - bw as f32 * 0.5).round() as i32).clamp(min_x, max_x);
+        let inv_top_reserve = (176.0 * hud_scale).round() as i32;
+        let by = (vp.1 + vp.3 - inv_top_reserve - bh).max(vp.1 + 52);
+        (bx, by, bw, bh, bscale)
+    }
+
     fn render_build_window(
         c: &mut Canvas,
         fonts: &Fonts,
         scale: f32,
         data: &BuildWindowData,
+        anim_t: f32,
+        reveal: f32,
     ) {
+        let rev = reveal.clamp(0.0, 1.0);
         let pad = 4.0 * scale;
         let total_w = c.w as f32 - pad * 2.0;
-        let mut top_y = pad;
+        let mut top_y = pad + (1.0 - rev) * (7.0 * scale);
+        let pulse = 0.5 + 0.5 * (anim_t * 3.8).sin();
 
-        // 1. ★ Starred Silent Enemy Counter Items Strip ABOVE main horizontal build bar
         if !data.counters.is_empty() {
-            let bar_h = 34.0 * scale;
+            let bar_h = 29.0 * scale;
             c.draw_card(
                 pad,
                 top_y,
                 total_w,
                 bar_h,
-                9.0 * scale,
-                [24, 20, 29, 240],
-                [178, 134, 62, 232],
+                8.0 * scale,
+                [16, 15, 24, (94.0 * rev) as u8],
+                [214, 166, 78, ((160.0 + 40.0 * pulse) * rev) as u8],
             );
 
-            let star_cx = pad + 14.0 * scale;
+            let star_cx = pad + 13.0 * scale;
             let star_cy = top_y + bar_h * 0.5;
-            draw_canvas_star(c, star_cx, star_cy, 6.0 * scale, [252, 208, 76, 255]);
+            draw_canvas_star(c, star_cx, star_cy, 5.2 * scale, [252, 208, 76, (245.0 * rev) as u8]);
 
-            let mut cx = pad + 26.0 * scale;
-            let chip_max_x = pad + total_w - 8.0 * scale;
+            let mut cx = pad + 24.0 * scale;
+            let chip_max_x = pad + total_w - 6.0 * scale;
             for ctr in data.counters.iter().take(3) {
-                let tag_txt = if ctr.owned {
-                    format!("✓ {}", ctr.name)
-                } else if !ctr.vs_hero.is_empty() {
-                    format!("{} · {}", ctr.name, ctr.vs_hero)
+                let item_tw = c.measure_text(fonts.bold(), &ctr.name, 9.0 * scale);
+                let has_item_ic = ctr.icon.is_some();
+                let has_hero_ic = ctr.hero_icon.is_some();
+                let vs_fallback = if !has_hero_ic && !ctr.vs_hero.is_empty() {
+                    format!(" · {}", ctr.vs_hero)
                 } else {
-                    ctr.name.clone()
+                    String::new()
                 };
-                let tw = c.measure_text(fonts.bold(), &tag_txt, 9.8 * scale);
-                let chip_w = (tw + 32.0 * scale).min((chip_max_x - cx).max(0.0));
-                if chip_w < 54.0 * scale {
+                let vs_tw = if vs_fallback.is_empty() {
+                    0.0
+                } else {
+                    c.measure_text(fonts.bold(), &vs_fallback, 8.6 * scale)
+                };
+                let check_w = if ctr.owned { 11.0 * scale } else { 0.0 };
+                let item_ic_w = if has_item_ic { 21.0 * scale } else { 0.0 };
+                let hero_ic_w = if has_hero_ic { 20.0 * scale } else { 0.0 };
+                let full_chip_w = 10.0 * scale + check_w + item_ic_w + item_tw + vs_tw + hero_ic_w + 2.0 * scale;
+
+                // Try full chip first; if 2nd/3rd has fallback text and won't fit completely, try item+hero icon only; else stop cleanly before clipping.
+                let use_fallback_text = cx + full_chip_w <= chip_max_x;
+                let compact_chip_w = 10.0 * scale + check_w + item_ic_w + item_tw + hero_ic_w + 2.0 * scale;
+                let chip_w = if use_fallback_text {
+                    full_chip_w
+                } else if cx + compact_chip_w <= chip_max_x {
+                    compact_chip_w
+                } else if cx == pad + 24.0 * scale {
+                    (chip_max_x - cx).max(60.0 * scale)
+                } else {
                     break;
-                }
-                let (cbg, ctxt) = if ctr.owned {
-                    ([24, 52, 38, 238], [96, 224, 152, 255])
-                } else if ctr.affordable {
-                    ([32, 62, 42, 244], [120, 242, 168, 255])
-                } else {
-                    ([46, 36, 24, 240], [248, 202, 98, 255])
                 };
-                c.fill_rounded_rect(cx, top_y + 4.5 * scale, chip_w, bar_h - 9.0 * scale, 6.0 * scale, cbg);
+
+                let (cbg, ctxt) = if ctr.owned {
+                    ([22, 54, 38, (132.0 * rev) as u8], [116, 238, 172, (250.0 * rev) as u8])
+                } else if ctr.affordable {
+                    ([24, 60, 42, (142.0 * rev) as u8], [134, 248, 182, (255.0 * rev) as u8])
+                } else {
+                    ([30, 26, 24, (124.0 * rev) as u8], [250, 208, 108, (252.0 * rev) as u8])
+                };
+                c.fill_rounded_rect(cx, top_y + 4.0 * scale, chip_w, bar_h - 8.0 * scale, 5.5 * scale, cbg);
+
                 let mut tx = cx + 5.0 * scale;
-                if let Some(ref ic) = ctr.icon {
-                    c.blit_icon_rounded(tx, top_y + 7.5 * scale, 22.0 * scale, 17.0 * scale, 3.0 * scale, ic, 1.0);
-                    tx += 26.0 * scale;
+                if ctr.owned {
+                    c.draw_checkmark(tx + 3.5 * scale, star_cy, 3.6 * scale, ctxt);
+                    tx += check_w;
                 }
-                let avail_tw = (cx + chip_w - 5.0 * scale - tx).max(16.0 * scale);
-                c.draw_text_clipped(fonts.bold(), &tag_txt, tx, star_cy, 9.8 * scale, ctxt, avail_tw);
-                cx += chip_w + 6.0 * scale;
+                if let Some(ref ic) = ctr.icon {
+                    c.blit_icon_rounded(tx, top_y + 6.5 * scale, 18.0 * scale, 14.5 * scale, 3.0 * scale, ic, 0.92 * rev);
+                    tx += item_ic_w;
+                }
+                let text_limit = (cx + chip_w - 4.5 * scale - hero_ic_w - tx).max(16.0 * scale);
+                c.draw_text_clipped(fonts.bold(), &ctr.name, tx, star_cy, 9.0 * scale, ctxt, text_limit);
+                tx += item_tw.min(text_limit);
+                if use_fallback_text && !vs_fallback.is_empty() {
+                    let rem = (cx + chip_w - 4.5 * scale - tx).max(0.0);
+                    if rem > 6.0 {
+                        c.draw_text_clipped(fonts.bold(), &vs_fallback, tx, star_cy, 8.6 * scale, [212, 208, 224, (235.0 * rev) as u8], rem);
+                    }
+                }
+                if let Some(ref hic) = ctr.hero_icon {
+                    let hsz = 15.5 * scale;
+                    let hx = cx + chip_w - hsz - 4.0 * scale;
+                    let hy_c = star_cy;
+                    c.fill_circle(hx + hsz * 0.5, hy_c, hsz * 0.5 + 1.1 * scale, [234, 76, 98, (235.0 * rev) as u8]);
+                    c.blit_icon_rounded_styled(
+                        hx,
+                        hy_c - hsz * 0.5,
+                        hsz,
+                        hsz,
+                        hsz * 0.5,
+                        hic,
+                        0.96 * rev,
+                        false,
+                    );
+                }
+                cx += chip_w + 5.0 * scale;
             }
-            top_y += bar_h + 6.0 * scale;
+            top_y += bar_h + 5.0 * scale;
         }
 
-        // 2. Main Horizontal Core Item Progression Card ("в строчку" с иконками)
-        let card_h = (c.h as f32 - pad - top_y).max(96.0 * scale);
+        let card_h = (c.h as f32 - pad - top_y).max(88.0 * scale);
         c.draw_card(
             pad,
             top_y,
             total_w,
             card_h,
-            11.0 * scale,
-            [16, 15, 20, 244],
-            [68, 56, 74, 240],
+            10.0 * scale,
+            [12, 13, 20, (92.0 * rev) as u8],
+            [114, 128, 178, (165.0 * rev) as u8],
+        );
+        // Subtle animated top rim highlight
+        let bw_inner = (total_w - 24.0 * scale).max(20.0);
+        c.fill_rounded_rect(
+            pad + 12.0 * scale,
+            top_y + 1.2 * scale,
+            bw_inner,
+            1.4 * scale,
+            0.7 * scale,
+            [102, 188, 248, (105.0 * rev) as u8],
         );
 
-        let hy = top_y + 14.0 * scale;
-        c.fill_circle(pad + 13.0 * scale, hy, 3.6 * scale, [224, 70, 94, 255]);
+        let hy = top_y + 13.0 * scale;
+        c.fill_circle(pad + 12.0 * scale, hy, 4.4 * scale, [232, 74, 98, ((70.0 + 75.0 * pulse) * rev) as u8]);
+        c.fill_circle(pad + 12.0 * scale, hy, 3.0 * scale, [236, 78, 102, (245.0 * rev) as u8]);
         c.draw_text(
             fonts.bold(),
             "СБОРКА",
-            pad + 22.0 * scale,
+            pad + 20.0 * scale,
             hy,
-            11.0 * scale,
-            [242, 240, 245, 255],
+            10.2 * scale,
+            [246, 244, 250, (252.0 * rev) as u8],
         );
         if !data.stage_tag.is_empty() {
-            let st_w = c.measure_text(fonts.bold(), &data.stage_tag, 9.5 * scale);
-            let st_x = pad + 76.0 * scale;
-            c.fill_rounded_rect(st_x, hy - 8.0 * scale, st_w + 10.0 * scale, 16.0 * scale, 4.5 * scale, [46, 36, 26, 238]);
-            c.draw_text(fonts.bold(), &data.stage_tag, st_x + 5.0 * scale, hy, 9.5 * scale, [238, 184, 82, 255]);
+            let st_w = c.measure_text(fonts.bold(), &data.stage_tag, 8.8 * scale);
+            let st_x = pad + 70.0 * scale;
+            c.fill_rounded_rect(st_x, hy - 7.5 * scale, st_w + 9.0 * scale, 15.0 * scale, 4.0 * scale, [40, 32, 24, (134.0 * rev) as u8]);
+            c.draw_text(fonts.bold(), &data.stage_tag, st_x + 4.5 * scale, hy, 8.8 * scale, [242, 192, 92, (250.0 * rev) as u8]);
         }
         if !data.role_label.is_empty() {
-            let rw = c.measure_text(fonts.bold(), &data.role_label, 9.8 * scale);
+            let rw = c.measure_text(fonts.bold(), &data.role_label, 9.0 * scale);
             c.draw_text(
                 fonts.bold(),
                 &data.role_label,
-                pad + total_w - rw - 11.0 * scale,
+                pad + total_w - rw - 10.0 * scale,
                 hy,
-                9.8 * scale,
-                [158, 152, 170, 240],
+                9.0 * scale,
+                [192, 190, 210, (242.0 * rev) as u8],
             );
         }
 
-        // Horizontal Row of Core Item Cards
-        let tile_w = 64.0 * scale;
-        let tile_h = 72.0 * scale;
-        let gap = 9.0 * scale;
-        let row_y = top_y + 26.0 * scale;
+        let visible_count = data.items.len().clamp(1, 5);
+        let tile_w = 56.0 * scale;
+        let tile_h = 64.0 * scale;
+        let gap = 6.0 * scale;
+        let row_w = visible_count as f32 * tile_w + (visible_count.saturating_sub(1)) as f32 * gap;
+        let row_start_x = pad + (total_w - row_w) * 0.5;
+        let row_y = top_y + 23.0 * scale;
         let first_unowned_idx = data.items.iter().position(|it| !it.owned);
 
         for (idx, item) in data.items.iter().take(5).enumerate() {
-            let tx = pad + 9.0 * scale + idx as f32 * (tile_w + gap);
+            let tx = row_start_x + idx as f32 * (tile_w + gap);
             let is_next = first_unowned_idx == Some(idx);
 
             let (tbg, tborder, sub_col) = if item.owned {
-                ([24, 52, 38, 242], [58, 186, 122, 248], [96, 232, 154, 255])
+                ([18, 44, 32, (92.0 * rev) as u8], [66, 196, 128, (195.0 * rev) as u8], [118, 244, 174, (255.0 * rev) as u8])
             } else if item.affordable {
-                ([28, 60, 44, 246], [96, 236, 164, 255], [128, 248, 182, 255])
+                let b_a = ((188.0 + 62.0 * pulse) * rev) as u8;
+                ([22, 58, 40, (118.0 * rev) as u8], [102, 244, 172, b_a], [140, 252, 192, (255.0 * rev) as u8])
             } else if is_next {
-                ([38, 30, 32, 244], [230, 172, 78, 250], [238, 186, 86, 255])
+                let b_a = ((182.0 + 58.0 * pulse) * rev) as u8;
+                ([38, 30, 22, (104.0 * rev) as u8], [240, 184, 82, b_a], [248, 204, 106, (255.0 * rev) as u8])
             } else {
-                ([28, 26, 34, 236], [56, 52, 68, 235], [176, 170, 192, 245])
+                ([20, 22, 30, (82.0 * rev) as u8], [86, 86, 114, (152.0 * rev) as u8], [198, 192, 214, (245.0 * rev) as u8])
             };
 
-            c.draw_card(tx, row_y, tile_w, tile_h, 7.5 * scale, tbg, tborder);
+            c.draw_card(tx, row_y, tile_w, tile_h, 7.0 * scale, tbg, tborder);
 
-            let img_w = 52.0 * scale;
-            let img_h = 37.0 * scale;
+            let img_w = 46.0 * scale;
+            let img_h = 33.0 * scale;
             let img_x = tx + (tile_w - img_w) * 0.5;
-            let img_y = row_y + 5.0 * scale;
+            let img_y = row_y + 4.5 * scale;
             if let Some(ref ic) = item.icon {
                 c.blit_icon_rounded(
                     img_x,
                     img_y,
                     img_w,
                     img_h,
-                    4.5 * scale,
+                    4.0 * scale,
                     ic,
-                    if item.owned { 0.72 } else { 1.0 },
+                    if item.owned { 0.62 * rev } else { 0.90 * rev },
                 );
             } else {
-                c.fill_rounded_rect(img_x, img_y, img_w, img_h, 4.5 * scale, [44, 40, 54, 220]);
+                c.fill_rounded_rect(img_x, img_y, img_w, img_h, 4.0 * scale, [40, 38, 52, (105.0 * rev) as u8]);
             }
 
-            if item.owned || item.affordable {
-                let badge = if item.owned { "✓" } else { "$" };
-                let bcol = if item.owned { [48, 178, 114, 245] } else { [230, 172, 78, 248] };
-                c.fill_rounded_rect(img_x + img_w - 13.0 * scale, img_y + 2.0 * scale, 12.0 * scale, 12.0 * scale, 3.0 * scale, bcol);
-                c.draw_text(fonts.bold(), badge, img_x + img_w - 10.0 * scale, img_y + 8.0 * scale, 8.8 * scale, [16, 16, 20, 255]);
+            if (is_next || item.affordable) && !item.owned {
+                let glint = (anim_t * 0.7).fract();
+                let gx = img_x + glint * (img_w - 10.0 * scale);
+                c.fill_rounded_rect(gx, img_y, 10.0 * scale, 1.5 * scale, 0.7 * scale, [255, 250, 220, ((110.0 + 90.0 * pulse) * rev) as u8]);
             }
 
-            let ntw = c.measure_text(fonts.bold(), &item.name, 8.8 * scale).min(tile_w - 6.0 * scale);
+            if item.owned {
+                let bx = img_x + img_w - 11.5 * scale;
+                let by_b = img_y + 1.5 * scale;
+                c.fill_rounded_rect(bx, by_b, 10.5 * scale, 10.5 * scale, 3.0 * scale, [52, 196, 122, (240.0 * rev) as u8]);
+                c.draw_checkmark(bx + 5.2 * scale, by_b + 5.3 * scale, 3.2 * scale, [12, 18, 16, (255.0 * rev) as u8]);
+            } else if item.affordable {
+                c.fill_rounded_rect(img_x + img_w - 11.5 * scale, img_y + 1.5 * scale, 10.5 * scale, 10.5 * scale, 3.0 * scale, [238, 182, 74, (240.0 * rev) as u8]);
+                c.draw_text(fonts.bold(), "$", img_x + img_w - 8.6 * scale, img_y + 6.8 * scale, 8.0 * scale, [14, 14, 18, (255.0 * rev) as u8]);
+            }
+
+            let ntw = c.measure_text(fonts.bold(), &item.name, 8.2 * scale).min(tile_w - 5.0 * scale);
             c.draw_text_clipped(
                 fonts.bold(),
                 &item.name,
                 tx + ((tile_w - ntw) * 0.5),
-                row_y + 49.0 * scale,
-                8.8 * scale,
-                [238, 236, 242, 250],
-                tile_w - 6.0 * scale,
+                row_y + 44.0 * scale,
+                8.2 * scale,
+                [244, 242, 248, (252.0 * rev) as u8],
+                tile_w - 5.0 * scale,
             );
 
             let sub_txt = if item.owned {
                 "Готово".to_string()
             } else if item.affordable {
-                format!("КУПИТЬ · {}", item.target_time)
+                if item.target_time.is_empty() {
+                    "КУПИТЬ".to_string()
+                } else {
+                    format!("КУПИТЬ · {}", item.target_time)
+                }
             } else if item.cost > 0 {
-                format!("{} · {}", item.cost, item.target_time)
+                if item.target_time.is_empty() {
+                    format!("{}з", item.cost)
+                } else {
+                    format!("{} · {}", item.cost, item.target_time)
+                }
             } else {
                 item.target_time.clone()
             };
-            let stw = c.measure_text(fonts.bold(), &sub_txt, 8.5 * scale).min(tile_w - 6.0 * scale);
+            let stw = c.measure_text(fonts.bold(), &sub_txt, 7.8 * scale).min(tile_w - 5.0 * scale);
             c.draw_text_clipped(
                 fonts.bold(),
                 &sub_txt,
                 tx + ((tile_w - stw) * 0.5),
-                row_y + 62.0 * scale,
-                8.5 * scale,
+                row_y + 55.5 * scale,
+                7.8 * scale,
                 sub_col,
-                tile_w - 6.0 * scale,
+                tile_w - 5.0 * scale,
             );
 
-            if idx + 1 < data.items.len().min(5) {
+            if idx + 1 < visible_count {
                 let ax = tx + tile_w + gap * 0.5;
                 let ay = row_y + tile_h * 0.42;
-                c.draw_line_thick(ax - 2.0 * scale, ay - 3.5 * scale, ax + 1.8 * scale, ay, 1.0 * scale, [134, 128, 150, 220]);
-                c.draw_line_thick(ax + 1.8 * scale, ay, ax - 2.0 * scale, ay + 3.5 * scale, 1.0 * scale, [134, 128, 150, 220]);
+                let a_col = if is_next {
+                    [246, 200, 96, ((180.0 + 60.0 * pulse) * rev) as u8]
+                } else {
+                    [164, 160, 186, (195.0 * rev) as u8]
+                };
+                c.draw_line_thick(ax - 1.6 * scale, ay - 3.0 * scale, ax + 1.5 * scale, ay, 0.9 * scale, a_col);
+                c.draw_line_thick(ax + 1.5 * scale, ay, ax - 1.6 * scale, ay + 3.0 * scale, 0.9 * scale, a_col);
             }
         }
     }
 
-    /// Renders color-coded ward spots (Yellow=Observer, Blue=Sentry), missing enemy heroes,
-    /// and spotted enemy ward pings (5-7s) directly over the Dota 2 minimap,
-    /// plus a compact 5-hero Enemy Presence Strip right above the minimap.
     fn render_minimap_overlay(
         c: &mut Canvas,
         fonts: &Fonts,
@@ -2526,51 +2793,70 @@ mod win32_overlay {
         map_sz: f32,
         wards_enabled: bool,
         data: &MinimapOverlayData,
+        anim_t: f32,
+        strip_elapsed: f32,
     ) {
         let s = (map_sz / 240.0).clamp(0.65, 1.8);
+        let sonar_t = (anim_t * 0.9).fract();
 
-        // 0. Enemy Hero Presence Bar above minimap (Green = on lane, Red+timer = missing, Gray = unknown)
         if !data.enemy_strip.is_empty() {
             let count = data.enemy_strip.len().min(5);
-            let slot_w = ((map_sz - 12.0 * s) / 5.0).max(36.0 * s);
+            let slot_w = ((map_sz - 12.0 * s) / 5.0).max(38.0 * s);
             let gap = 4.0 * s;
             let bar_w = (count as f32 * slot_w + (count.saturating_sub(1)) as f32 * gap + 12.0 * s)
                 .min(map_sz + pad_x);
-            let bar_h = 40.0 * s;
+            let bar_h = 44.0 * s;
+            let strip_rev = ease_out_cubic((strip_elapsed / 0.34).clamp(0.0, 1.0));
+            let slide_y = (1.0 - strip_rev) * (8.0 * s);
             let bar_x = (pad_x + (map_sz - bar_w) * 0.5).max(2.0);
-            let bar_y = (pad_y - bar_h - 4.0 * s).max(2.0);
+            let bar_y = (pad_y - bar_h - 4.0 * s + slide_y).max(2.0);
 
             c.draw_card(
                 bar_x,
                 bar_y,
                 bar_w,
                 bar_h,
-                8.0 * s,
-                [15, 14, 20, 232],
-                [56, 52, 66, 225],
+                9.5 * s,
+                [14, 15, 22, (238.0 * strip_rev) as u8],
+                [86, 114, 168, (226.0 * strip_rev) as u8],
+            );
+            // Glass top highlight sheen
+            c.fill_rounded_rect(
+                bar_x + 12.0 * s,
+                bar_y + 1.2 * s,
+                (bar_w - 24.0 * s).max(16.0),
+                1.3 * s,
+                0.65 * s,
+                [122, 206, 255, (140.0 * strip_rev) as u8],
             );
 
-            let icon_sz = 22.0 * s;
+            let icon_sz = 25.0 * s;
             let step = (bar_w - 10.0 * s) / count.max(1) as f32;
+            let pulse = 0.5 + 0.5 * (anim_t * 3.6).sin();
             for (idx, ep) in data.enemy_strip.iter().take(5).enumerate() {
+                let item_rev = ease_out_cubic(
+                    ((strip_elapsed - idx as f32 * 0.04) / 0.24).clamp(0.0, 1.0),
+                );
                 let scx = bar_x + 5.0 * s + (idx as f32 + 0.5) * step;
-                let scy = bar_y + 14.0 * s;
-                let (ring_col, badge_bg, badge_col, badge_txt, gray_icon) = if ep.scanning {
+                let scy = bar_y + 15.5 * s;
+                let (ring_col, badge_bg, badge_col, badge_txt, gray_icon, icon_alpha) = if ep.scanning {
                     (
-                        [82, 78, 92, 195],
-                        [22, 21, 28, 220],
-                        [134, 130, 146, 220],
+                        [116, 120, 138, (225.0 * item_rev) as u8],
+                        [28, 28, 38, (235.0 * item_rev) as u8],
+                        [182, 188, 208, (240.0 * item_rev) as u8],
                         "···".to_string(),
                         true,
+                        0.74 * item_rev,
                     )
                 } else {
                     match ep.status {
                         EnemyPresenceStatusKind::Visible => (
-                            [64, 214, 128, 255],
-                            [18, 48, 30, 238],
-                            [108, 240, 162, 255],
+                            [68, 226, 136, ((215.0 + 40.0 * pulse) * item_rev) as u8],
+                            [18, 52, 34, (242.0 * item_rev) as u8],
+                            [120, 248, 174, (255.0 * item_rev) as u8],
                             "ВИДНО".to_string(),
                             false,
+                            0.98 * item_rev,
                         ),
                         EnemyPresenceStatusKind::Missing => {
                             let t = if ep.missing_secs >= 60 {
@@ -2578,26 +2864,38 @@ mod win32_overlay {
                             } else {
                                 format!("{}с", ep.missing_secs)
                             };
+                            let urgency = if ep.missing_secs >= 12 {
+                                (205.0 + 50.0 * pulse) * item_rev
+                            } else {
+                                245.0 * item_rev
+                            };
                             (
-                                [234, 68, 92, 255],
-                                [54, 16, 24, 242],
-                                [255, 124, 138, 255],
+                                [240, 72, 98, urgency.round() as u8],
+                                [60, 16, 26, (246.0 * item_rev) as u8],
+                                [255, 138, 152, (255.0 * item_rev) as u8],
                                 t,
                                 false,
+                                0.96 * item_rev,
                             )
                         }
                         EnemyPresenceStatusKind::Unknown => (
-                            [124, 120, 136, 215],
-                            [28, 27, 34, 230],
-                            [158, 154, 168, 230],
+                            [158, 168, 190, (242.0 * item_rev) as u8],
+                            [38, 42, 56, (242.0 * item_rev) as u8],
+                            [220, 226, 240, (255.0 * item_rev) as u8],
                             "—".to_string(),
                             true,
+                            0.88 * item_rev,
                         ),
                     }
                 };
 
+                if !ep.scanning && matches!(ep.status, EnemyPresenceStatusKind::Visible) {
+                    c.fill_circle(scx, scy, icon_sz * 0.5 + 3.2 * s, [64, 224, 132, ((24.0 + 26.0 * pulse) * item_rev) as u8]);
+                } else if !ep.scanning && matches!(ep.status, EnemyPresenceStatusKind::Missing) && ep.missing_secs >= 10 {
+                    c.fill_circle(scx, scy, icon_sz * 0.5 + 3.2 * s, [242, 68, 96, ((22.0 + 28.0 * pulse) * item_rev) as u8]);
+                }
                 c.fill_circle(scx, scy, icon_sz * 0.5 + 1.8 * s, ring_col);
-                c.fill_circle(scx, scy, icon_sz * 0.5, [22, 20, 28, 245]);
+                c.fill_circle(scx, scy, icon_sz * 0.5, [28, 30, 42, (248.0 * item_rev) as u8]);
                 if let Some(ref ic) = ep.icon {
                     c.blit_icon_rounded_styled(
                         scx - icon_sz * 0.5,
@@ -2606,19 +2904,24 @@ mod win32_overlay {
                         icon_sz,
                         icon_sz * 0.5,
                         ic,
-                        if gray_icon { 0.62 } else { 0.98 },
+                        icon_alpha,
                         gray_icon,
                     );
                 } else {
-                    let short: String = ep.hero_name.chars().take(2).collect();
+                    let placeholder = if ep.scanning {
+                        "?".to_string()
+                    } else {
+                        ep.hero_name.chars().take(2).collect()
+                    };
+                    let ptw = c.measure_text(fonts.bold(), &placeholder, 9.0 * s);
                     c.draw_text_clipped(
                         fonts.bold(),
-                        &short,
-                        scx - 6.0 * s,
+                        &placeholder,
+                        scx - (ptw * 0.5),
                         scy,
-                        8.5 * s,
+                        9.0 * s,
                         ring_col,
-                        14.0 * s,
+                        icon_sz,
                     );
                 }
 
@@ -2626,7 +2929,7 @@ mod win32_overlay {
                 let pw = (tw + 6.0 * s).clamp(20.0 * s, step - 2.0 * s);
                 let px = scx - pw * 0.5;
                 let py = bar_y + bar_h - 12.0 * s;
-                c.fill_rounded_rect(px, py, pw, 10.5 * s, 3.0 * s, badge_bg);
+                c.fill_rounded_rect(px, py, pw, 10.5 * s, 3.5 * s, badge_bg);
                 c.draw_text_clipped(
                     fonts.bold(),
                     &badge_txt,
@@ -2639,26 +2942,24 @@ mod win32_overlay {
             }
         }
 
-        // 1. Recommended Observer (Yellow) & Sentry (Blue) Ward Spots
         if wards_enabled {
+            let glow_pulse = 0.5 + 0.5 * (anim_t * 2.8).sin();
             for spot in &data.ward_spots {
                 let cx = pad_x + spot.u.clamp(0.02, 0.98) * map_sz;
                 let cy = pad_y + spot.v.clamp(0.02, 0.98) * map_sz;
                 let (col, glow, tag) = match spot.kind {
-                    WardKind::Observer => ([250, 208, 56, 245], [250, 208, 56, 70], "OBS"),
-                    WardKind::Sentry => ([64, 168, 255, 245], [64, 168, 255, 70], "SEN"),
+                    WardKind::Observer => ([250, 208, 56, 245], [250, 208, 56, (56.0 + 36.0 * glow_pulse) as u8], "OBS"),
+                    WardKind::Sentry => ([64, 168, 255, 245], [64, 168, 255, (56.0 + 36.0 * glow_pulse) as u8], "SEN"),
                 };
-                c.fill_circle(cx, cy, 11.5 * s, glow);
+                c.fill_circle(cx, cy, (10.5 + 2.5 * glow_pulse) * s, glow);
                 c.fill_circle(cx, cy, 8.2 * s, [14, 16, 22, 215]);
                 c.stroke_circle(cx, cy, 8.2 * s, 2.0 * s, col);
-                // Eye pupil inside ward marker
                 c.draw_line_thick(cx - 4.2 * s, cy, cx, cy - 2.6 * s, 0.9 * s, col);
                 c.draw_line_thick(cx, cy - 2.6 * s, cx + 4.2 * s, cy, 0.9 * s, col);
                 c.draw_line_thick(cx + 4.2 * s, cy, cx, cy + 2.6 * s, 0.9 * s, col);
                 c.draw_line_thick(cx, cy + 2.6 * s, cx - 4.2 * s, cy, 0.9 * s, col);
                 c.fill_circle(cx, cy, 1.7 * s, col);
 
-                // Compact color pill label below marker
                 let tw = c.measure_text(fonts.bold(), tag, 8.5 * s);
                 let pw = (tw + 8.0 * s).max(24.0 * s);
                 let px = (cx - pw * 0.5).clamp(2.0, c.w as f32 - pw - 2.0);
@@ -2668,7 +2969,6 @@ mod win32_overlay {
             }
         }
 
-        // 2. Spotted Enemy Ward Marker (5-7s ping)
         for ew in &data.enemy_wards {
             let cx = pad_x + ew.u.clamp(0.02, 0.98) * map_sz;
             let cy = pad_y + ew.v.clamp(0.02, 0.98) * map_sz;
@@ -2679,6 +2979,10 @@ mod win32_overlay {
             } else {
                 ([242, 72, 92, a], [242, 72, 92, ((75.0 * fade) as u8)])
             };
+            // Expanding ping ring for live spotted enemy ward
+            let ping_r = (8.0 + sonar_t * 10.0) * s;
+            let ping_a = ((1.0 - sonar_t) * 190.0 * fade).round() as u8;
+            c.stroke_circle(cx, cy, ping_r, 1.2 * s, [col[0], col[1], col[2], ping_a]);
             c.fill_circle(cx, cy, 12.0 * s, glow);
             c.fill_circle(cx, cy, 7.5 * s, [24, 12, 16, ((220.0 * fade) as u8)]);
             c.stroke_circle(cx, cy, 7.5 * s, 1.8 * s, col);
@@ -2689,28 +2993,33 @@ mod win32_overlay {
             let pw = (tw + 8.0 * s).max(28.0 * s);
             let px = (cx - pw * 0.5).clamp(2.0, c.w as f32 - pw - 2.0);
             let py = (cy - 20.0 * s).max(2.0);
-            c.fill_rounded_rect(px, py, pw, 11.5 * s, 3.0 * s, [28, 12, 18, ((235.0 * fade) as u8)]);
-            c.draw_text_clipped(fonts.bold(), lbl, px + 4.0 * s, py + 5.8 * s, 8.4 * s, col, pw);
+            c.fill_rounded_rect(px, py, pw, 12.0 * s, 3.0 * s, [28, 12, 18, ((235.0 * fade) as u8)]);
+            c.draw_text_clipped(fonts.bold(), lbl, px + 4.0 * s, py + 5.5 * s, 8.4 * s, col, pw);
+            let rem_frac = (ew.remaining_secs / 6.0).clamp(0.0, 1.0);
+            c.fill_rounded_rect(px + 2.0 * s, py + 9.5 * s, ((pw - 4.0 * s) * rem_frac).max(2.0), 1.5 * s, 0.7 * s, col);
         }
 
-        // 3. Missing Enemy Heroes (Last seen hero icon + seconds missing)
         for mh in &data.missing_heroes {
             let cx = pad_x + mh.u.clamp(0.02, 0.98) * map_sz;
             let cy = pad_y + mh.v.clamp(0.02, 0.98) * map_sz;
             let r = 10.5 * s;
 
+            // Smoothly expanding crimson sonar pulse on confirmed MIA positions
+            let radar_r = r + 1.5 * s + sonar_t * 7.5 * s;
+            let radar_a = ((1.0 - sonar_t) * 185.0).round() as u8;
+            c.stroke_circle(cx, cy, radar_r, 1.3 * s, [238, 68, 96, radar_a]);
             c.fill_circle(cx, cy, r + 2.0 * s, [224, 62, 86, 225]);
             c.fill_circle(cx, cy, r, [20, 18, 26, 235]);
             if let Some(ref ic) = mh.icon {
-                let isz = r * 1.8;
+                let isz = r * 1.85;
                 c.blit_icon_rounded(
                     cx - isz * 0.5,
                     cy - isz * 0.5,
                     isz,
                     isz,
-                    isz * 0.45,
+                    isz * 0.5,
                     ic,
-                    0.95,
+                    0.96,
                 );
             } else {
                 let short: String = mh.hero_name.chars().take(2).collect();
@@ -2747,6 +3056,7 @@ mod win32_overlay {
     fn render_coach_board(
         c: &mut Canvas,
         fonts: &Fonts,
+        avatar: Option<&DecodedIcon>,
         scale: f32,
         data: &CoachBoardData,
     ) {
@@ -2765,23 +3075,31 @@ mod win32_overlay {
             [68, 56, 74, 245],
         );
 
-        // Header strip: Brand + Hero KDA Pill + Status & Hotkey
+        // Header strip: DB Avatar + Coach Board Title + Hero KDA Pill
         let hy = pad + 21.0 * scale;
-        c.fill_circle(pad + 20.0 * scale, hy, 5.0 * scale, [224, 70, 94, 255]);
+        let title_x = if let Some(av) = avatar {
+            let av_sz = 22.0 * scale;
+            c.blit_icon_rounded(pad + 14.0 * scale, hy - av_sz * 0.5, av_sz, av_sz, 0.0, av, 1.0);
+            pad + 42.0 * scale
+        } else {
+            c.fill_circle(pad + 20.0 * scale, hy, 5.0 * scale, [224, 70, 94, 255]);
+            pad + 32.0 * scale
+        };
         c.draw_text(
             fonts.bold(),
             "Доска тренера",
-            pad + 32.0 * scale,
+            title_x,
             hy,
             14.0 * scale,
             [242, 240, 245, 255],
         );
         if !data.hero_kda_badge.is_empty() {
-            let max_badge_w = (w - 172.0 * scale).max(160.0 * scale);
+            let badge_x = title_x + 122.0 * scale;
+            let max_badge_w = (w - (badge_x - pad) - 18.0 * scale).max(160.0 * scale);
             let txt_w = c.measure_text(fonts.bold(), &data.hero_kda_badge, 11.8 * scale);
             let badge_w = (txt_w + 22.0 * scale).clamp(90.0 * scale, max_badge_w);
             c.fill_rounded_rect(
-                pad + 154.0 * scale,
+                badge_x,
                 pad + 9.0 * scale,
                 badge_w,
                 24.0 * scale,
@@ -2791,7 +3109,7 @@ mod win32_overlay {
             c.draw_text_clipped(
                 fonts.bold(),
                 &data.hero_kda_badge,
-                pad + 165.0 * scale,
+                badge_x + 11.0 * scale,
                 hy,
                 11.8 * scale,
                 [230, 172, 78, 255],
@@ -3497,6 +3815,12 @@ mod win32_overlay {
             self.blit_icon_rounded_styled(x, y, w, h, r, icon, alpha_mul, false);
         }
 
+        fn draw_checkmark(&mut self, cx: f32, cy: f32, sz: f32, col: [u8; 4]) {
+            let stroke = (sz * 0.28).max(0.85);
+            self.draw_line_thick(cx - sz * 0.52, cy + sz * 0.05, cx - sz * 0.10, cy + sz * 0.48, stroke, col);
+            self.draw_line_thick(cx - sz * 0.10, cy + sz * 0.48, cx + sz * 0.56, cy - sz * 0.44, stroke, col);
+        }
+
         fn blit_icon_rounded_styled(
             &mut self,
             x: f32,
@@ -3522,6 +3846,19 @@ mod win32_overlay {
             let hw = w * 0.5 - r_eff;
             let hh = h * 0.5 - r_eff;
 
+            // Preserve natural aspect ratio cleanly (center-crop wide hero portraits into square circles)
+            let src_aspect = icon.w as f32 / icon.h.max(1) as f32;
+            let dst_aspect = w / h.max(1.0);
+            let (src_x0, src_y0, src_w, src_h) = if src_aspect > dst_aspect * 1.08 {
+                let cw = (icon.h as f32 * dst_aspect).min(icon.w as f32);
+                ((icon.w as f32 - cw) * 0.5, 0.0, cw, icon.h as f32)
+            } else if dst_aspect > src_aspect * 1.08 {
+                let ch = (icon.w as f32 / dst_aspect).min(icon.h as f32);
+                (0.0, (icon.h as f32 - ch) * 0.5, icon.w as f32, ch)
+            } else {
+                (0.0, 0.0, icon.w as f32, icon.h as f32)
+            };
+
             for py in y0..=y1 {
                 for px in x0..=x1 {
                     let dx = ((px as f32 + 0.5) - cx).abs() - hw;
@@ -3531,23 +3868,51 @@ mod win32_overlay {
                         continue;
                     }
                     let cov = (0.5 - dist).clamp(0.0, 1.0) * alpha_mul.clamp(0.0, 1.0);
-                    let u = (((px as f32 + 0.5) - x) / w).clamp(0.0, 0.9999);
-                    let v = (((py as f32 + 0.5) - y) / h).clamp(0.0, 0.9999);
-                    let sx = ((u * icon.w as f32) as usize).min(icon.w as usize - 1);
-                    let sy = ((v * icon.h as f32) as usize).min(icon.h as usize - 1);
-                    let i = (sy * icon.w as usize + sx) * 4;
-                    let (cr, cg, cb) = if grayscale {
-                        let lum = (icon.rgba[i] as f32 * 0.30
-                            + icon.rgba[i + 1] as f32 * 0.59
-                            + icon.rgba[i + 2] as f32 * 0.11)
+                    let fx = (src_x0 + (((px as f32 + 0.5) - x) / w) * src_w - 0.5)
+                        .clamp(0.0, (icon.w as f32 - 1.0).max(0.0));
+                    let fy = (src_y0 + (((py as f32 + 0.5) - y) / h) * src_h - 0.5)
+                        .clamp(0.0, (icon.h as f32 - 1.0).max(0.0));
+                    let sx0 = (fx.floor() as usize).min(icon.w as usize - 1);
+                    let sy0 = (fy.floor() as usize).min(icon.h as usize - 1);
+                    let sx1 = (sx0 + 1).min(icon.w as usize - 1);
+                    let sy1 = (sy0 + 1).min(icon.h as usize - 1);
+                    let tx = fx - sx0 as f32;
+                    let ty = fy - sy0 as f32;
+                    let coords = [
+                        (sx0, sy0, (1.0 - tx) * (1.0 - ty)),
+                        (sx1, sy0, tx * (1.0 - ty)),
+                        (sx0, sy1, (1.0 - tx) * ty),
+                        (sx1, sy1, tx * ty),
+                    ];
+                    let mut sum_a = 0.0_f32;
+                    let mut sum_r = 0.0_f32;
+                    let mut sum_g = 0.0_f32;
+                    let mut sum_b = 0.0_f32;
+                    for (sx, sy, wt) in coords {
+                        let i = (sy * icon.w as usize + sx) * 4;
+                        let sa = icon.rgba[i + 3] as f32 * wt;
+                        sum_a += sa;
+                        sum_r += icon.rgba[i] as f32 * sa;
+                        sum_g += icon.rgba[i + 1] as f32 * sa;
+                        sum_b += icon.rgba[i + 2] as f32 * sa;
+                    }
+                    if sum_a <= 0.01 {
+                        continue;
+                    }
+                    let inv = 1.0 / sum_a;
+                    let a = (sum_a * cov).round().clamp(0.0, 255.0) as u8;
+                    let r_val = (sum_r * inv).round().clamp(0.0, 255.0);
+                    let g_val = (sum_g * inv).round().clamp(0.0, 255.0);
+                    let b_val = (sum_b * inv).round().clamp(0.0, 255.0);
+                    let (ro, go, bo) = if grayscale {
+                        let luma = (0.299 * r_val + 0.587 * g_val + 0.114 * b_val)
                             .round()
                             .clamp(0.0, 255.0) as u8;
-                        (lum, lum, lum)
+                        (luma, luma, luma)
                     } else {
-                        (icon.rgba[i], icon.rgba[i + 1], icon.rgba[i + 2])
+                        (r_val as u8, g_val as u8, b_val as u8)
                     };
-                    let a = ((icon.rgba[i + 3] as f32) * cov).round() as u8;
-                    self.blend_pixel(px, py, [cr, cg, cb, a]);
+                    self.blend_pixel(px, py, [ro, go, bo, a]);
                 }
             }
         }
@@ -3678,6 +4043,99 @@ mod win32_overlay {
                 pen_x += adv;
                 prev_id = Some(gid);
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn embeds_and_draws_db_avatar_in_dock_hud_and_board() {
+            let av = load_db_avatar().expect("embedded db_avatar.png should decode");
+            assert_eq!((av.w, av.h), (128, 128));
+            assert_eq!(av.rgba.len(), 128 * 128 * 4);
+
+            let fonts = Fonts::load();
+            let mut dock = Canvas::new(DOCK_W as usize, DOCK_H as usize);
+            render_dock_pill(&mut dock, Some(&av), 1.0, true, false, true, -1);
+            assert!(dock.bgra.iter().skip(3).step_by(4).any(|&a| a > 200));
+
+            let mut board = Canvas::new(BOARD_W as usize, BOARD_H as usize);
+            let data = CoachBoardData {
+                hero_kda_badge: "Juggernaut · 5/1/4".to_string(),
+                advice_title: "Проверь тайминги".to_string(),
+                ..Default::default()
+            };
+            render_coach_board(&mut board, &fonts, Some(&av), 1.0, &data);
+            assert!(board.bgra.iter().skip(3).step_by(4).any(|&a| a > 200));
+        }
+
+        #[test]
+        fn build_window_is_aligned_above_inventory_and_translucent() {
+            let (bx, by, bw, bh, bscale) =
+                compute_build_window_layout((0, 0, 1920, 1080), 5, true, true, false, 1.0);
+            // Centered above Inventory (1920/2 + 269 = 1229): cleanly right of buffs (<=1040) and left of shop/stash (>=1470)
+            assert!(bx >= 1045 && bx + bw <= 1435, "bx={bx}, right={}", bx + bw);
+            // Sits strictly above Inventory top border (~914px) with >=10px gap
+            assert!(by + bh <= 908 && by >= 700, "by={by}, bottom={}", by + bh);
+
+            let fonts = Fonts::load();
+            let bdata = BuildWindowData {
+                visible: true,
+                stage_tag: "Early".to_string(),
+                role_label: "Мид".to_string(),
+                items: vec![
+                    BuildWindowItem {
+                        name: "Power Treads".to_string(),
+                        cost: 1400,
+                        target_time: "8м".to_string(),
+                        ..Default::default()
+                    },
+                    BuildWindowItem {
+                        name: "Blink".to_string(),
+                        cost: 2250,
+                        target_time: "14м".to_string(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            };
+            let (_, _, bw3, bh3, sc3) =
+                compute_build_window_layout((0, 0, 1920, 1080), 2, false, true, false, 1.0);
+            assert!((bscale - 1.0).abs() < 0.01);
+            let mut bcanvas = Canvas::new(bw3 as usize, bh3 as usize);
+            render_build_window(&mut bcanvas, &fonts, sc3, &bdata, 0.0, 1.0);
+            // Background interior pixel (below header row, outside tiles) must be translucent (alpha <= 115)
+            let bg_sample_a = bcanvas.bgra[((20 * bw3 as usize) + (bw3 as usize / 2)) * 4 + 3];
+            assert!(bg_sample_a > 40 && bg_sample_a <= 115, "alpha={bg_sample_a}");
+        }
+
+        #[test]
+        fn top_hud_clears_before_horn_banner_and_renders_vibrant_chips() {
+            let av = load_db_avatar().expect("embedded db_avatar.png should decode");
+            let fonts = Fonts::load();
+            let (_ox, oy) = compute_window_origin(OverlayPosition::TopCenter, (0, 0, 1920, 1080), 504, 80, 1.0);
+            assert!(oy >= 66, "TopCenter must sit below Dota's DO GORNA banner: oy={oy}");
+
+            let hud_h = compute_overlay_logical_height(true, false, false);
+            let mut canvas = Canvas::new(LOGICAL_W as usize, hud_h as usize);
+            let hud = OverlayHudSnapshot {
+                visible: true,
+                in_match: true,
+                clock_label: "14:20".to_string(),
+                timer1_label: "Руны 0:40".to_string(),
+                timer1_hot: true,
+                timer2_label: "Мудрость 6:40".to_string(),
+                timer2_hot: false,
+                status_pill: "Выкуп ОК · 360з".to_string(),
+                status_ready: true,
+                farm_badge: "Хорошо +6".to_string(),
+                farm_severity: TipSeverity::Neutral,
+                ..Default::default()
+            };
+            render_overlay_frame(&mut canvas, &fonts, Some(&av), 1.0, None, None, Some(&hud), 0.25, 1.0);
+            assert!(canvas.bgra.iter().skip(3).step_by(4).any(|&a| a > 220));
         }
     }
 }

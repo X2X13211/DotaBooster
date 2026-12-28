@@ -104,6 +104,9 @@ pub enum SettingIcon {
     WardTarget,
     FarmRoute,
     MapFold,
+    VolumeOff,
+    Pin,
+    MiniWindow,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -348,6 +351,58 @@ pub fn draw_setting_icon(painter: &egui::Painter, c: Pos2, kind: SettingIcon, co
                 ],
                 s,
             ));
+        }
+        SettingIcon::VolumeOff => {
+            painter.add(egui::Shape::closed_line(
+                vec![
+                    Pos2::new(c.x - 5.2, c.y - 2.0),
+                    Pos2::new(c.x - 2.6, c.y - 2.0),
+                    Pos2::new(c.x + 0.6, c.y - 4.6),
+                    Pos2::new(c.x + 0.6, c.y + 4.6),
+                    Pos2::new(c.x - 2.6, c.y + 2.0),
+                    Pos2::new(c.x - 5.2, c.y + 2.0),
+                ],
+                s,
+            ));
+            painter.line_segment(
+                [Pos2::new(c.x + 2.6, c.y - 2.4), Pos2::new(c.x + 5.8, c.y + 2.4)],
+                s,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x + 5.8, c.y - 2.4), Pos2::new(c.x + 2.6, c.y + 2.4)],
+                s,
+            );
+        }
+        SettingIcon::Pin => {
+            painter.line_segment(
+                [Pos2::new(c.x - 3.0, c.y - 3.8), Pos2::new(c.x + 3.8, c.y - 3.0)],
+                s,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x + 0.4, c.y - 3.4), Pos2::new(c.x + 0.4, c.y + 1.6)],
+                s,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x - 4.4, c.y + 1.6), Pos2::new(c.x + 4.4, c.y + 1.6)],
+                s,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x, c.y + 1.6), Pos2::new(c.x, c.y + 5.8)],
+                s,
+            );
+        }
+        SettingIcon::MiniWindow => {
+            painter.rect_stroke(
+                Rect::from_center_size(c, Vec2::new(12.0, 9.5)),
+                CornerRadius::same(2),
+                s,
+                egui::StrokeKind::Inside,
+            );
+            painter.rect_filled(
+                Rect::from_min_size(Pos2::new(c.x + 0.4, c.y + 0.2), Vec2::new(4.8, 3.8)),
+                CornerRadius::same(1),
+                color,
+            );
         }
     }
 }
@@ -729,46 +784,6 @@ pub fn draw_account_row_icon(painter: &egui::Painter, c: Pos2, kind: u8, color: 
     }
 }
 
-/// Custom DB-inspired geometric crest logo (renders embedded DB hex asset when available).
-pub fn draw_brand_emblem(
-    ui: &mut egui::Ui,
-    size: f32,
-    live_dot: Color32,
-    logo_tex: Option<&egui::TextureHandle>,
-) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
-    let p = ui.painter();
-    if let Some(tex) = logo_tex {
-        p.image(
-            tex.id(),
-            rect,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
-        if live_dot != Color32::TRANSPARENT {
-            let dot_c = Pos2::new(rect.right() - size * 0.14, rect.bottom() - size * 0.14);
-            p.circle_filled(dot_c, (size * 0.13).max(2.5), Color32::from_rgb(16, 15, 19));
-            p.circle_filled(dot_c, (size * 0.09).max(1.8), live_dot);
-        }
-        return;
-    }
-
-    let c = rect.center();
-    let r = size * 0.45;
-    let diamond = vec![
-        Pos2::new(c.x, c.y - r),
-        Pos2::new(c.x + r, c.y),
-        Pos2::new(c.x, c.y + r),
-        Pos2::new(c.x - r, c.y),
-    ];
-    p.add(egui::Shape::convex_polygon(
-        diamond,
-        Color32::from_rgba_unmultiplied(224, 70, 94, 42),
-        Stroke::new(1.5_f32, palette::CRIMSON),
-    ));
-    p.circle_filled(c, size * 0.16, live_dot);
-}
-
 pub fn draw_pts_toggle(ui: &mut egui::Ui, value: &mut bool) -> bool {
     let desired = Vec2::new(38.0, 20.0);
     let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
@@ -1009,6 +1024,8 @@ pub fn attr_color(attr: HeroAttr) -> Color32 {
     }
 }
 
+pub const HERO_POOL_TILE_H: f32 = 175.0_f32;
+
 /// Fixed-height hero card modeled after PTS Booster with 3D model render and aligned uniform sizing.
 pub fn draw_hero_pool_tile(
     ui: &mut egui::Ui,
@@ -1018,7 +1035,7 @@ pub fn draw_hero_pool_tile(
     selected: bool,
 ) -> egui::Response {
     let attr_col = attr_color(hero.attr);
-    let tile_h = 128.0_f32;
+    let tile_h = HERO_POOL_TILE_H;
     let w = ui.available_width().max(64.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, tile_h), egui::Sense::click());
     if !ui.is_rect_visible(rect) {
@@ -1049,8 +1066,8 @@ pub fn draw_hero_pool_tile(
     );
 
     // Subtle atmospheric radial aura behind the 3D hero model
-    let glow_center = Pos2::new(rect.center().x, rect.top() + 56.0);
-    let glow_r = (w * 0.44).min(46.0);
+    let glow_center = Pos2::new(rect.center().x, rect.top() + (tile_h - 32.0) * 0.5);
+    let glow_r = (w * 0.46).min(54.0);
     ui.painter().circle_filled(
         glow_center,
         glow_r,
@@ -1375,8 +1392,10 @@ pub fn draw_stat_kpi(ui: &mut egui::Ui, title: &str, value: &str, sub: &str, acc
 
 pub fn draw_screen_preview(ui: &mut egui::Ui, current: &mut OverlayPosition) -> bool {
     let mut changed = false;
-    let desired = Vec2::new(ui.available_width().min(256.0), 134.0);
-    let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::click());
+    let avail_w = ui.available_width();
+    let (stage, response) = ui.allocate_exact_size(Vec2::new(avail_w, 126.0), egui::Sense::click());
+    let preview_w = avail_w.min(260.0);
+    let rect = Rect::from_center_size(stage.center(), Vec2::new(preview_w, 122.0));
     let p = ui.painter();
 
     p.rect_filled(rect, CornerRadius::same(10), Color32::from_rgb(14, 13, 17));
@@ -1560,4 +1579,47 @@ pub fn draw_toast_preview_card(ui: &mut egui::Ui, scale_pct: i32, opacity_pct: i
         CornerRadius::same(2),
         alpha_c(palette::GOLD, 255),
     );
+}
+
+/// Crossed-swords vector icon for the header status pill (Screenshot #4).
+pub fn draw_crossed_swords_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
+    let s = Stroke::new(1.35_f32, color);
+    // Blade 1 (bottom-left to top-right) + crossguard + pommel
+    painter.line_segment(
+        [Pos2::new(c.x - 4.8, c.y + 4.8), Pos2::new(c.x + 5.2, c.y - 5.2)],
+        s,
+    );
+    painter.line_segment(
+        [Pos2::new(c.x - 4.8, c.y + 1.6), Pos2::new(c.x - 1.6, c.y + 4.8)],
+        s,
+    );
+    // Blade 2 (bottom-right to top-left) + crossguard
+    painter.line_segment(
+        [Pos2::new(c.x + 4.8, c.y + 4.8), Pos2::new(c.x - 5.2, c.y - 5.2)],
+        s,
+    );
+    painter.line_segment(
+        [Pos2::new(c.x + 4.8, c.y + 1.6), Pos2::new(c.x + 1.6, c.y + 4.8)],
+        s,
+    );
+}
+
+/// Crisp window control icon (`minimize` = horizontal dash, `!minimize` = close X).
+pub fn draw_window_control_icon(painter: &egui::Painter, c: Pos2, minimize: bool, color: Color32) {
+    let s = Stroke::new(1.55_f32, color);
+    if minimize {
+        painter.line_segment(
+            [Pos2::new(c.x - 5.0, c.y), Pos2::new(c.x + 5.0, c.y)],
+            s,
+        );
+    } else {
+        painter.line_segment(
+            [Pos2::new(c.x - 4.4, c.y - 4.4), Pos2::new(c.x + 4.4, c.y + 4.4)],
+            s,
+        );
+        painter.line_segment(
+            [Pos2::new(c.x + 4.4, c.y - 4.4), Pos2::new(c.x - 4.4, c.y + 4.4)],
+            s,
+        );
+    }
 }

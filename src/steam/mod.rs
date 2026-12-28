@@ -11,6 +11,30 @@ pub struct DotaInstall {
     pub has_executable: bool,
     pub cfg_installed: bool,
     pub cfg_matches_port: bool,
+    pub cfg_needs_refresh: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct DotaUserSettings {
+    pub minimap_on_left: bool,
+    pub minimap_large: bool,
+    pub minimap_hero_size: f32,
+    pub minimap_icons_always: bool,
+    pub minimap_simple_colors: bool,
+    pub detected_from_cfg: bool,
+}
+
+impl Default for DotaUserSettings {
+    fn default() -> Self {
+        Self {
+            minimap_on_left: true,
+            minimap_large: false,
+            minimap_hero_size: 600.0,
+            minimap_icons_always: true,
+            minimap_simple_colors: false,
+            detected_from_cfg: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +58,7 @@ pub struct SteamDiagnostics {
     pub installs: Vec<DotaInstall>,
     pub launch_option_status: LaunchOptionStatus,
     pub video_mode: VideoMode,
+    pub minimap_prefs: DotaUserSettings,
 }
 
 impl SteamDiagnostics {
@@ -54,12 +79,12 @@ impl SteamDiagnostics {
 
 pub fn build_gsi_cfg_content(port: u16, token: &str) -> String {
     format!(
-        r#""DotaBuster Integration"
+        r#""DotaBooster Integration"
 {{
     "uri"           "http://127.0.0.1:{port}/gsi"
     "timeout"       "5.0"
-    "buffer"        "0.1"
-    "throttle"      "0.2"
+    "buffer"        "0.0"
+    "throttle"      "0.1"
     "heartbeat"     "15.0"
     "auth"
     {{
@@ -108,7 +133,7 @@ pub fn scan_steam_environment(port: u16) -> SteamDiagnostics {
     let mut installs = Vec::new();
     let expected_uri = format!("127.0.0.1:{port}");
 
-    for lib in library_roots {
+    for lib in &library_roots {
         let dota_root = lib.join("steamapps").join("common").join("dota 2 beta");
         let cfg_dir = dota_root.join("game").join("dota").join("cfg");
         if !cfg_dir.exists() {
@@ -119,9 +144,14 @@ pub fn scan_steam_environment(port: u16) -> SteamDiagnostics {
         let exe_path = dota_root.join("game").join("bin").join("win64").join("dota2.exe");
         let has_executable = exe_path.exists();
 
-        let (cfg_installed, cfg_matches_port) = match fs::read_to_string(&cfg_file) {
-            Ok(txt) => (true, txt.contains(&expected_uri)),
-            Err(_) => (false, false),
+        let (cfg_installed, cfg_matches_port, cfg_needs_refresh) = match fs::read_to_string(&cfg_file) {
+            Ok(txt) => {
+                let port_ok = txt.contains(&expected_uri);
+                let up_to_date = txt.contains("\"buffer\"        \"0.0\"")
+                    && txt.contains("\"throttle\"      \"0.1\"");
+                (true, port_ok, !up_to_date)
+            }
+            Err(_) => (false, false, false),
         };
 
         installs.push(DotaInstall {
@@ -131,25 +161,41 @@ pub fn scan_steam_environment(port: u16) -> SteamDiagnostics {
             has_executable,
             cfg_installed,
             cfg_matches_port,
+            cfg_needs_refresh,
         });
     }
 
     // Sort real installations with dota2.exe first.
     installs.sort_by_key(|i| !i.has_executable);
 
-    let launch_option_status = steam_path
-        .as_deref()
-        .map(check_launch_options)
-        .unwrap_or(LaunchOptionStatus::Unknown);
-
-    let video_mode = detect_video_mode(&installs);
+    let launch_option_status = check_launch_options(&library_roots);
+    let video_mode = detect_video_mode(&installs, &library_roots);
+    let minimap_prefs = detect_dota_user_settings(&library_roots);
 
     SteamDiagnostics {
         steam_path,
         installs,
         launch_option_status,
         video_mode,
+        minimap_prefs,
     }
+}
+
+/// Silently refreshes an already-installed `gamestate_integration_dotabuster.cfg`
+/// when a newer DotaBooster build tightens buffer/throttle latency.
+pub fn refresh_outdated_gsi_cfg_if_needed(
+    diag: &SteamDiagnostics,
+    port: u16,
+    token: &str,
+) -> bool {
+    let any_outdated = diag
+        .installs
+        .iter()
+        .any(|i| i.cfg_installed && i.cfg_matches_port && i.cfg_needs_refresh);
+    if !any_outdated {
+        return false;
+    }
+    install_gsi_config(diag, port, token).is_ok()
 }
 
 /// Writes `gamestate_integration_dotabuster.cfg` into every detected Dota 2 install folder
@@ -250,22 +296,23 @@ fn parse_library_paths_vdf(vdf: &str) -> Vec<String> {
     paths
 }
 
-fn check_launch_options(steam_path: &Path) -> LaunchOptionStatus {
-    let userdata = steam_path.join("userdata");
-    let Ok(entries) = fs::read_dir(userdata) else {
-        return LaunchOptionStatus::Unknown;
-    };
-
+fn check_launch_options(steam_roots: &[PathBuf]) -> LaunchOptionStatus {
     let mut found_any_570 = false;
-    for entry in entries.flatten() {
-        let local_cfg = entry.path().join("config").join("localconfig.vdf");
-        let Ok(txt) = fs::read_to_string(&local_cfg) else {
+    for root in steam_roots {
+        let userdata = root.join("userdata");
+        let Ok(entries) = fs::read_dir(userdata) else {
             continue;
         };
-        if let Some(has_flag) = vdf_app_570_has_gsi_flag(&txt) {
-            found_any_570 = true;
-            if has_flag {
-                return LaunchOptionStatus::Configured;
+        for entry in entries.flatten() {
+            let local_cfg = entry.path().join("config").join("localconfig.vdf");
+            let Ok(txt) = fs::read_to_string(&local_cfg) else {
+                continue;
+            };
+            if let Some(has_flag) = vdf_app_570_has_gsi_flag(&txt) {
+                found_any_570 = true;
+                if has_flag {
+                    return LaunchOptionStatus::Configured;
+                }
             }
         }
     }
@@ -307,7 +354,35 @@ fn same_path(a: &Path, b: &Path) -> bool {
         .eq_ignore_ascii_case(&b.to_string_lossy())
 }
 
-fn detect_video_mode(installs: &[DotaInstall]) -> VideoMode {
+fn detect_video_mode(installs: &[DotaInstall], steam_roots: &[PathBuf]) -> VideoMode {
+    let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for root in steam_roots {
+        let userdata = root.join("userdata");
+        if let Ok(entries) = fs::read_dir(userdata) {
+            for entry in entries.flatten() {
+                let vid = entry
+                    .path()
+                    .join("570")
+                    .join("local")
+                    .join("cfg")
+                    .join("video.txt");
+                if let Ok(meta) = fs::metadata(&vid) {
+                    let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                    candidates.push((mtime, vid));
+                }
+            }
+        }
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in candidates {
+        if let Ok(content) = fs::read_to_string(&path) {
+            let mode = parse_video_mode(&content);
+            if mode != VideoMode::Unknown {
+                return mode;
+            }
+        }
+    }
+
     for install in installs {
         let video_cfg = install.root.join("game").join("dota").join("cfg").join("video.txt");
         if let Ok(content) = fs::read_to_string(&video_cfg) {
@@ -318,6 +393,104 @@ fn detect_video_mode(installs: &[DotaInstall]) -> VideoMode {
         }
     }
     VideoMode::Unknown
+}
+
+fn detect_dota_user_settings(steam_roots: &[PathBuf]) -> DotaUserSettings {
+    let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for root in steam_roots {
+        let userdata = root.join("userdata");
+        let Ok(entries) = fs::read_dir(userdata) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let base_570 = entry.path().join("570");
+            for rel in [
+                base_570.join("remote").join("user_convars.vcfg"),
+                base_570.join("local").join("cfg").join("user_convars_0_slot0.vcfg"),
+            ] {
+                if let Ok(meta) = fs::metadata(&rel) {
+                    let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                    candidates.push((mtime, rel));
+                }
+            }
+        }
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+
+    for (_, path) in candidates {
+        if let Ok(content) = fs::read_to_string(&path) {
+            if content.contains("dota_hud_flip")
+                || content.contains("dota_minimap_primary_option")
+                || content.contains("dota_hud_extra_large_minimap")
+            {
+                return parse_dota_user_convars(&content);
+            }
+        }
+    }
+
+    DotaUserSettings::default()
+}
+
+pub fn parse_dota_user_convars(vdf: &str) -> DotaUserSettings {
+    let mut out = DotaUserSettings {
+        detected_from_cfg: true,
+        ..Default::default()
+    };
+    let mut hud_flip: Option<bool> = None;
+    let mut position_option: Option<String> = None;
+    let mut primary_option: Option<String> = None;
+    let mut always_draw: Option<bool> = None;
+
+    for line in vdf.lines() {
+        let tokens: Vec<&str> = line
+            .split('"')
+            .enumerate()
+            .filter_map(|(idx, part)| (idx % 2 == 1).then_some(part))
+            .collect();
+        if tokens.len() < 2 {
+            continue;
+        }
+        let k = tokens[0];
+        let v = tokens[1].trim();
+        let is_true = v.eq_ignore_ascii_case("true") || v == "1";
+
+        if k.eq_ignore_ascii_case("dota_minimap_position_option") {
+            position_option = Some(v.to_string());
+        } else if k.eq_ignore_ascii_case("dota_hud_flip") {
+            hud_flip = Some(is_true);
+        } else if k.eq_ignore_ascii_case("dota_hud_extra_large_minimap") {
+            out.minimap_large = v == "1" || v == "2";
+        } else if k.eq_ignore_ascii_case("dota_minimap_hero_size") {
+            if let Ok(sz) = v.parse::<f32>() {
+                out.minimap_hero_size = sz.clamp(400.0, 1200.0);
+            }
+        } else if k.eq_ignore_ascii_case("dota_minimap_primary_option") {
+            primary_option = Some(v.to_string());
+        } else if k.eq_ignore_ascii_case("dota_minimap_always_draw_hero_icons") {
+            always_draw = Some(is_true);
+        } else if k.eq_ignore_ascii_case("dota_minimap_simple_colors") {
+            out.minimap_simple_colors = is_true;
+        }
+    }
+
+    // Modern Dota 2 writes dota_minimap_position_option ("0" = left, "1" = right),
+    // while legacy dota_hud_flip may remain "true" alongside it after migration.
+    out.minimap_on_left = match (position_option.as_deref(), hud_flip) {
+        (Some("0"), _) => true,
+        (Some("1"), _) => false,
+        (_, Some(flip)) => !flip,
+        (_, None) => true,
+    };
+
+    out.minimap_icons_always = match (primary_option.as_deref(), always_draw) {
+        (Some("0" | "3"), _) => true,
+        (_, Some(true)) => true,
+        (Some(_), _) => false,
+        (None, Some(false)) => false,
+        (None, None) => true,
+    };
+
+    out
 }
 
 fn parse_video_mode(vdf: &str) -> VideoMode {
@@ -404,5 +577,38 @@ mod tests {
             "setting.nowindowborder"    "0"
         "#;
         assert_eq!(parse_video_mode(exclusive), VideoMode::ExclusiveFullscreen);
+    }
+
+    #[test]
+    fn parses_dota_minimap_user_convars_flipped_large_hero_size() {
+        let vdf_legacy = r#"
+        "convars"
+        {
+            "dota_hud_flip"                     "true"
+            "dota_hud_extra_large_minimap"      "1"
+            "dota_minimap_hero_size"            "895.023682"
+            "dota_minimap_primary_option"       "0"
+            "dota_minimap_simple_colors"        "false"
+        }
+        "#;
+        let prefs = parse_dota_user_convars(vdf_legacy);
+        assert!(prefs.detected_from_cfg);
+        assert!(!prefs.minimap_on_left);
+        assert!(prefs.minimap_large);
+        assert!((prefs.minimap_hero_size - 895.0).abs() < 0.1);
+        assert!(prefs.minimap_icons_always);
+        assert!(!prefs.minimap_simple_colors);
+
+        let vdf_modern = r#"
+        "convars"
+        {
+            "dota_hud_flip"                     "true"
+            "dota_minimap_position_option"      "0"
+            "dota_hud_extra_large_minimap"      "1"
+        }
+        "#;
+        let modern_prefs = parse_dota_user_convars(vdf_modern);
+        assert!(modern_prefs.minimap_on_left);
+        assert!(modern_prefs.minimap_large);
     }
 }
