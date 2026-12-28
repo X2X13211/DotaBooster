@@ -25,7 +25,65 @@ fn load_app_icon() -> Option<egui::IconData> {
     })
 }
 
+#[cfg(windows)]
+struct SingleInstanceGuard(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn acquire_single_instance() -> Option<SingleInstanceGuard> {
+    use std::ptr;
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+
+    let mutex_name: Vec<u16> = "Local\\DotaBoosterSingleInstance\0"
+        .encode_utf16()
+        .collect();
+    unsafe {
+        let handle = CreateMutexW(ptr::null(), 0, mutex_name.as_ptr());
+        if handle.is_null() {
+            // Do not block startup if OS mutex creation unexpectedly fails.
+            return Some(SingleInstanceGuard(ptr::null_mut()));
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(handle);
+            let title: Vec<u16> = "DotaBooster\0".encode_utf16().collect();
+            let hwnd = FindWindowW(ptr::null(), title.as_ptr());
+            if !hwnd.is_null() {
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+                SetForegroundWindow(hwnd);
+            }
+            return None;
+        }
+        Some(SingleInstanceGuard(handle))
+    }
+}
+
+#[cfg(not(windows))]
+fn acquire_single_instance() -> Option<()> {
+    Some(())
+}
+
 fn main() -> Result<(), eframe::Error> {
+    let _instance_guard = match acquire_single_instance() {
+        Some(guard) => guard,
+        None => return Ok(()),
+    };
+
     let shared_gsi = Arc::new(SharedGsiState::default());
     spawn_gsi_server(DEFAULT_GSI_PORT, Arc::clone(&shared_gsi));
 
