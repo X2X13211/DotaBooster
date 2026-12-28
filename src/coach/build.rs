@@ -10,6 +10,7 @@ pub struct RoleBuildStages {
     pub early_items: Vec<String>,
     pub mid_items: Vec<String>,
     pub late_items: Vec<String>,
+    pub situational_items: Vec<String>,
     pub from_opendota: bool,
 }
 
@@ -1371,7 +1372,7 @@ pub fn resolve_role_build_stages(
         db.find_hero(clean_key).and_then(|mh| db.raw_hero_builds.get(&mh.id))
     };
 
-    let (start_items, early_items, mid_items, late_items, from_opendota) =
+    let (start_items, early_items, mid_items, late_items, od_situational, from_opendota) =
         if let Some(raw_pop) = raw_opt.filter(|_| !db.items_by_id.is_empty()) {
             let od_start = extract_filtered_od_items(
                 &raw_pop.start_game_items,
@@ -1398,7 +1399,7 @@ pub fn resolve_role_build_stages(
                 hero_ranged,
                 role,
                 StageKind::Mid,
-                6,
+                10,
             );
             let od_late = extract_filtered_od_items(
                 &raw_pop.late_game_items,
@@ -1407,7 +1408,7 @@ pub fn resolve_role_build_stages(
                 hero_ranged,
                 role,
                 StageKind::Late,
-                6,
+                12,
             );
 
             let has_od = !od_mid.is_empty() || !od_late.is_empty() || !od_early.is_empty();
@@ -1439,7 +1440,8 @@ pub fn resolve_role_build_stages(
                 hero_ranged,
                 role,
             );
-            (start, early, mid, late, has_od)
+            let od_extra: Vec<String> = od_late.into_iter().chain(od_mid).collect();
+            (start, early, mid, late, od_extra, has_od)
         } else if let Some(pop) = db.hero_builds.get(&hero_id) {
             let filter_stage = |list: &[String], st: StageKind| -> Vec<String> {
                 list.iter()
@@ -1449,21 +1451,42 @@ pub fn resolve_role_build_stages(
             };
             let start = merge_stage_lists(&sig_start, &filter_stage(&pop.start_items, StageKind::Start), 5);
             let early_m = merge_stage_lists(&sig_early, &filter_stage(&pop.early_items, StageKind::Early), 5);
-            let mid_m = merge_stage_lists(&sig_mid, &filter_stage(&pop.mid_items, StageKind::Mid), 5);
-            let late_m = merge_stage_lists(&sig_late, &filter_stage(&pop.late_items, StageKind::Late), 5);
+            let mid_od = filter_stage(&pop.mid_items, StageKind::Mid);
+            let late_od = filter_stage(&pop.late_items, StageKind::Late);
+            let mid_m = merge_stage_lists(&sig_mid, &mid_od, 5);
+            let late_m = merge_stage_lists(&sig_late, &late_od, 5);
             let (early, mid, late) = sanitize_progression(early_m, mid_m, late_m, clean_key, hero_ranged, role);
-            (start, early, mid, late, true)
+            let od_extra: Vec<String> = late_od.into_iter().chain(mid_od).collect();
+            (start, early, mid, late, od_extra, true)
         } else {
             let (early, mid, late) =
                 sanitize_progression(sig_early, sig_mid, sig_late, clean_key, hero_ranged, role);
-            (sig_start, early, mid, late, false)
+            (sig_start, early, mid, late, Vec::new(), false)
         };
+
+    let core_items: Vec<String> = start_items
+        .iter()
+        .chain(early_items.iter())
+        .chain(mid_items.iter())
+        .chain(late_items.iter())
+        .cloned()
+        .collect();
+    let situational_items = resolve_situational_items(
+        clean_key,
+        catalog,
+        hero_ranged,
+        role,
+        db,
+        &core_items,
+        &od_situational,
+    );
 
     RoleBuildStages {
         start_items,
         early_items,
         mid_items,
         late_items,
+        situational_items,
         from_opendota,
     }
 }
@@ -2541,6 +2564,256 @@ fn style_template_build(
     }
 }
 
+fn resolve_situational_items(
+    hero_key: &str,
+    catalog: Option<&CatalogHero>,
+    hero_ranged: bool,
+    role: Role,
+    db: &MetaDatabase,
+    core_items: &[String],
+    od_extras: &[String],
+) -> Vec<String> {
+    let style = catalog.map(|c| c.style).unwrap_or(BuildStyle::CarryCleave);
+    let mut pool: Vec<String> = Vec::new();
+    if let Some(sig) = hero_situational_signature(hero_key, role) {
+        pool.extend(sig.iter().map(|s| (*s).to_string()));
+    }
+    pool.extend(od_extras.iter().cloned());
+    for k in style_situational_fallback(style, hero_ranged, role) {
+        pool.push((*k).to_string());
+    }
+
+    let is_raw_component = |k: &str| -> bool {
+        matches!(
+            k,
+            "soul_booster"
+                | "point_booster"
+                | "vitality_booster"
+                | "energy_booster"
+                | "platemail"
+                | "hyperstone"
+                | "reaver"
+                | "mystic_staff"
+                | "eagle"
+                | "relic"
+                | "ultimate_orb"
+                | "talisman_of_evasion"
+                | "demon_edge"
+                | "mithril_hammer"
+                | "javelin"
+                | "blitz_knuckles"
+                | "broadsword"
+                | "claymore"
+                | "cornucopia"
+                | "tiara_of_selemene"
+                | "diadem"
+                | "pers"
+                | "vanguard"
+                | "hood_of_defiance"
+        )
+    };
+
+    let is_superseded = |k: &str| -> bool {
+        let has = |target: &str| core_items.iter().any(|c| c == target);
+        match k {
+            "basher" => has("abyssal_blade"),
+            "invis_sword" => has("silver_edge"),
+            "orchid" => has("bloodthorn"),
+            "diffusal_blade" => has("disperser"),
+            "blink" => has("swift_blink") || has("overwhelming_blink") || has("arcane_blink"),
+            "cyclone" => has("wind_waker"),
+            "mekansm" => has("guardian_greaves"),
+            "force_staff" => hero_ranged && has("hurricane_pike"),
+            "witch_blade" => has("devastator"),
+            "maelstrom" => has("mjollnir") || has("gungir"),
+            "urn_of_shadows" => has("spirit_vessel"),
+            "dragon_lance" => has("hurricane_pike"),
+            "echo_sabre" => has("harpoon"),
+            "rod_of_atos" => has("gungir"),
+            "kaya_and_sange" | "yasha_and_kaya" | "sange_and_yasha" => false,
+            _ => false,
+        }
+    };
+
+    let mut out = Vec::new();
+    for key in pool {
+        if core_items.iter().any(|c| c == &key) || out.iter().any(|x| x == &key) {
+            continue;
+        }
+        if is_raw_component(&key) || is_superseded(&key) {
+            continue;
+        }
+        if role == Role::Offlane && matches!(key.as_str(), "glimmer_cape" | "aether_lens" | "holy_locket") {
+            continue;
+        }
+        if !item_valid_for_hero_role(&key, hero_key, hero_ranged, role, StageKind::Late, db) {
+            continue;
+        }
+        out.push(key);
+        if out.len() >= 5 {
+            break;
+        }
+    }
+    out
+}
+
+fn hero_situational_signature(hero_key: &str, role: Role) -> Option<&'static [&'static str]> {
+    Some(match (hero_key, role) {
+        ("juggernaut", Role::Carry) => &["monkey_king_bar", "nullifier", "sphere", "skadi", "sange_and_yasha"],
+        ("antimage", Role::Carry) => &["black_king_bar", "nullifier", "sphere", "monkey_king_bar", "moon_shard"],
+        ("phantom_assassin", Role::Carry) => &["monkey_king_bar", "sphere", "butterfly", "manta", "swift_blink"],
+        ("sven", Role::Carry) => &["nullifier", "monkey_king_bar", "abyssal_blade", "silver_edge", "sphere"],
+        ("drow_ranger", Role::Carry) => &["monkey_king_bar", "sphere", "swift_blink", "skadi", "nullifier"],
+        ("ursa", Role::Carry) => &["nullifier", "diffusal_blade", "sphere", "monkey_king_bar", "silver_edge"],
+        ("phantom_lancer", Role::Carry) => &["black_king_bar", "sphere", "abyssal_blade", "nullifier", "satanic"],
+        ("faceless_void", Role::Carry) => &["monkey_king_bar", "sphere", "nullifier", "satanic", "bloodthorn"],
+        ("life_stealer", Role::Carry) => &["monkey_king_bar", "satanic", "sphere", "heavens_halberd", "silver_edge"],
+        ("medusa", Role::Carry) => &["black_king_bar", "sphere", "monkey_king_bar", "silver_edge", "rapier"],
+        ("slark", Role::Carry) => &["nullifier", "sphere", "monkey_king_bar", "sange_and_yasha", "bloodthorn"],
+        ("morphling", Role::Carry) => &["ultimate_scepter", "mjollnir", "monkey_king_bar", "silver_edge", "swift_blink"],
+        ("templar_assassin", Role::Carry) | ("templar_assassin", Role::Mid) => &["manta", "butterfly", "satanic", "monkey_king_bar", "sphere"],
+        ("luna", Role::Carry) => &["skadi", "sphere", "monkey_king_bar", "silver_edge", "disperser"],
+        ("muerta", Role::Carry) => &["blink", "sphere", "monkey_king_bar", "bloodthorn", "satanic"],
+        ("kez", Role::Carry) | ("kez", Role::Mid) => &["manta", "nullifier", "monkey_king_bar", "sphere", "butterfly"],
+        ("storm_spirit", Role::Mid) => &["sphere", "nullifier", "bloodthorn", "eternal_shroud", "cyclone"],
+        ("ember_spirit", Role::Mid) => &["sphere", "desolator", "nullifier", "blink", "bloodthorn"],
+        ("void_spirit", Role::Mid) => &["cyclone", "shivas_guard", "nullifier", "sphere", "bloodthorn"],
+        ("puck", Role::Mid) => &["black_king_bar", "shivas_guard", "sheepstick", "ethereal_blade", "sphere"],
+        ("queenofpain", Role::Mid) => &["sphere", "cyclone", "sheepstick", "bloodthorn", "aeon_disk"],
+        ("nevermore", Role::Mid) | ("nevermore", Role::Carry) => &["satanic", "butterfly", "silver_edge", "sphere", "monkey_king_bar"],
+        ("zuus", Role::Mid) => &["black_king_bar", "ethereal_blade", "force_staff", "aeon_disk", "shivas_guard"],
+        ("lina", Role::Mid) | ("lina", Role::Carry) => &["sphere", "silver_edge", "bloodthorn", "nullifier", "skadi"],
+        ("windrunner", Role::Carry) | ("windrunner", Role::Mid) => &["sphere", "bloodthorn", "diffusal_blade", "silver_edge", "satanic"],
+        ("viper", Role::Mid) | ("viper", Role::Offlane) => &["shivas_guard", "sphere", "butterfly", "sheepstick", "eternal_shroud"],
+        ("huskar", Role::Mid) | ("huskar", Role::Offlane) => &["sange_and_yasha", "satanic", "blade_mail", "sphere", "monkey_king_bar"],
+        ("obsidian_destroyer", Role::Mid) => &["sphere", "cyclone", "sheepstick", "shivas_guard", "octarine_core"],
+        ("invoker", Role::Mid) => &["sphere", "cyclone", "blink", "shivas_guard", "wind_waker"],
+        ("tinker", Role::Mid) => &["black_king_bar", "sphere", "ghost", "bloodstone", "octarine_core"],
+        ("axe", Role::Offlane) => &["lotus_orb", "pipe", "heavens_halberd", "eternal_shroud", "silver_edge"],
+        ("mars", Role::Offlane) | ("mars", Role::Mid) => &["lotus_orb", "pipe", "crimson_guard", "heavens_halberd", "satanic"],
+        ("centaur", Role::Offlane) => &["black_king_bar", "eternal_shroud", "heavens_halberd", "blade_mail", "refresher"],
+        ("tidehunter", Role::Offlane) => &["crimson_guard", "black_king_bar", "heavens_halberd", "octarine_core", "heart"],
+        ("bristleback", Role::Offlane) | ("bristleback", Role::Carry) => &["eternal_shroud", "crimson_guard", "pipe", "sange_and_yasha", "octarine_core"],
+        ("legion_commander", Role::Offlane) => &["silver_edge", "heavens_halberd", "sphere", "lotus_orb", "satanic"],
+        ("earthshaker", Role::Support4) => &["lotus_orb", "glimmer_cape", "pipe", "black_king_bar", "ghost"],
+        ("earthshaker", Role::Mid) | ("earthshaker", Role::Offlane) => &["black_king_bar", "shivas_guard", "refresher", "sphere", "overwhelming_blink"],
+        ("spirit_breaker", Role::Support4) | ("spirit_breaker", Role::Offlane) => &["blade_mail", "crimson_guard", "pipe", "heavens_halberd", "sheepstick"],
+        ("rubick", Role::Support4) => &["lotus_orb", "ghost", "black_king_bar", "sheepstick", "ethereal_blade"],
+        ("hoodwink", Role::Support4) | ("hoodwink", Role::Support5) => &["mage_slayer", "glimmer_cape", "lotus_orb", "ghost", "sheepstick"],
+        ("lion", Role::Support5) | ("lion", Role::Support4) => &["lotus_orb", "aeon_disk", "ethereal_blade", "octarine_core", "black_king_bar"],
+        ("oracle", Role::Support5) | ("oracle", Role::Support4) => &["ghost", "cyclone", "boots_of_bearing", "sheepstick", "octarine_core"],
+        ("dazzle", Role::Support5) | ("dazzle", Role::Support4) => &["blink", "lotus_orb", "ghost", "cyclone", "boots_of_bearing"],
+        ("crystal_maiden", Role::Support5) | ("crystal_maiden", Role::Support4) => &["ghost", "cyclone", "lotus_orb", "sheepstick", "aether_lens"],
+        ("jakiro", Role::Support5) | ("jakiro", Role::Support4) => &["ghost", "lotus_orb", "octarine_core", "shivas_guard", "holy_locket"],
+        ("witch_doctor", Role::Support5) | ("witch_doctor", Role::Support4) => &["ghost", "blink", "aeon_disk", "boots_of_bearing", "sheepstick"],
+        ("lich", Role::Support5) | ("lich", Role::Support4) => &["ghost", "lotus_orb", "solar_crest", "boots_of_bearing", "cyclone"],
+        ("shadow_shaman", Role::Support5) | ("shadow_shaman", Role::Support4) => &["ghost", "lotus_orb", "cyclone", "boots_of_bearing", "sheepstick"],
+        ("bane", Role::Support5) | ("bane", Role::Support4) => &["ghost", "cyclone", "black_king_bar", "solar_crest", "sheepstick"],
+        ("warlock", Role::Support5) => &["spirit_vessel", "ghost", "boots_of_bearing", "holy_locket", "sheepstick"],
+        ("disruptor", Role::Support5) | ("disruptor", Role::Support4) => &["ghost", "lotus_orb", "solar_crest", "boots_of_bearing", "sheepstick"],
+        ("marci", Role::Support4) | ("marci", Role::Support5) | ("marci", Role::Carry) => &["basher", "blink", "monkey_king_bar", "nullifier", "lotus_orb"],
+        ("dark_willow", Role::Support4) | ("dark_willow", Role::Support5) => &["blink", "cyclone", "force_staff", "glimmer_cape", "octarine_core"],
+        ("snapfire", Role::Support4) | ("snapfire", Role::Support5) => &["force_staff", "glimmer_cape", "lotus_orb", "solar_crest", "sheepstick"],
+        ("grimstroke", Role::Support4) | ("grimstroke", Role::Support5) => &["lotus_orb", "cyclone", "ghost", "sheepstick", "boots_of_bearing"],
+        ("phoenix", Role::Support4) | ("phoenix", Role::Support5) | ("phoenix", Role::Offlane) => &["pipe", "crimson_guard", "heavens_halberd", "shivas_guard", "octarine_core"],
+        ("abaddon", Role::Offlane) => &["pipe", "crimson_guard", "heavens_halberd", "sange_and_yasha", "blink"],
+        ("abaddon", Role::Support5) | ("abaddon", Role::Support4) => &["pipe", "force_staff", "boots_of_bearing", "octarine_core", "ghost"],
+        ("omniknight", Role::Offlane) => &["crimson_guard", "pipe", "radiance", "heavens_halberd", "assault"],
+        ("omniknight", Role::Support5) | ("omniknight", Role::Support4) => &["pipe", "ghost", "boots_of_bearing", "cyclone", "blink"],
+        ("beastmaster", Role::Offlane) | ("beastmaster", Role::Mid) => &["pipe", "crimson_guard", "lotus_orb", "heavens_halberd", "nullifier"],
+        ("lycan", Role::Offlane) | ("lycan", Role::Carry) => &["orchid", "crimson_guard", "heavens_halberd", "desolator", "silver_edge", "monkey_king_bar"],
+        ("chen", Role::Support5) | ("chen", Role::Support4) => &["pipe", "crimson_guard", "lotus_orb", "guardian_greaves", "boots_of_bearing"],
+        ("monkey_king", Role::Carry) | ("monkey_king", Role::Mid) => &["monkey_king_bar", "nullifier", "silver_edge", "satanic", "sphere"],
+        ("sand_king", Role::Offlane) | ("sand_king", Role::Mid) | ("sand_king", Role::Support4) => &["pipe", "crimson_guard", "eternal_shroud", "sheepstick", "heavens_halberd"],
+        ("nyx_assassin", Role::Support4) | ("nyx_assassin", Role::Mid) => &["lotus_orb", "ghost", "spirit_vessel", "meteor_hammer", "boots_of_bearing"],
+        ("ancient_apparition", Role::Support5) | ("ancient_apparition", Role::Support4) => &["force_staff", "glimmer_cape", "ghost", "cyclone", "sheepstick"],
+        ("necrolyte", Role::Mid) | ("necrolyte", Role::Offlane) => &["pipe", "eternal_shroud", "heavens_halberd", "blink", "cyclone"],
+        ("leshrac", Role::Mid) | ("leshrac", Role::Offlane) => &["eternal_shroud", "sphere", "lotus_orb", "sheepstick", "aeon_disk"],
+        ("kunkka", Role::Mid) | ("kunkka", Role::Offlane) | ("kunkka", Role::Support4) => &["pipe", "crimson_guard", "heavens_halberd", "lotus_orb", "assault"],
+        ("pangolier", Role::Mid) | ("pangolier", Role::Offlane) => &["maelstrom", "mage_slayer", "heavens_halberd", "lotus_orb", "pipe"],
+        ("slardar", Role::Offlane) | ("slardar", Role::Carry) => &["blade_mail", "silver_edge", "heavens_halberd", "lotus_orb", "pipe"],
+        ("primal_beast", Role::Offlane) | ("primal_beast", Role::Mid) => &["eternal_shroud", "pipe", "crimson_guard", "lotus_orb", "radiance"],
+        ("dark_seer", Role::Offlane) => &["crimson_guard", "heavens_halberd", "black_king_bar", "aeon_disk", "sheepstick"],
+        ("pudge", Role::Offlane) | ("pudge", Role::Support4) | ("pudge", Role::Mid) | ("pudge", Role::Carry) => &["eternal_shroud", "pipe", "crimson_guard", "aether_lens", "ghost"],
+        _ => return None,
+    })
+}
+
+fn style_situational_fallback(
+    style: BuildStyle,
+    ranged: bool,
+    role: Role,
+) -> &'static [&'static str] {
+    match role {
+        Role::Carry => {
+            if ranged {
+                &["monkey_king_bar", "sphere", "nullifier", "silver_edge", "skadi", "bloodthorn"]
+            } else {
+                match style {
+                    BuildStyle::CarryIllusion => &[
+                        "black_king_bar",
+                        "sphere",
+                        "nullifier",
+                        "abyssal_blade",
+                        "monkey_king_bar",
+                        "bloodthorn",
+                    ],
+                    _ => &[
+                        "monkey_king_bar",
+                        "nullifier",
+                        "sphere",
+                        "silver_edge",
+                        "skadi",
+                        "sange_and_yasha",
+                    ],
+                }
+            }
+        }
+        Role::Mid => match style {
+            BuildStyle::MidMagicCast => &[
+                "sphere",
+                "aeon_disk",
+                "ghost",
+                "shivas_guard",
+                "wind_waker",
+                "lotus_orb",
+            ],
+            _ => &[
+                "sphere",
+                "nullifier",
+                "monkey_king_bar",
+                "silver_edge",
+                "bloodthorn",
+                "shivas_guard",
+            ],
+        },
+        Role::Offlane => &[
+            "lotus_orb",
+            "pipe",
+            "crimson_guard",
+            "heavens_halberd",
+            "eternal_shroud",
+            "blade_mail",
+        ],
+        Role::Support4 => &[
+            "ghost",
+            "lotus_orb",
+            "solar_crest",
+            "spirit_vessel",
+            "cyclone",
+            "pipe",
+        ],
+        Role::Support5 => &[
+            "ghost",
+            "lotus_orb",
+            "pipe",
+            "cyclone",
+            "boots_of_bearing",
+            "holy_locket",
+        ],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2770,13 +3043,32 @@ mod tests {
                 assert!(!resolved.early_items.is_empty(), "empty early for {}", hero.key);
                 assert!(!resolved.mid_items.is_empty(), "empty mid for {}", hero.key);
                 assert!(!resolved.late_items.is_empty(), "empty late for {}", hero.key);
+                assert!(
+                    !resolved.situational_items.is_empty(),
+                    "empty situational for {} ({:?})",
+                    hero.key,
+                    role
+                );
+                for sit in &resolved.situational_items {
+                    assert!(
+                        !resolved.mid_items.contains(sit) && !resolved.late_items.contains(sit),
+                        "duplicate situational item {sit} for {} ({:?})",
+                        hero.key,
+                        role
+                    );
+                }
 
                 let pack = fit_600g_starting_pack(&resolved.start_items, &db);
                 let cost: i32 = pack.iter().map(|k| db.item_cost(k)).sum();
                 assert!(cost <= 600, "{} start pack exceeded 600g ({cost})", hero.key);
 
                 if hero.is_ranged {
-                    for k in resolved.mid_items.iter().chain(resolved.late_items.iter()) {
+                    for k in resolved
+                        .mid_items
+                        .iter()
+                        .chain(resolved.late_items.iter())
+                        .chain(resolved.situational_items.iter())
+                    {
                         assert!(
                             !matches!(k.as_str(), "bfury" | "echo_sabre" | "harpoon" | "abyssal_blade"),
                             "ranged {} should not build melee item {k}",

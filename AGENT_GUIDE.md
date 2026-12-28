@@ -37,16 +37,24 @@ src/
 │   └── mod.rs         # OpenDota API + Steam CDN (WinHttp), кэш в %LOCALAPPDATA%\DotaBuster\cache, иконки
 ├── coach/
 │   ├── mod.rs         # Роли, таймеры карты, RoleAlertPolicy, NotificationDispatch, RoshanTracker, SkillAdvisor, MatchSimulator
-│   ├── heroes.rs      # Встроенный каталог героев Dota 2 (ALL_HEROES), роли, BuildStyle, алиасы поиска (ру/en/сленг)
-│   ├── build.rs       # Стадийные сборки (Start/Early/Mid/Late), 5v5 анализ и контр-предметы
-│   └── draft.rs       # Подбор героев в драфте, контрпики по матчапам, HeroPoolPrefs (%LOCALAPPDATA%\DotaBuster\hero_pool.json)
+│   ├── heroes.rs      # Встроенный каталог 128 героев Dota 2 (ALL_HEROES), роли, BuildStyle, алиасы поиска (ру/en/сленг)
+│   ├── build.rs       # Стадийные сборки (Start/Early/Mid/Late + situational_items), 5v5 анализ и контр-предметы
+│   ├── draft.rs       # Подбор героев в драфте, пул 15 героев на роль, контрпики, HeroPoolPrefs (%LOCALAPPDATA%\DotaBuster\hero_pool.json)
+│   └── wards.rs       # Ролевой советник по вардингу (WardAdvisor) и авто-очистка после установки варда
+├── vision/
+│   └── mod.rs         # Компьютерное зрение по клиентской области Dota 2: топбар, таргет, миникарта, пропавшие враги и варды
 ├── overlay/
-│   └── mod.rs         # Отдельный поток Win32: 3 layered окна (Toast/HUD, Доска тренера, Dock-пилюля), горячие клавиши
+│   └── mod.rs         # Отдельный поток Win32: 5 layered окон (Toast/HUD, Доска тренера, Dock-пилюля, Сборка, Миникарта, Меню)
 ├── audio/
-│   └── mod.rs         # Отдельный поток аудио: PCM WAV сигналы (PlaySoundW) + PowerShell System.Speech TTS
+│   └── mod.rs         # Офлайн-пакеты (Anime/Altushka, 36×2 WAV) + Verhelst-Roelands WSOLA + play_wav_async + System.Speech TTS (Грязнулька)
 └── ui/
-    ├── mod.rs         # DotaBusterApp, LiveCoachCore, worker-поток коуча, все вкладки интерфейса
-    └── visuals.rs     # Векторные иконки, переключатели, слайдеры, превью-карточки, Bento-виджеты
+    ├── mod.rs         # DotaBusterApp, LiveCoachCore, воркер коуча, темы, Аккаунт, вкладки интерфейса и предпрослушивание ползунков
+    └── visuals.rs     # AppTheme (5 палитр), AvatarFrame, NickBadge, BannerBackground, векторные иконки, слайдеры и превью
+assets/
+├── badges/            # 6 PNG-значков у ника (badge_aa/axe/rapier/roshan/void/wk.png)
+└── voice/
+    ├── altushka/      # 36 вшитых WAV-клипов Silero TTS (xenia, 24 kHz mono PCM)
+    └── anime/         # 36 вшитых WAV-клипов Silero TTS (baya, 24 kHz mono PCM)
 ```
 
 ---
@@ -86,8 +94,9 @@ src/
    - Создаёт 3 popup layered-окна и обрабатывает цикл Windows-сообщений (`PeekMessageW` + `WM_HOTKEY`).
 
 6. **Поток аудио (`AudioEngine::new`, `src/audio/mod.rs`)**
-   - При старте генерирует 3 чистых 16-bit PCM WAV-сигнала (`CueTone::{Info, Timing, Warning}`) и воспроизводит их через `winmm::PlaySoundW`.
-   - При выборе режима `Voice` (`AudioMode::Voice`) или прослушивании диктора (`speak_sample`) лениво запускает скрытый фоновый PowerShell-процесс (`CREATE_NO_WINDOW`) с `System.Speech.Synthesis.SpeechSynthesizer` и передаёт команды `__CFG__:<rate>:<volume>:<gender>` и текст в UTF-8 через `stdin`.
+   - Генерирует 3 чистых 16-bit PCM WAV-сигнала (`CueTone::{Info, Timing, Warning}`) и воспроизводит их через `winmm::PlaySoundW`.
+   - Поддерживает 3 диктора `VoiceNarrator`: `Anime` (`baya`, 36 вшитых `24 kHz` WAV в `assets/voice/anime/`), `Altushka` (`xenia`, 36 вшитых `24 kHz` WAV в `assets/voice/altushka/`) и `Gryaznulka` (скрытый фоновый `powershell` процесс с `System.Speech.Synthesis.SpeechSynthesizer`).
+   - Встроенный тайм-стретч `time_stretch_wsola()` (Verhelst–Roelands WSOLA) меняет темп речи в диапазоне `50%–150%` без искажения высоты тона и фазы; сэмплы предпрослушивания в Настройках запускаются неблокирующе через `play_wav_async()` (`SND_ASYNC`) с немедленным прерыванием `stop_wav_playback()`.
 
 ---
 
@@ -125,9 +134,11 @@ src/
   3. `hwnd_dock` (`DotaBusterDockWnd`, `42×118`): кликабельная боковая пилюля без `WS_EX_TRANSPARENT` и с `WM_MOUSEACTIVATE -> MA_NOACTIVATE` — при клике (HUD / Аудио / Доска) не забирает фокус у Dota 2.
 - Поиск целевого окна: `target_viewport_rect()` ищет `FindWindowW("SDL_app", "Dota 2")` (видимое, не свёрнутое окно) или откатывается на разрешение основного экрана.
 
-### 4.5. GUI и кастомные анимации (`src/ui/mod.rs`, `src/ui/visuals.rs`)
+### 4.5. GUI, темы и кастомизация (`src/ui/mod.rs`, `src/ui/visuals.rs`)
 - Вкладки `NavTab`: `Home`, `Meta`, `Draft`, `Overlay`, `Match`, `MyHeroes`, `Settings`, `Account`.
-- Для плавности бокового меню и кнопок используется helper `smooth_anim_t` на базе `unstable_dt` и `ctx.request_repaint()`. Важное правило для боковой панели: фон пунктов всегда рисуется **100% непрозрачным** (от `palette::SIDEBAR_BG` к активному цвету), а левая малиновая дуга рисуется под сдвинутым вправо на `3.2 * t` передним слоем внутри выделенного прямоугольника кнопки — это полностью исключает просвечивание красного при переключении вкладок.
+- 5 цветовых тем `AppTheme` (`CrimsonDark`, `MidnightBlue`, `EmeraldGrove`, `VoidAmethyst`, `ImmortalGold`): переключаются из шапки (`set_active_app_theme` + `apply_visual_style`), все карточки настроек (`pts_setting_card_frame`), бейджи иконок (`pts_setting_icon_badge`), кнопки ролей, превью миникарты/экрана и скроллбары используют `palette::*`.
+- Кастомизация профиля (`account_profile.json` + `account_avatar.png`): загрузка PNG/JPEG фото (`image` с фичей `"jpeg"`), 10 рамок `AvatarFrame`, 9 значков `NickBadge` (часть в `assets/badges/`), 6 фонов `BannerBackground`.
+- Для плавности бокового меню и кнопок используется helper `smooth_anim_t` на базе `unstable_dt` и `ctx.request_repaint()`. Важное правило для боковой панели: фон пунктов всегда рисуется **100% непрозрачным** (от `palette::sidebar_bg()` к активному цвету), а левая дуга `palette::crimson()` рисуется под сдвинутым вправо на `3.2 * t` передним слоем внутри выделенного прямоугольника кнопки.
 - Все векторные иконки (`draw_setting_icon`, `draw_map_legend_icon`, `draw_telegram_icon`, `draw_minimap_showcase_card`, галочка `✓` в `draw_segmented_choices`) отрисовываются напрямую через `egui::Painter` без зависимости от юникодных символов системного шрифта.
 
 ---
@@ -136,16 +147,16 @@ src/
 
 ```powershell
 # Проверка без предупреждений
-cargo check --bin dotabuster
+cargo check --offline --bin dotabuster
 
-# Запуск 21 юнит-теста (1 живой сетевой тест OpenDota отмечен #[ignore])
-cargo test
+# Запуск 35 юнит-тестов (1 живой сетевой тест OpenDota отмечен #[ignore])
+cargo test --offline
 
 # Повторный запуск включая сетевой дымовой тест OpenDota
 cargo test -- --ignored
 
 # Релизная сборка
-cargo build --release
+cargo build --offline --release
 ```
 
 ### Практические советы для агента при правках

@@ -3,26 +3,271 @@ use crate::coach::{MapTimerItem, Role};
 use crate::overlay::OverlayPosition;
 use eframe::egui::{self, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Stroke, Vec2};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum AppTheme {
+    #[default]
+    #[serde(alias = "FrostLight")]
+    CrimsonDark,
+    MidnightBlue,
+    EmeraldGrove,
+    VoidAmethyst,
+    ImmortalGold,
+}
+
+impl AppTheme {
+    pub const ALL: [AppTheme; 5] = [
+        AppTheme::CrimsonDark,
+        AppTheme::MidnightBlue,
+        AppTheme::EmeraldGrove,
+        AppTheme::VoidAmethyst,
+        AppTheme::ImmortalGold,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CrimsonDark => "Багряная",
+            Self::MidnightBlue => "Полночь",
+            Self::EmeraldGrove => "Изумруд",
+            Self::VoidAmethyst => "Пустота",
+            Self::ImmortalGold => "Золото",
+        }
+    }
+
+    pub fn colors(self) -> &'static ThemePalette {
+        &THEMES[self as usize]
+    }
+}
+
+pub struct ThemePalette {
+    pub sidebar_bg: Color32,
+    pub bg: Color32,
+    pub card: Color32,
+    pub card_hero: Color32,
+    pub card_alt: Color32,
+    pub hover: Color32,
+    pub active: Color32,
+    pub press: Color32,
+    pub pill_bg: Color32,
+    pub pill_hover: Color32,
+    pub pill_press: Color32,
+    pub pill_border: Color32,
+    pub track_bg: Color32,
+    pub toggle_on_bg: Color32,
+    pub border: Color32,
+    pub border_accent: Color32,
+    pub text: Color32,
+    pub muted: Color32,
+    pub subtle: Color32,
+    pub accent: Color32,
+    pub accent_hover: Color32,
+    pub accent_press: Color32,
+    pub gold: Color32,
+    pub green: Color32,
+    pub red: Color32,
+    pub blue: Color32,
+}
+
+const THEMES: [ThemePalette; 5] = [
+    // 0: CrimsonDark ("Багряная")
+    ThemePalette {
+        sidebar_bg: Color32::from_rgb(16, 15, 19),
+        bg: Color32::from_rgb(19, 18, 22),
+        card: Color32::from_rgb(26, 24, 30),
+        card_hero: Color32::from_rgb(32, 23, 30),
+        card_alt: Color32::from_rgb(34, 31, 40),
+        hover: Color32::from_rgb(44, 41, 50),
+        active: Color32::from_rgb(42, 40, 44),
+        press: Color32::from_rgb(56, 36, 44),
+        pill_bg: Color32::from_rgb(33, 31, 38),
+        pill_hover: Color32::from_rgb(44, 41, 50),
+        pill_press: Color32::from_rgb(54, 48, 60),
+        pill_border: Color32::from_rgb(52, 48, 60),
+        track_bg: Color32::from_rgb(48, 45, 54),
+        toggle_on_bg: Color32::from_rgb(56, 26, 34),
+        border: Color32::from_rgb(48, 44, 56),
+        border_accent: Color32::from_rgb(138, 48, 68),
+        text: Color32::from_rgb(242, 240, 245),
+        muted: Color32::from_rgb(149, 143, 158),
+        subtle: Color32::from_rgb(104, 98, 114),
+        accent: Color32::from_rgb(224, 70, 94),
+        accent_hover: Color32::from_rgb(240, 86, 110),
+        accent_press: Color32::from_rgb(176, 44, 66),
+        gold: Color32::from_rgb(230, 172, 78),
+        green: Color32::from_rgb(68, 186, 130),
+        red: Color32::from_rgb(224, 84, 96),
+        blue: Color32::from_rgb(85, 164, 232),
+    },
+    // 1: MidnightBlue ("Полночь")
+    ThemePalette {
+        sidebar_bg: Color32::from_rgb(13, 18, 28),
+        bg: Color32::from_rgb(16, 22, 34),
+        card: Color32::from_rgb(22, 30, 45),
+        card_hero: Color32::from_rgb(20, 34, 56),
+        card_alt: Color32::from_rgb(29, 39, 58),
+        hover: Color32::from_rgb(38, 50, 74),
+        active: Color32::from_rgb(34, 46, 68),
+        press: Color32::from_rgb(32, 52, 86),
+        pill_bg: Color32::from_rgb(25, 34, 50),
+        pill_hover: Color32::from_rgb(36, 48, 70),
+        pill_press: Color32::from_rgb(46, 62, 88),
+        pill_border: Color32::from_rgb(46, 62, 90),
+        track_bg: Color32::from_rgb(40, 52, 76),
+        toggle_on_bg: Color32::from_rgb(24, 44, 74),
+        border: Color32::from_rgb(42, 56, 82),
+        border_accent: Color32::from_rgb(64, 128, 214),
+        text: Color32::from_rgb(238, 244, 252),
+        muted: Color32::from_rgb(144, 162, 188),
+        subtle: Color32::from_rgb(96, 116, 144),
+        accent: Color32::from_rgb(74, 152, 246),
+        accent_hover: Color32::from_rgb(96, 168, 254),
+        accent_press: Color32::from_rgb(52, 120, 210),
+        gold: Color32::from_rgb(236, 182, 82),
+        green: Color32::from_rgb(68, 198, 144),
+        red: Color32::from_rgb(232, 92, 104),
+        blue: Color32::from_rgb(98, 178, 252),
+    },
+    // 2: EmeraldGrove ("Изумруд")
+    ThemePalette {
+        sidebar_bg: Color32::from_rgb(13, 21, 19),
+        bg: Color32::from_rgb(16, 25, 22),
+        card: Color32::from_rgb(22, 33, 29),
+        card_hero: Color32::from_rgb(19, 40, 32),
+        card_alt: Color32::from_rgb(29, 43, 38),
+        hover: Color32::from_rgb(36, 54, 47),
+        active: Color32::from_rgb(32, 48, 42),
+        press: Color32::from_rgb(28, 62, 48),
+        pill_bg: Color32::from_rgb(24, 38, 33),
+        pill_hover: Color32::from_rgb(34, 52, 45),
+        pill_press: Color32::from_rgb(42, 64, 55),
+        pill_border: Color32::from_rgb(46, 68, 59),
+        track_bg: Color32::from_rgb(40, 58, 51),
+        toggle_on_bg: Color32::from_rgb(22, 56, 40),
+        border: Color32::from_rgb(42, 62, 54),
+        border_accent: Color32::from_rgb(52, 148, 102),
+        text: Color32::from_rgb(238, 248, 242),
+        muted: Color32::from_rgb(142, 170, 156),
+        subtle: Color32::from_rgb(96, 124, 110),
+        accent: Color32::from_rgb(56, 198, 132),
+        accent_hover: Color32::from_rgb(76, 216, 150),
+        accent_press: Color32::from_rgb(40, 156, 102),
+        gold: Color32::from_rgb(232, 182, 82),
+        green: Color32::from_rgb(78, 210, 146),
+        red: Color32::from_rgb(226, 90, 98),
+        blue: Color32::from_rgb(86, 174, 232),
+    },
+    // 3: VoidAmethyst ("Пустота")
+    ThemePalette {
+        sidebar_bg: Color32::from_rgb(18, 14, 25),
+        bg: Color32::from_rgb(22, 17, 30),
+        card: Color32::from_rgb(29, 23, 39),
+        card_hero: Color32::from_rgb(36, 24, 54),
+        card_alt: Color32::from_rgb(38, 30, 52),
+        hover: Color32::from_rgb(48, 38, 66),
+        active: Color32::from_rgb(44, 34, 60),
+        press: Color32::from_rgb(64, 38, 92),
+        pill_bg: Color32::from_rgb(34, 27, 47),
+        pill_hover: Color32::from_rgb(46, 37, 63),
+        pill_press: Color32::from_rgb(58, 46, 80),
+        pill_border: Color32::from_rgb(58, 46, 80),
+        track_bg: Color32::from_rgb(52, 42, 70),
+        toggle_on_bg: Color32::from_rgb(52, 30, 82),
+        border: Color32::from_rgb(54, 44, 74),
+        border_accent: Color32::from_rgb(132, 82, 216),
+        text: Color32::from_rgb(244, 240, 252),
+        muted: Color32::from_rgb(156, 144, 178),
+        subtle: Color32::from_rgb(108, 96, 132),
+        accent: Color32::from_rgb(168, 104, 252),
+        accent_hover: Color32::from_rgb(186, 126, 255),
+        accent_press: Color32::from_rgb(132, 76, 214),
+        gold: Color32::from_rgb(236, 180, 84),
+        green: Color32::from_rgb(72, 194, 142),
+        red: Color32::from_rgb(234, 88, 114),
+        blue: Color32::from_rgb(112, 166, 248),
+    },
+    // 4: ImmortalGold ("Золото")
+    ThemePalette {
+        sidebar_bg: Color32::from_rgb(19, 17, 15),
+        bg: Color32::from_rgb(23, 20, 18),
+        card: Color32::from_rgb(31, 27, 23),
+        card_hero: Color32::from_rgb(42, 33, 20),
+        card_alt: Color32::from_rgb(41, 36, 30),
+        hover: Color32::from_rgb(52, 45, 37),
+        active: Color32::from_rgb(46, 40, 32),
+        press: Color32::from_rgb(72, 56, 28),
+        pill_bg: Color32::from_rgb(36, 32, 27),
+        pill_hover: Color32::from_rgb(48, 42, 35),
+        pill_press: Color32::from_rgb(60, 52, 42),
+        pill_border: Color32::from_rgb(64, 55, 43),
+        track_bg: Color32::from_rgb(54, 47, 38),
+        toggle_on_bg: Color32::from_rgb(64, 48, 22),
+        border: Color32::from_rgb(62, 54, 42),
+        border_accent: Color32::from_rgb(176, 132, 48),
+        text: Color32::from_rgb(248, 244, 236),
+        muted: Color32::from_rgb(168, 156, 138),
+        subtle: Color32::from_rgb(118, 108, 94),
+        accent: Color32::from_rgb(228, 168, 54),
+        accent_hover: Color32::from_rgb(242, 186, 74),
+        accent_press: Color32::from_rgb(184, 132, 38),
+        gold: Color32::from_rgb(242, 190, 82),
+        green: Color32::from_rgb(78, 192, 134),
+        red: Color32::from_rgb(228, 86, 92),
+        blue: Color32::from_rgb(94, 168, 232),
+    },
+];
+
+static ACTIVE_THEME_IDX: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub fn set_active_app_theme(theme: AppTheme) {
+    ACTIVE_THEME_IDX.store(theme as usize, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[allow(dead_code)]
+pub fn active_app_theme() -> AppTheme {
+    AppTheme::ALL
+        .get(ACTIVE_THEME_IDX.load(std::sync::atomic::Ordering::Relaxed))
+        .copied()
+        .unwrap_or_default()
+}
+
+pub fn active_theme_palette() -> &'static ThemePalette {
+    let idx = ACTIVE_THEME_IDX
+        .load(std::sync::atomic::Ordering::Relaxed)
+        .min(THEMES.len() - 1);
+    &THEMES[idx]
+}
+
 pub mod palette {
+    use super::active_theme_palette;
     use eframe::egui::Color32;
 
-    pub const SIDEBAR_BG: Color32 = Color32::from_rgb(16, 15, 19);
-    pub const BG: Color32 = Color32::from_rgb(19, 18, 22);
-    pub const CARD: Color32 = Color32::from_rgb(26, 24, 30);
-    pub const CARD_HERO: Color32 = Color32::from_rgb(32, 23, 30);
-    pub const CARD_ALT: Color32 = Color32::from_rgb(34, 31, 40);
-    pub const BORDER: Color32 = Color32::from_rgb(48, 44, 56);
-    pub const BORDER_CRIMSON: Color32 = Color32::from_rgb(138, 48, 68);
+    pub fn sidebar_bg() -> Color32 { active_theme_palette().sidebar_bg }
+    pub fn bg() -> Color32 { active_theme_palette().bg }
+    pub fn card() -> Color32 { active_theme_palette().card }
+    pub fn card_hero() -> Color32 { active_theme_palette().card_hero }
+    pub fn card_alt() -> Color32 { active_theme_palette().card_alt }
+    pub fn hover() -> Color32 { active_theme_palette().hover }
+    pub fn active() -> Color32 { active_theme_palette().active }
+    pub fn press() -> Color32 { active_theme_palette().press }
+    pub fn pill_bg() -> Color32 { active_theme_palette().pill_bg }
+    pub fn pill_hover() -> Color32 { active_theme_palette().pill_hover }
+    pub fn pill_press() -> Color32 { active_theme_palette().pill_press }
+    pub fn pill_border() -> Color32 { active_theme_palette().pill_border }
+    pub fn track_bg() -> Color32 { active_theme_palette().track_bg }
+    pub fn toggle_on_bg() -> Color32 { active_theme_palette().toggle_on_bg }
+    pub fn border() -> Color32 { active_theme_palette().border }
+    pub fn border_crimson() -> Color32 { active_theme_palette().border_accent }
 
-    pub const TEXT: Color32 = Color32::from_rgb(242, 240, 245);
-    pub const MUTED: Color32 = Color32::from_rgb(149, 143, 158);
-    pub const SUBTLE: Color32 = Color32::from_rgb(104, 98, 114);
+    pub fn text() -> Color32 { active_theme_palette().text }
+    pub fn muted() -> Color32 { active_theme_palette().muted }
+    pub fn subtle() -> Color32 { active_theme_palette().subtle }
 
-    pub const CRIMSON: Color32 = Color32::from_rgb(224, 70, 94);
-    pub const GOLD: Color32 = Color32::from_rgb(230, 172, 78);
-    pub const GREEN: Color32 = Color32::from_rgb(68, 186, 130);
-    pub const RED: Color32 = Color32::from_rgb(224, 84, 96);
-    pub const BLUE: Color32 = Color32::from_rgb(85, 164, 232);
+    pub fn crimson() -> Color32 { active_theme_palette().accent }
+    pub fn accent_hover() -> Color32 { active_theme_palette().accent_hover }
+    pub fn accent_press() -> Color32 { active_theme_palette().accent_press }
+    pub fn gold() -> Color32 { active_theme_palette().gold }
+    pub fn green() -> Color32 { active_theme_palette().green }
+    pub fn red() -> Color32 { active_theme_palette().red }
+    pub fn blue() -> Color32 { active_theme_palette().blue }
 }
 
 /// Minimal outlined user-account silhouette icon.
@@ -41,33 +286,60 @@ pub fn draw_account_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
 }
 
 pub fn draw_heart_icon(painter: &egui::Painter, c: Pos2, size: f32, filled: bool, color: Color32) {
-    let r = size * 0.25;
+    let s = size;
     if filled {
-        painter.circle_filled(Pos2::new(c.x - r, c.y - r * 0.45), r, color);
-        painter.circle_filled(Pos2::new(c.x + r, c.y - r * 0.45), r, color);
+        // Two tangent circles + convex bottom diamond wedge -> completely smooth, zero degenerate edges
+        let r = s * 0.245;
+        let lobe_x = s * 0.21;
+        let lobe_y = -s * 0.13;
+        let left_c = Pos2::new(c.x - lobe_x, c.y + lobe_y);
+        let right_c = Pos2::new(c.x + lobe_x, c.y + lobe_y);
+        painter.circle_filled(left_c, r, color);
+        painter.circle_filled(right_c, r, color);
         painter.add(egui::Shape::convex_polygon(
             vec![
-                Pos2::new(c.x - r * 1.92, c.y - r * 0.05),
-                Pos2::new(c.x + r * 1.92, c.y - r * 0.05),
-                Pos2::new(c.x, c.y + r * 2.15),
+                Pos2::new(c.x - s * 0.435, c.y - s * 0.02),
+                Pos2::new(c.x, c.y - s * 0.20),
+                Pos2::new(c.x + s * 0.435, c.y - s * 0.02),
+                Pos2::new(c.x, c.y + s * 0.43),
             ],
             color,
             Stroke::NONE,
         ));
+        let shine = Color32::from_rgba_unmultiplied(255, 226, 234, 125);
+        painter.circle_filled(Pos2::new(c.x - s * 0.23, c.y - s * 0.16), s * 0.07, shine);
     } else {
-        let s = Stroke::new(1.4_f32, color);
+        let st = Stroke::new(1.4_f32, color);
         let pts = vec![
-            Pos2::new(c.x, c.y + r * 2.0),
-            Pos2::new(c.x - r * 1.9, c.y - r * 0.1),
-            Pos2::new(c.x - r * 1.8, c.y - r * 1.15),
-            Pos2::new(c.x - r * 0.8, c.y - r * 1.55),
-            Pos2::new(c.x, c.y - r * 0.7),
-            Pos2::new(c.x + r * 0.8, c.y - r * 1.55),
-            Pos2::new(c.x + r * 1.8, c.y - r * 1.15),
-            Pos2::new(c.x + r * 1.9, c.y - r * 0.1),
+            Pos2::new(c.x, c.y + s * 0.42),
+            Pos2::new(c.x - s * 0.44, c.y - s * 0.02),
+            Pos2::new(c.x - s * 0.42, c.y - s * 0.24),
+            Pos2::new(c.x - s * 0.20, c.y - s * 0.36),
+            Pos2::new(c.x, c.y - s * 0.16),
+            Pos2::new(c.x + s * 0.20, c.y - s * 0.36),
+            Pos2::new(c.x + s * 0.42, c.y - s * 0.24),
+            Pos2::new(c.x + s * 0.44, c.y - s * 0.02),
         ];
-        painter.add(egui::Shape::closed_line(pts, s));
+        painter.add(egui::Shape::closed_line(pts, st));
     }
+}
+
+pub fn draw_chevron_icon(painter: &egui::Painter, c: Pos2, down: bool, color: Color32) {
+    let st = Stroke::new(1.4_f32, color);
+    let pts = if down {
+        vec![
+            Pos2::new(c.x - 3.6, c.y - 1.6),
+            Pos2::new(c.x, c.y + 2.0),
+            Pos2::new(c.x + 3.6, c.y - 1.6),
+        ]
+    } else {
+        vec![
+            Pos2::new(c.x - 1.6, c.y - 3.6),
+            Pos2::new(c.x + 2.0, c.y),
+            Pos2::new(c.x - 1.6, c.y + 3.6),
+        ]
+    };
+    painter.add(egui::Shape::line(pts, st));
 }
 
 pub fn draw_ban_icon(painter: &egui::Painter, c: Pos2, r: f32, color: Color32) {
@@ -77,6 +349,7 @@ pub fn draw_ban_icon(painter: &egui::Painter, c: Pos2, r: f32, color: Color32) {
     painter.line_segment([Pos2::new(c.x - d, c.y - d), Pos2::new(c.x + d, c.y + d)], s);
 }
 
+#[allow(dead_code)]
 pub fn draw_palette_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
     let s = Stroke::new(1.4_f32, color);
     painter.circle_stroke(c, 6.2, s);
@@ -120,39 +393,1204 @@ pub enum MapMarkerKind {
     GankTarget,
 }
 
-/// Real Telegram paper-plane dart vector icon (Screenshot #12).
-pub fn draw_telegram_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
-    // Main outer wing triangle tilted toward upper-right
-    painter.add(egui::Shape::convex_polygon(
-        vec![
-            Pos2::new(c.x + 6.4, c.y - 5.2),
-            Pos2::new(c.x - 6.6, c.y - 0.3),
-            Pos2::new(c.x - 1.5, c.y + 1.6),
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum AvatarFrame {
+    #[serde(alias = "Divine", alias = "Classic", alias = "Crimson")]
+    Crystal,
+    Gleam,
+    #[serde(alias = "Frost")]
+    Frostbite,
+    #[serde(alias = "Arcana")]
+    Blizzard,
+    Dire,
+    Radiant,
+    #[serde(alias = "Void")]
+    Starfall,
+    #[serde(alias = "Phantom")]
+    Vortex,
+    #[default]
+    #[serde(alias = "Titan")]
+    FrozenThrone,
+    #[serde(alias = "Immortal")]
+    Aegis,
+}
+
+impl AvatarFrame {
+    pub const ALL: [AvatarFrame; 10] = [
+        AvatarFrame::Crystal,
+        AvatarFrame::Gleam,
+        AvatarFrame::Frostbite,
+        AvatarFrame::Blizzard,
+        AvatarFrame::Dire,
+        AvatarFrame::Radiant,
+        AvatarFrame::Starfall,
+        AvatarFrame::Vortex,
+        AvatarFrame::FrozenThrone,
+        AvatarFrame::Aegis,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Crystal => "Кристалл",
+            Self::Gleam => "Блеск",
+            Self::Frostbite => "Иней",
+            Self::Blizzard => "Метелица",
+            Self::Dire => "Силы Тьмы",
+            Self::Radiant => "Силы Света",
+            Self::Starfall => "Звездопад",
+            Self::Vortex => "Вихрь",
+            Self::FrozenThrone => "Ледяной трон",
+            Self::Aegis => "Эгида",
+        }
+    }
+
+    pub fn accent_color(self) -> Color32 {
+        match self {
+            Self::Crystal => Color32::from_rgb(76, 152, 248),
+            Self::Gleam => Color32::from_rgb(228, 174, 86),
+            Self::Frostbite => Color32::from_rgb(148, 198, 226),
+            Self::Blizzard => Color32::from_rgb(138, 224, 255),
+            Self::Dire => Color32::from_rgb(236, 92, 54),
+            Self::Radiant => Color32::from_rgb(112, 212, 134),
+            Self::Starfall => Color32::from_rgb(246, 206, 118),
+            Self::Vortex => Color32::from_rgb(74, 226, 206),
+            Self::FrozenThrone => Color32::from_rgb(122, 212, 255),
+            Self::Aegis => Color32::from_rgb(222, 170, 82),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum NickBadge {
+    #[default]
+    DoubleDamage,
+    TownPortal,
+    Winter,
+    Roshan,
+    Axe,
+    AncientApparition,
+    WraithKing,
+    FacelessVoid,
+    DivineRapier,
+}
+
+impl NickBadge {
+    pub const ALL: [NickBadge; 9] = [
+        NickBadge::DoubleDamage,
+        NickBadge::TownPortal,
+        NickBadge::Winter,
+        NickBadge::Roshan,
+        NickBadge::Axe,
+        NickBadge::AncientApparition,
+        NickBadge::WraithKing,
+        NickBadge::FacelessVoid,
+        NickBadge::DivineRapier,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DoubleDamage => "Двойной урон",
+            Self::TownPortal => "Телепорт",
+            Self::Winter => "Зима",
+            Self::Roshan => "Рошан",
+            Self::Axe => "Axe",
+            Self::AncientApparition => "Ancient Apparition",
+            Self::WraithKing => "Wraith King",
+            Self::FacelessVoid => "Faceless Void",
+            Self::DivineRapier => "Рапира",
+        }
+    }
+
+    pub fn accent_color(self) -> Color32 {
+        match self {
+            Self::DoubleDamage => Color32::from_rgb(82, 182, 255),
+            Self::TownPortal => Color32::from_rgb(110, 198, 240),
+            Self::Winter => Color32::from_rgb(138, 212, 246),
+            Self::Roshan => Color32::from_rgb(224, 172, 92),
+            Self::Axe => Color32::from_rgb(224, 72, 68),
+            Self::AncientApparition => Color32::from_rgb(156, 224, 252),
+            Self::WraithKing => Color32::from_rgb(82, 212, 148),
+            Self::FacelessVoid => Color32::from_rgb(168, 108, 232),
+            Self::DivineRapier => Color32::from_rgb(246, 192, 74),
+        }
+    }
+}
+
+pub fn build_nick_badge_texture(ctx: &egui::Context, badge: NickBadge) -> egui::TextureHandle {
+    const BADGE_ROSHAN_PNG: &[u8] = include_bytes!("../../assets/badges/badge_roshan.png");
+    const BADGE_AXE_PNG: &[u8] = include_bytes!("../../assets/badges/badge_axe.png");
+    const BADGE_AA_PNG: &[u8] = include_bytes!("../../assets/badges/badge_aa.png");
+    const BADGE_WK_PNG: &[u8] = include_bytes!("../../assets/badges/badge_wk.png");
+    const BADGE_VOID_PNG: &[u8] = include_bytes!("../../assets/badges/badge_void.png");
+    const BADGE_RAPIER_PNG: &[u8] = include_bytes!("../../assets/badges/badge_rapier.png");
+
+    let embedded_png = match badge {
+        NickBadge::Roshan => Some(BADGE_ROSHAN_PNG),
+        NickBadge::Axe => Some(BADGE_AXE_PNG),
+        NickBadge::AncientApparition => Some(BADGE_AA_PNG),
+        NickBadge::WraithKing => Some(BADGE_WK_PNG),
+        NickBadge::FacelessVoid => Some(BADGE_VOID_PNG),
+        NickBadge::DivineRapier => Some(BADGE_RAPIER_PNG),
+        _ => None,
+    };
+
+    if let Some(bytes) = embedded_png {
+        if let Ok(dyn_img) = image::load_from_memory(bytes) {
+            let rgba = dyn_img.into_rgba8();
+            let (w, h) = rgba.dimensions();
+            let cimg = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw());
+            return ctx.load_texture(
+                format!("nick_badge_png_{}", badge.label()),
+                cimg,
+                egui::TextureOptions::LINEAR,
+            );
+        }
+    }
+
+    // High-detail 24x24 pixel-art sprites for Double Damage, Town Portal, and Winter
+    let rows: [&str; 24] = match badge {
+        NickBadge::DoubleDamage => [
+            "..........kk............",
+            ".........kCCk...........",
+            "........kCWWCk....sk....",
+            "........kCWWBk...kCCk...",
+            "........kCBWBk..kCWWk...",
+            "....sk..kBBWBk..kCBbk...",
+            "...kCCk.kBBBbk..kBBbk...",
+            "..kCWWk.kBBbbk.kBBbdk...",
+            "..kCBWBkkBBbdk.kBbbdk...",
+            "..kBBBBkDBbbdkkBbddk....",
+            "...kBBBddBdddkDBddk.c...",
+            "s..kDBBddDdddDBddk......",
+            "...kDDBdddddddddk.......",
+            "....kDDdddddddddk.......",
+            "....kDDddddddDddk..c....",
+            ".....kddDdddDddk........",
+            ".....kddddDdddk.........",
+            "......kdddddddk.........",
+            ".......kdddddk..........",
+            "......sk.kkk..sk........",
+            ".....kck.....kck........",
+            "......k.......k.........",
+            "........................",
+            "........................",
         ],
-        color,
-        Stroke::NONE,
-    ));
-    painter.add(egui::Shape::convex_polygon(
-        vec![
-            Pos2::new(c.x + 6.4, c.y - 5.2),
-            Pos2::new(c.x + 3.2, c.y + 5.6),
-            Pos2::new(c.x - 1.4, c.y + 1.6),
+        NickBadge::TownPortal => [
+            "........................",
+            ".......kkkkkkkkkk.......",
+            "......kBBBBBBBBBBk......",
+            ".....kBBBBddddBBBBk.....",
+            ".....kBBBdKKKKdBBBk.....",
+            ".....kBBdKKBBKKdBBk.....",
+            ".....kBBdKBBBBKdBBk.....",
+            ".....kBBBdKBBKdBBBk.....",
+            "......kBBdKKKdBBBk......",
+            "......kBBBddddBBk.......",
+            "......kBBBBBBBBk........",
+            ".....kBBBBBBBBdk........",
+            "....kBBBBBBBBdk.........",
+            "....kBBBBBBBdk..........",
+            "....kBBdddddk...........",
+            "...kcCkkkkkkCck.........",
+            "..kCCCccccccCCCk........",
+            ".kCCWWWWCCWWWWCCk.......",
+            ".kCCCCCCCCCCCCCCk.......",
+            "..kbCCCCCCCCCCbk........",
+            "...kbbbbbbbbbbk.........",
+            ".....kkkkkkkk...........",
+            "........................",
+            "........................",
         ],
-        color,
-        Stroke::NONE,
-    ));
-    // Inner paper fold crease line
-    painter.line_segment(
-        [Pos2::new(c.x + 5.2, c.y - 4.2), Pos2::new(c.x - 1.4, c.y + 1.6)],
-        Stroke::new(1.15_f32, palette::CARD_ALT),
+        NickBadge::Winter | _ => [
+            "....kk............kk....",
+            "...kSSk..........kSSk...",
+            "...kGGk..........kGGk...",
+            "..kSGGgk........kgGGSk..",
+            "..kGGggk..kkkk..kggGGk..",
+            "..kGGgkdCCWWWWCCdkgGGk..",
+            "..kGGgkCCWWWWWWCCkgGGk..",
+            "..kSGgkCWWBBBBWWCkgGSk..",
+            "...kGgkCBBCCCCBBCkgGk...",
+            "...kGgkBBBBBBBBBBkgGk...",
+            "....kgkdBBBBBBBBdkgk....",
+            "....kGgkdBBddBBdkgGk....",
+            "....kGGgkddddddkgGGk....",
+            ".....kGGkkkkkkkkGGk.....",
+            "......kGGGGGGGGGGk......",
+            ".......kGGGGGGGGk.......",
+            ".......kggGGGGggk.......",
+            "........kggGGggk........",
+            ".........kSSSSk.........",
+            ".........kggggk.........",
+            "..........kkkk..........",
+            "........................",
+            "........................",
+            "........................",
+        ],
+    };
+
+    let color_of = |ch: u8, badge: NickBadge| -> Color32 {
+        match (badge, ch) {
+            (_, b'.') => Color32::TRANSPARENT,
+            (_, b'k') => Color32::from_rgb(16, 20, 30),
+            (_, b'K') => Color32::from_rgb(56, 42, 32),
+            (_, b'W') => Color32::from_rgb(240, 250, 255),
+            (NickBadge::DoubleDamage, b'C') => Color32::from_rgb(162, 234, 255),
+            (NickBadge::DoubleDamage, b'c') => Color32::from_rgb(118, 212, 255),
+            (NickBadge::DoubleDamage, b's') => Color32::from_rgb(92, 194, 255),
+            (NickBadge::DoubleDamage, b'B') => Color32::from_rgb(64, 158, 252),
+            (NickBadge::DoubleDamage, b'b') => Color32::from_rgb(36, 118, 224),
+            (NickBadge::DoubleDamage, b'D') => Color32::from_rgb(24, 82, 184),
+            (NickBadge::DoubleDamage, b'd') => Color32::from_rgb(16, 52, 128),
+
+            (NickBadge::TownPortal, b'B') => Color32::from_rgb(226, 200, 154),
+            (NickBadge::TownPortal, b'd') => Color32::from_rgb(138, 112, 78),
+            (NickBadge::TownPortal, b'C') => Color32::from_rgb(86, 192, 242),
+            (NickBadge::TownPortal, b'c') => Color32::from_rgb(56, 148, 212),
+            (NickBadge::TownPortal, b'b') => Color32::from_rgb(30, 88, 148),
+
+            (_, b'S') => Color32::from_rgb(208, 220, 234),
+            (_, b'G') => Color32::from_rgb(136, 150, 166),
+            (_, b'g') => Color32::from_rgb(82, 94, 110),
+            (_, b'C') => Color32::from_rgb(154, 228, 255),
+            (_, b'B') => Color32::from_rgb(66, 156, 234),
+            (_, b'd') => Color32::from_rgb(38, 96, 168),
+            _ => Color32::TRANSPARENT,
+        }
+    };
+
+    let mut rgba = Vec::with_capacity(24 * 24 * 4);
+    for row in rows {
+        let bytes = row.as_bytes();
+        for x in 0..24 {
+            let b = bytes.get(x).copied().unwrap_or(b'.');
+            let c = color_of(b, badge);
+            rgba.extend_from_slice(&[c.r(), c.g(), c.b(), c.a()]);
+        }
+    }
+    let img = egui::ColorImage::from_rgba_unmultiplied([24, 24], &rgba);
+    ctx.load_texture(
+        format!("nick_badge_24_{}", badge.label()),
+        img,
+        egui::TextureOptions::NEAREST,
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum BannerBackground {
+    #[default]
+    Cobalt,
+    Crimson,
+    DireForge,
+    RadiantForest,
+    ArcanaNebula,
+    ImmortalGold,
+}
+
+impl BannerBackground {
+    pub const ALL: [BannerBackground; 6] = [
+        BannerBackground::Cobalt,
+        BannerBackground::Crimson,
+        BannerBackground::DireForge,
+        BannerBackground::RadiantForest,
+        BannerBackground::ArcanaNebula,
+        BannerBackground::ImmortalGold,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cobalt => "Кобальт",
+            Self::Crimson => "Алая дымка",
+            Self::DireForge => "Тьма",
+            Self::RadiantForest => "Свет",
+            Self::ArcanaNebula => "Туманность",
+            Self::ImmortalGold => "Триумф",
+        }
+    }
+
+    pub fn colors(self) -> (Color32, Color32, Color32, Color32) {
+        // (left, right, accent_glow, border)
+        match self {
+            Self::Cobalt => (
+                Color32::from_rgb(18, 26, 40),
+                Color32::from_rgb(24, 34, 52),
+                Color32::from_rgb(66, 128, 212),
+                Color32::from_rgb(56, 76, 102),
+            ),
+            Self::Crimson => (
+                Color32::from_rgb(38, 16, 24),
+                Color32::from_rgb(20, 17, 24),
+                Color32::from_rgb(224, 66, 94),
+                Color32::from_rgb(122, 46, 66),
+            ),
+            Self::DireForge => (
+                Color32::from_rgb(36, 18, 14),
+                Color32::from_rgb(22, 16, 20),
+                Color32::from_rgb(242, 114, 52),
+                Color32::from_rgb(126, 62, 40),
+            ),
+            Self::RadiantForest => (
+                Color32::from_rgb(14, 34, 28),
+                Color32::from_rgb(18, 24, 32),
+                Color32::from_rgb(64, 204, 140),
+                Color32::from_rgb(46, 104, 82),
+            ),
+            Self::ArcanaNebula => (
+                Color32::from_rgb(24, 18, 46),
+                Color32::from_rgb(15, 30, 44),
+                Color32::from_rgb(146, 108, 255),
+                Color32::from_rgb(86, 72, 144),
+            ),
+            Self::ImmortalGold => (
+                Color32::from_rgb(36, 28, 16),
+                Color32::from_rgb(22, 20, 26),
+                Color32::from_rgb(238, 186, 72),
+                Color32::from_rgb(128, 98, 46),
+            ),
+        }
+    }
+}
+
+pub fn build_banner_bg_shape(
+    rect: Rect,
+    corner_r: f32,
+    theme: BannerBackground,
+    time_sec: f64,
+    _hovered: bool,
+) -> egui::Shape {
+    let t = time_sec as f32;
+    let (c_left, c_right, glow, _) = theme.colors();
+    let cols = 20usize;
+    let rows = 6usize;
+    let mut mesh = egui::epaint::Mesh::default();
+    let hw = rect.width() * 0.5;
+    let hh = rect.height() * 0.5;
+    let cr = corner_r.min(hw).min(hh);
+    let glow_cx = 0.22 + 0.06 * (t * 0.65).sin();
+
+    for ry in 0..=rows {
+        let v = ry as f32 / rows as f32;
+        let y = rect.top() + v * rect.height();
+        for rx in 0..=cols {
+            let u = rx as f32 / cols as f32;
+            let x = rect.left() + u * rect.width();
+
+            // Base horizontal gradient + moving soft highlight bloom
+            let mut r = egui::lerp(c_left.r() as f32..=c_right.r() as f32, u);
+            let mut g = egui::lerp(c_left.g() as f32..=c_right.g() as f32, u);
+            let mut b = egui::lerp(c_left.b() as f32..=c_right.b() as f32, u);
+
+            let dx = (u - glow_cx) * 1.4;
+            let dy = (v - 0.5) * 1.1;
+            let bloom = (1.0 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0).powi(2) * 0.28;
+            r = (r + (glow.r() as f32 - r) * bloom).clamp(0.0, 255.0);
+            g = (g + (glow.g() as f32 - g) * bloom).clamp(0.0, 255.0);
+            b = (b + (glow.b() as f32 - b) * bloom).clamp(0.0, 255.0);
+
+            // Exact rounded-rect SDF coverage so gradient respects corner radius cleanly
+            let sdx = (x - rect.center().x).abs() - (hw - cr);
+            let sdy = (y - rect.center().y).abs() - (hh - cr);
+            let dist = sdx.max(0.0).hypot(sdy.max(0.0)) + sdx.max(sdy).min(0.0) - cr;
+            let alpha = ((0.6 - dist).clamp(0.0, 1.0) * 255.0).round() as u8;
+
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: Pos2::new(x, y),
+                uv: Pos2::ZERO,
+                color: Color32::from_rgba_unmultiplied(r as u8, g as u8, b as u8, alpha),
+            });
+        }
+    }
+
+    let stride = (cols + 1) as u32;
+    for ry in 0..(rows as u32) {
+        for rx in 0..(cols as u32) {
+            let i0 = ry * stride + rx;
+            let i1 = i0 + 1;
+            let i2 = i0 + stride;
+            let i3 = i2 + 1;
+            mesh.indices.extend_from_slice(&[i0, i1, i3, i0, i3, i2]);
+        }
+    }
+
+    let mut out = vec![egui::Shape::mesh(mesh)];
+
+    // Subtle animated atmospheric particles safely inset inside rounded rect
+    let inner = rect.shrink(12.0);
+    if inner.width() > 24.0 && inner.height() > 12.0 {
+        for i in 0..7 {
+            let fi = i as f32;
+            let fx = ((0.14 + fi * 0.13 + (t * (0.015 + fi * 0.003)).fract()) % 0.92 + 0.04)
+                * inner.width();
+            let fy_wave = 0.5 + 0.36 * (t * (0.7 + fi * 0.17) + fi * 1.9).sin();
+            let fy = fy_wave * inner.height();
+            let p_alpha = ((0.35 + 0.30 * (t * 1.6 + fi).sin()) * 90.0).round() as u8;
+            let pr = 1.4 + (i % 3) as f32 * 0.6;
+            out.push(egui::Shape::circle_filled(
+                Pos2::new(inner.left() + fx, inner.top() + fy),
+                pr,
+                Color32::from_rgba_unmultiplied(glow.r(), glow.g(), glow.b(), p_alpha),
+            ));
+        }
+    }
+
+    egui::Shape::Vec(out)
+}
+
+pub fn draw_camera_icon(painter: &egui::Painter, c: Pos2, size: f32, color: Color32) {
+    let w = size;
+    let h = size * 0.72;
+    let body = Rect::from_center_size(Pos2::new(c.x, c.y + size * 0.06), Vec2::new(w, h));
+    painter.rect_stroke(
+        body,
+        CornerRadius::same((size * 0.16).round() as u8),
+        Stroke::new(1.5_f32, color),
+        egui::StrokeKind::Inside,
     );
+    // Top viewfinder bump
+    let top = vec![
+        Pos2::new(c.x - w * 0.24, body.top()),
+        Pos2::new(c.x - w * 0.14, body.top() - h * 0.24),
+        Pos2::new(c.x + w * 0.14, body.top() - h * 0.24),
+        Pos2::new(c.x + w * 0.24, body.top()),
+    ];
+    painter.add(egui::Shape::line(top, Stroke::new(1.4_f32, color)));
+    painter.circle_stroke(body.center(), h * 0.27, Stroke::new(1.4_f32, color));
+}
+
+fn pt_on(c: Pos2, ang: f32, r: f32) -> Pos2 {
+    Pos2::new(c.x + ang.cos() * r, c.y + ang.sin() * r)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_faceted_crystal(
+    painter: &egui::Painter,
+    base: Pos2,
+    angle: f32,
+    len: f32,
+    half_w: f32,
+    dark_c: Color32,
+    mid_c: Color32,
+    hi_c: Color32,
+) {
+    let dir = Vec2::new(angle.cos(), angle.sin());
+    let perp = Vec2::new(-dir.y, dir.x);
+    let tip = base + dir * len;
+    let mid_spine = base + dir * (len * 0.45);
+    let left = base + dir * (len * 0.18) - perp * half_w;
+    let right = base + dir * (len * 0.18) + perp * half_w;
+    painter.add(egui::Shape::convex_polygon(
+        vec![base, left, tip, mid_spine],
+        hi_c,
+        Stroke::new(0.7_f32, dark_c),
+    ));
+    painter.add(egui::Shape::convex_polygon(
+        vec![base, mid_spine, tip, right],
+        mid_c,
+        Stroke::new(0.7_f32, dark_c),
+    ));
+}
+
+fn draw_diamond_gem(
+    painter: &egui::Painter,
+    c: Pos2,
+    rx: f32,
+    ry: f32,
+    outer_col: Color32,
+    inner_col: Color32,
+    rim_col: Color32,
+) {
     painter.add(egui::Shape::convex_polygon(
         vec![
-            Pos2::new(c.x - 1.4, c.y + 1.6),
-            Pos2::new(c.x - 1.0, c.y + 4.8),
-            Pos2::new(c.x + 0.9, c.y + 3.1),
+            Pos2::new(c.x, c.y - ry),
+            Pos2::new(c.x + rx, c.y),
+            Pos2::new(c.x, c.y + ry),
+            Pos2::new(c.x - rx, c.y),
         ],
-        Color32::from_rgb(138, 134, 148),
+        outer_col,
+        Stroke::new(0.8_f32, rim_col),
+    ));
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(c.x, c.y - ry * 0.55),
+            Pos2::new(c.x + rx * 0.55, c.y),
+            Pos2::new(c.x, c.y + ry * 0.55),
+            Pos2::new(c.x - rx * 0.55, c.y),
+        ],
+        inner_col,
+        Stroke::NONE,
+    ));
+}
+
+fn draw_laurel_leaf(
+    painter: &egui::Painter,
+    c: Pos2,
+    tangent_ang: f32,
+    len: f32,
+    half_w: f32,
+    dark_c: Color32,
+    mid_c: Color32,
+    hi_c: Color32,
+) {
+    let dir = Vec2::new(tangent_ang.cos(), tangent_ang.sin());
+    let n = Vec2::new(-dir.y, dir.x);
+    let p0 = c - dir * (len * 0.45);
+    let p1 = c + n * half_w;
+    let p2 = c + dir * (len * 0.65);
+    let p3 = c - n * half_w;
+    painter.add(egui::Shape::convex_polygon(
+        vec![p0, p1, p2, p3],
+        mid_c,
+        Stroke::new(0.75_f32, dark_c),
+    ));
+    painter.line_segment([p0, p2], Stroke::new(0.75_f32, hi_c));
+}
+
+fn draw_four_point_star(painter: &egui::Painter, c: Pos2, r: f32, color: Color32) {
+    let hw = (r * 0.28).max(0.8);
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(c.x, c.y - r),
+            Pos2::new(c.x + hw, c.y),
+            Pos2::new(c.x, c.y + r),
+            Pos2::new(c.x - hw, c.y),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(c.x - r, c.y),
+            Pos2::new(c.x, c.y + hw),
+            Pos2::new(c.x + r, c.y),
+            Pos2::new(c.x, c.y - hw),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_swirl_arc(
+    painter: &egui::Painter,
+    c: Pos2,
+    r0: f32,
+    r1: f32,
+    a0: f32,
+    sweep: f32,
+    steps: usize,
+    head_w: f32,
+    head_c: Color32,
+    tail_c: Color32,
+) {
+    for i in 0..steps {
+        let f0 = i as f32 / steps as f32;
+        let f1 = (i + 1) as f32 / steps as f32;
+        let rad0 = egui::lerp(r0..=r1, f0);
+        let rad1 = egui::lerp(r0..=r1, f1);
+        let ang0 = a0 + sweep * f0;
+        let ang1 = a0 + sweep * f1;
+        let w = (head_w * (1.0 - f0 * 0.85)).max(0.6);
+        let r = egui::lerp(head_c.r() as f32..=tail_c.r() as f32, f0) as u8;
+        let g = egui::lerp(head_c.g() as f32..=tail_c.g() as f32, f0) as u8;
+        let b = egui::lerp(head_c.b() as f32..=tail_c.b() as f32, f0) as u8;
+        let a = ((head_c.a() as f32) * (1.0 - f0 * 0.90)).round() as u8;
+        painter.line_segment(
+            [pt_on(c, ang0, rad0), pt_on(c, ang1, rad1)],
+            Stroke::new(w, Color32::from_rgba_unmultiplied(r, g, b, a)),
+        );
+    }
+}
+
+fn draw_beveled_metal_ring(
+    painter: &egui::Painter,
+    c: Pos2,
+    radius: f32,
+    shadow: Color32,
+    mid: Color32,
+    hi: Color32,
+    glint_ang: f32,
+    glint_col: Color32,
+) {
+    let s = (radius / 22.0).clamp(0.65, 1.3);
+    painter.circle_stroke(c, radius + 2.1 * s, Stroke::new(3.2 * s, shadow));
+    painter.circle_stroke(c, radius + 1.5 * s, Stroke::new(2.2 * s, mid));
+    painter.circle_stroke(c, radius + 0.3 * s, Stroke::new(1.0 * s, hi));
+    // Traveling specular metallic sheen along ring
+    draw_swirl_arc(
+        painter,
+        c,
+        radius + 1.6 * s,
+        radius + 1.6 * s,
+        glint_ang,
+        1.15,
+        8,
+        1.8 * s,
+        glint_col,
+        mid,
+    );
+    draw_swirl_arc(
+        painter,
+        c,
+        radius + 1.6 * s,
+        radius + 1.6 * s,
+        glint_ang + std::f32::consts::PI,
+        1.0,
+        8,
+        1.6 * s,
+        glint_col,
+        mid,
+    );
+}
+
+pub fn draw_profile_avatar(
+    painter: &egui::Painter,
+    c: Pos2,
+    radius: f32,
+    frame: Option<AvatarFrame>,
+    photo_tex: Option<&egui::TextureHandle>,
+    hover_t: f32,
+    time_sec: f64,
+) {
+    let t = time_sec as f32;
+    let s = (radius / 22.0).clamp(0.65, 1.3);
+    let pulse = 0.5 + 0.5 * (t * 2.2).sin();
+
+    // 1. Frame animated outer aura halo (only when frame is equipped)
+    if let Some(f) = frame {
+        let halo_col = match f {
+            AvatarFrame::Crystal => Color32::from_rgba_unmultiplied(64, 148, 248, (22.0 + 24.0 * pulse) as u8),
+            AvatarFrame::Gleam => Color32::from_rgba_unmultiplied(228, 174, 82, (20.0 + 22.0 * pulse) as u8),
+            AvatarFrame::Frostbite => Color32::from_rgba_unmultiplied(142, 206, 236, (20.0 + 20.0 * pulse) as u8),
+            AvatarFrame::Blizzard => Color32::from_rgba_unmultiplied(128, 218, 255, (24.0 + 26.0 * pulse) as u8),
+            AvatarFrame::Dire => Color32::from_rgba_unmultiplied(232, 78, 42, (26.0 + 28.0 * pulse) as u8),
+            AvatarFrame::Radiant => Color32::from_rgba_unmultiplied(102, 208, 128, (22.0 + 24.0 * pulse) as u8),
+            AvatarFrame::Starfall => Color32::from_rgba_unmultiplied(244, 198, 96, (22.0 + 24.0 * pulse) as u8),
+            AvatarFrame::Vortex => Color32::from_rgba_unmultiplied(64, 224, 202, (24.0 + 26.0 * pulse) as u8),
+            AvatarFrame::FrozenThrone => Color32::from_rgba_unmultiplied(104, 208, 255, (28.0 + 28.0 * pulse) as u8),
+            AvatarFrame::Aegis => Color32::from_rgba_unmultiplied(222, 168, 72, (24.0 + 24.0 * pulse) as u8),
+        };
+        painter.circle_filled(c, radius + (5.8 + 1.5 * pulse) * s, halo_col);
+    }
+
+    // 2. Interior: uploaded circular photo or crisp "A" monogram
+    painter.circle_filled(c, radius, Color32::from_rgb(48, 50, 58));
+    if let Some(tex) = photo_tex {
+        let img_rect = Rect::from_center_size(c, Vec2::splat(radius * 2.0));
+        painter.image(
+            tex.id(),
+            img_rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else {
+        painter.text(
+            c,
+            egui::Align2::CENTER_CENTER,
+            "A",
+            FontId::new((radius * 0.80).max(11.0), egui::FontFamily::Proportional),
+            palette::text(),
+        );
+    }
+
+    // 3. Hover photo-upload prompt overlay inside the avatar circle (behind outer 3D frame)
+    if hover_t > 0.02 {
+        let mask_a = (196.0 * hover_t).round() as u8;
+        let fg_a = (248.0 * hover_t).round() as u8;
+        painter.circle_filled(c, radius - 0.5, Color32::from_rgba_unmultiplied(14, 15, 22, mask_a));
+        let fg = Color32::from_rgba_unmultiplied(245, 244, 252, fg_a);
+        draw_camera_icon(painter, Pos2::new(c.x, c.y - radius * 0.16), radius * 0.64, fg);
+        if radius >= 20.0 {
+            painter.text(
+                Pos2::new(c.x, c.y + radius * 0.36),
+                egui::Align2::CENTER_CENTER,
+                "Фото",
+                FontId::new((radius * 0.34).clamp(8.5, 11.0), egui::FontFamily::Proportional),
+                fg,
+            );
+        }
+    }
+
+    // 4. Sculpted ornate animated Dota-themed ring frames (or clean subtle hairline if removed)
+    let Some(frame) = frame else {
+        painter.circle_stroke(c, radius, Stroke::new(1.0_f32, palette::border()));
+        return;
+    };
+    match frame {
+        AvatarFrame::Crystal => {
+            draw_beveled_metal_ring(
+                painter,
+                c,
+                radius,
+                Color32::from_rgb(24, 30, 44),
+                Color32::from_rgb(76, 90, 116),
+                Color32::from_rgb(138, 160, 198),
+                t * 1.1,
+                Color32::from_rgba_unmultiplied(140, 212, 255, 210),
+            );
+            let dark = Color32::from_rgb(18, 44, 98);
+            let mid = Color32::from_rgb(56, 134, 242);
+            let hi = Color32::from_rgb(142, 214, 255);
+            for side in [-1.0_f32, 1.0] {
+                let a_main = (-90.0 + side * 44.0).to_radians();
+                let a_sub = (-90.0 + side * 56.0).to_radians();
+                draw_faceted_crystal(
+                    painter,
+                    pt_on(c, a_main, radius + 0.5 * s),
+                    a_main - side * 0.18,
+                    (7.8 + 0.7 * pulse) * s,
+                    2.6 * s,
+                    dark,
+                    mid,
+                    hi,
+                );
+                draw_faceted_crystal(
+                    painter,
+                    pt_on(c, a_sub, radius + 0.8 * s),
+                    a_sub - side * 0.05,
+                    5.2 * s,
+                    1.9 * s,
+                    dark,
+                    mid,
+                    hi,
+                );
+            }
+            draw_diamond_gem(
+                painter,
+                Pos2::new(c.x, c.y + radius + 1.4 * s),
+                2.2 * s,
+                2.8 * s,
+                mid,
+                hi,
+                dark,
+            );
+        }
+        AvatarFrame::Gleam => {
+            let outline = Color32::from_rgb(44, 30, 18);
+            let bronze = Color32::from_rgb(154, 114, 56);
+            let gold = Color32::from_rgb(228, 178, 92);
+            draw_beveled_metal_ring(
+                painter,
+                c,
+                radius,
+                outline,
+                bronze,
+                gold,
+                -t * 0.9,
+                Color32::from_rgba_unmultiplied(255, 238, 182, 220),
+            );
+            // Twin rising golden crescent horns
+            for side in [-1.0_f32, 1.0] {
+                let dir = if side < 0.0 { 1.0 } else { -1.0 };
+                let a0 = (90.0 - side * 38.0).to_radians();
+                for i in 0..11 {
+                    let frac0 = i as f32 / 11.0;
+                    let frac1 = (i + 1) as f32 / 11.0;
+                    let ang0 = a0 + dir * frac0 * 2.25;
+                    let ang1 = a0 + dir * frac1 * 2.25;
+                    let r0 = radius + (1.2 + (frac0 * std::f32::consts::PI).sin() * 3.8 + frac0 * 1.4) * s;
+                    let r1 = radius + (1.2 + (frac1 * std::f32::consts::PI).sin() * 3.8 + frac1 * 1.4) * s;
+                    let thick = ((1.0 - frac0 * 0.65) * 3.4) * s;
+                    painter.line_segment(
+                        [pt_on(c, ang0, r0), pt_on(c, ang1, r1)],
+                        Stroke::new(thick + 1.0 * s, outline),
+                    );
+                    painter.line_segment(
+                        [pt_on(c, ang0, r0), pt_on(c, ang1, r1)],
+                        Stroke::new(thick, if i % 2 == 0 { gold } else { bronze }),
+                    );
+                }
+            }
+            // Bottom crimson ruby stone
+            draw_diamond_gem(
+                painter,
+                Pos2::new(c.x, c.y + radius + 1.8 * s),
+                2.5 * s,
+                2.8 * s,
+                Color32::from_rgb(186, 46, 48),
+                Color32::from_rgb(252, 134, 108),
+                outline,
+            );
+        }
+        AvatarFrame::Frostbite => {
+            let shadow = Color32::from_rgb(36, 46, 58);
+            let steel = Color32::from_rgb(112, 134, 154);
+            let frost = Color32::from_rgb(206, 226, 244);
+            draw_beveled_metal_ring(
+                painter,
+                c,
+                radius,
+                shadow,
+                steel,
+                frost,
+                t * 0.85,
+                Color32::from_rgba_unmultiplied(235, 250, 255, 225),
+            );
+            // 4 cardinal sculpted frost bevel wings
+            for k in 0..4 {
+                let ang = k as f32 * std::f32::consts::FRAC_PI_2 - std::f32::consts::FRAC_PI_2;
+                let base = pt_on(c, ang, radius + 0.4 * s);
+                draw_faceted_crystal(
+                    painter,
+                    base,
+                    ang,
+                    (if k == 2 { 5.8 } else { 4.8 }) * s,
+                    3.2 * s,
+                    shadow,
+                    steel,
+                    frost,
+                );
+            }
+            draw_diamond_gem(
+                painter,
+                Pos2::new(c.x, c.y + radius + 1.8 * s),
+                2.3 * s,
+                2.8 * s,
+                Color32::from_rgb(66, 178, 228),
+                Color32::from_rgb(192, 244, 255),
+                shadow,
+            );
+        }
+        AvatarFrame::Blizzard => {
+            painter.circle_stroke(
+                c,
+                radius + 1.0 * s,
+                Stroke::new(1.8 * s, Color32::from_rgba_unmultiplied(74, 172, 238, 210)),
+            );
+            let spin = t * 1.35;
+            for arm in 0..3 {
+                let base = spin + arm as f32 * (std::f32::consts::TAU / 3.0);
+                draw_swirl_arc(
+                    painter,
+                    c,
+                    radius + 1.3 * s,
+                    radius + 5.6 * s,
+                    base,
+                    1.55,
+                    10,
+                    2.6 * s,
+                    Color32::from_rgba_unmultiplied(156, 224, 255, 248),
+                    Color32::from_rgb(44, 128, 218),
+                );
+            }
+            for k in 0..5 {
+                let fk = k as f32;
+                let ang = -spin * 0.7 + fk * (std::f32::consts::TAU / 5.0);
+                let rr = radius + (2.6 + (fk * 1.7 + t * 2.0).sin().abs() * 3.2) * s;
+                let star_s = (1.6 + 0.7 * (t * 3.0 + fk).sin().abs()) * s;
+                draw_four_point_star(
+                    painter,
+                    pt_on(c, ang, rr),
+                    star_s,
+                    Color32::from_rgb(132, 214, 255),
+                );
+            }
+        }
+        AvatarFrame::Dire => {
+            let obs = Color32::from_rgb(36, 24, 28);
+            let iron = Color32::from_rgb(82, 54, 58);
+            let lava = Color32::from_rgb(236, 78, 36);
+            let hot = Color32::from_rgb(255, 168, 72);
+            painter.circle_stroke(c, radius + 2.4 * s, Stroke::new(4.2 * s, obs));
+            painter.circle_stroke(c, radius + 1.2 * s, Stroke::new(2.2 * s, iron));
+            painter.circle_stroke(
+                c,
+                radius + 0.5 * s,
+                Stroke::new(
+                    1.2 * s,
+                    Color32::from_rgba_unmultiplied(248, 92, 42, (160.0 + 90.0 * pulse) as u8),
+                ),
+            );
+            // Jagged obsidian horns & lava spikes
+            for &(deg, len) in &[
+                (-132.0_f32, 7.6),
+                (-158.0, 5.4),
+                (152.0, 5.0),
+                (-48.0, 7.6),
+                (-22.0, 5.4),
+                (28.0, 5.0),
+                (90.0, 5.2),
+            ] {
+                let ang = deg.to_radians();
+                draw_faceted_crystal(
+                    painter,
+                    pt_on(c, ang, radius + 0.6 * s),
+                    ang,
+                    len * s,
+                    2.6 * s,
+                    obs,
+                    iron,
+                    lava,
+                );
+            }
+            for i in 0..3 {
+                let ang = t * 1.4 + i as f32 * (std::f32::consts::TAU / 3.0);
+                painter.circle_filled(
+                    pt_on(c, ang, radius + (2.0 + 0.8 * pulse) * s),
+                    1.7 * s,
+                    hot,
+                );
+            }
+        }
+        AvatarFrame::Radiant => {
+            let dark = Color32::from_rgb(48, 62, 46);
+            let sage = Color32::from_rgb(138, 164, 126);
+            let gold_leaf = Color32::from_rgb(208, 198, 146);
+            draw_beveled_metal_ring(
+                painter,
+                c,
+                radius,
+                dark,
+                Color32::from_rgb(112, 134, 98),
+                gold_leaf,
+                t * 0.75,
+                Color32::from_rgba_unmultiplied(212, 255, 210, 210),
+            );
+            for side in [-1.0_f32, 1.0] {
+                for step in 0..5 {
+                    let frac = step as f32 / 4.0;
+                    let ang = (90.0 - side * (28.0 + frac * 118.0)).to_radians();
+                    let tang = ang - side * std::f32::consts::FRAC_PI_2;
+                    let col = if step % 2 == 0 { sage } else { gold_leaf };
+                    draw_laurel_leaf(
+                        painter,
+                        pt_on(c, ang, radius + 2.4 * s),
+                        tang,
+                        4.8 * s,
+                        1.7 * s,
+                        dark,
+                        col,
+                        Color32::from_rgb(228, 246, 206),
+                    );
+                }
+            }
+            // Top emerald jewel
+            draw_diamond_gem(
+                painter,
+                Pos2::new(c.x, c.y - radius - 1.5 * s),
+                2.4 * s,
+                3.0 * s,
+                Color32::from_rgb(54, 196, 118),
+                Color32::from_rgb(186, 255, 214),
+                dark,
+            );
+        }
+        AvatarFrame::Starfall => {
+            painter.circle_stroke(
+                c,
+                radius + 0.9 * s,
+                Stroke::new(1.7 * s, Color32::from_rgba_unmultiplied(214, 162, 64, 210)),
+            );
+            let spin = -t * 1.15;
+            for i in 0..3 {
+                let a = spin + i as f32 * (std::f32::consts::TAU / 3.0);
+                draw_swirl_arc(
+                    painter,
+                    c,
+                    radius + 2.8 * s,
+                    radius + 1.4 * s,
+                    a,
+                    -1.25,
+                    9,
+                    2.5 * s,
+                    Color32::from_rgba_unmultiplied(244, 194, 82, 248),
+                    Color32::from_rgb(138, 96, 36),
+                );
+                draw_four_point_star(
+                    painter,
+                    pt_on(c, a, radius + 2.8 * s),
+                    (2.8 + 0.7 * pulse) * s,
+                    Color32::from_rgb(248, 206, 102),
+                );
+            }
+            for k in 0..4 {
+                let fk = k as f32;
+                let ang = spin * 0.5 + fk * 1.57 + 0.5;
+                draw_four_point_star(
+                    painter,
+                    pt_on(c, ang, radius + 4.4 * s),
+                    1.4 * s,
+                    Color32::from_rgba_unmultiplied(96, 178, 244, 220),
+                );
+            }
+        }
+        AvatarFrame::Vortex => {
+            painter.circle_stroke(
+                c,
+                radius + 1.0 * s,
+                Stroke::new(2.0 * s, Color32::from_rgba_unmultiplied(46, 178, 168, 190)),
+            );
+            let spin = -t * 1.95;
+            for i in 0..4 {
+                let a = spin + i as f32 * std::f32::consts::FRAC_PI_2;
+                draw_swirl_arc(
+                    painter,
+                    c,
+                    radius + 1.0 * s,
+                    radius + 5.8 * s,
+                    a,
+                    1.15,
+                    9,
+                    2.7 * s,
+                    Color32::from_rgba_unmultiplied(144, 255, 242, 245),
+                    Color32::from_rgb(26, 136, 148),
+                );
+            }
+            for i in 0..2 {
+                let a = spin + i as f32 * std::f32::consts::PI;
+                painter.circle_filled(pt_on(c, a, radius + 2.2 * s), 1.9 * s, Color32::from_rgb(218, 255, 252));
+            }
+        }
+        AvatarFrame::FrozenThrone => {
+            let outline = Color32::from_rgb(26, 36, 58);
+            let silver = Color32::from_rgb(154, 172, 206);
+            let rim = Color32::from_rgb(226, 236, 255);
+            let ice_d = Color32::from_rgb(36, 118, 214);
+            let ice_m = Color32::from_rgb(84, 192, 255);
+            let ice_h = Color32::from_rgb(198, 246, 255);
+
+            draw_beveled_metal_ring(
+                painter,
+                c,
+                radius,
+                outline,
+                silver,
+                rim,
+                t * 1.15,
+                ice_h,
+            );
+            // Ornate glowing blue ice wings on both flanks
+            for side in [-1.0_f32, 1.0] {
+                for &(ang_deg, tilt, len, w) in &[
+                    (-90.0 + side * 46.0, -side * 0.25, 8.6_f32, 2.7_f32),
+                    (-90.0 + side * 66.0, -side * 0.12, 6.2, 2.1),
+                    (-90.0 + side * 124.0, side * 0.18, 5.8, 2.0),
+                ] {
+                    let ang = ang_deg.to_radians();
+                    draw_faceted_crystal(
+                        painter,
+                        pt_on(c, ang, radius + 0.5 * s),
+                        ang + tilt,
+                        (len + 0.6 * pulse) * s,
+                        w * s,
+                        outline,
+                        ice_m,
+                        ice_h,
+                    );
+                }
+            }
+            // Central Lich-King crown crest at top + ice spear at bottom
+            draw_faceted_crystal(
+                painter,
+                Pos2::new(c.x, c.y - radius - 0.6 * s),
+                -std::f32::consts::FRAC_PI_2,
+                (7.4 + 0.8 * pulse) * s,
+                3.2 * s,
+                ice_d,
+                ice_m,
+                ice_h,
+            );
+            draw_faceted_crystal(
+                painter,
+                Pos2::new(c.x, c.y + radius + 0.5 * s),
+                std::f32::consts::FRAC_PI_2,
+                6.2 * s,
+                2.5 * s,
+                outline,
+                silver,
+                ice_h,
+            );
+            let glint_a = -t * 1.3;
+            draw_four_point_star(
+                painter,
+                pt_on(c, glint_a, radius + 2.8 * s),
+                2.0 * s,
+                Color32::WHITE,
+            );
+        }
+        AvatarFrame::Aegis => {
+            let outline = Color32::from_rgb(46, 32, 16);
+            let bronze = Color32::from_rgb(164, 118, 54);
+            let gold = Color32::from_rgb(232, 186, 94);
+            let cream = Color32::from_rgb(252, 226, 156);
+            draw_beveled_metal_ring(
+                painter,
+                c,
+                radius,
+                outline,
+                bronze,
+                gold,
+                t * 0.7,
+                cream,
+            );
+            // Sculpted Aegis spiral petals wrapping around the rim
+            let petals = 10usize;
+            for i in 0..petals {
+                let ang = (i as f32 / petals as f32) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+                let tang = ang + 0.95;
+                draw_laurel_leaf(
+                    painter,
+                    pt_on(c, ang, radius + 2.6 * s),
+                    tang,
+                    5.6 * s,
+                    2.0 * s,
+                    outline,
+                    if i % 2 == 0 { gold } else { bronze },
+                    cream,
+                );
+            }
+            draw_diamond_gem(
+                painter,
+                Pos2::new(c.x, c.y + radius + 1.8 * s),
+                2.1 * s,
+                2.5 * s,
+                gold,
+                cream,
+                outline,
+            );
+        }
+    }
+}
+
+/// Real sculpted Telegram paper-plane vector icon.
+pub fn draw_telegram_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
+    // Upper crisp sky-blue wing
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(c.x + 7.2, c.y - 5.6),
+            Pos2::new(c.x - 7.4, c.y - 0.3),
+            Pos2::new(c.x - 1.8, c.y + 1.6),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+    // Lower wing
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(c.x + 7.2, c.y - 5.6),
+            Pos2::new(c.x + 3.8, c.y + 5.8),
+            Pos2::new(c.x - 0.4, c.y + 2.6),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+    // Inner shaded fold triangle
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(c.x + 7.2, c.y - 5.6),
+            Pos2::new(c.x - 1.8, c.y + 1.6),
+            Pos2::new(c.x - 0.4, c.y + 2.6),
+        ],
+        Color32::from_rgb(36, 134, 198),
+        Stroke::NONE,
+    ));
+    // Fold tail flap
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(c.x - 1.8, c.y + 1.6),
+            Pos2::new(c.x - 1.2, c.y + 5.0),
+            Pos2::new(c.x + 1.1, c.y + 3.3),
+        ],
+        Color32::from_rgb(28, 108, 168),
         Stroke::NONE,
     ));
 }
@@ -411,9 +1849,9 @@ pub fn draw_map_legend_icon(painter: &egui::Painter, c: Pos2, kind: MapMarkerKin
     match kind {
         MapMarkerKind::ObsAlly | MapMarkerKind::SentryAlly => {
             let col = if kind == MapMarkerKind::ObsAlly {
-                palette::GOLD
+                palette::gold()
             } else {
-                palette::BLUE
+                palette::blue()
             };
             painter.circle_stroke(c, 6.2, Stroke::new(1.2_f32, col));
             painter.add(egui::Shape::closed_line(
@@ -429,7 +1867,7 @@ pub fn draw_map_legend_icon(painter: &egui::Painter, c: Pos2, kind: MapMarkerKin
         }
         MapMarkerKind::ObsEnemy | MapMarkerKind::SentryEnemy => {
             let col = if kind == MapMarkerKind::ObsEnemy {
-                palette::CRIMSON
+                palette::crimson()
             } else {
                 Color32::from_rgb(176, 108, 240)
             };
@@ -444,7 +1882,7 @@ pub fn draw_map_legend_icon(painter: &egui::Painter, c: Pos2, kind: MapMarkerKin
             painter.circle_filled(Pos2::new(c.x, c.y + 1.3), 1.4, col);
         }
         MapMarkerKind::LikelyWard => {
-            let col = palette::CRIMSON;
+            let col = palette::crimson();
             painter.circle_stroke(c, 5.8, Stroke::new(1.3_f32, col));
             painter.text(
                 c,
@@ -457,11 +1895,11 @@ pub fn draw_map_legend_icon(painter: &egui::Painter, c: Pos2, kind: MapMarkerKin
         MapMarkerKind::FarmLine => {
             painter.line_segment(
                 [Pos2::new(c.x - 6.0, c.y), Pos2::new(c.x + 6.0, c.y)],
-                Stroke::new(2.0_f32, palette::GOLD),
+                Stroke::new(2.0_f32, palette::gold()),
             );
         }
         MapMarkerKind::GankTarget => {
-            let col = palette::CRIMSON;
+            let col = palette::crimson();
             let s = Stroke::new(1.5_f32, col);
             let b = 5.2;
             let t = 2.6;
@@ -485,11 +1923,11 @@ pub fn draw_minimap_showcase_card(
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 198.0), egui::Sense::hover());
     let p = ui.painter();
 
-    p.rect_filled(rect, CornerRadius::same(12), Color32::from_rgb(13, 18, 23));
+    p.rect_filled(rect, CornerRadius::same(12), palette::bg());
     p.rect_stroke(
         rect,
         CornerRadius::same(12),
-        Stroke::new(1.0_f32, palette::BORDER),
+        Stroke::new(1.0_f32, palette::border()),
         egui::StrokeKind::Inside,
     );
 
@@ -512,12 +1950,12 @@ pub fn draw_minimap_showcase_card(
     p.rect_filled(
         Rect::from_min_size(Pos2::new(hud_x, rect.bottom() - 48.0), Vec2::new(hud_w, 40.0)),
         CornerRadius::same(5),
-        Color32::from_rgb(38, 43, 48),
+        palette::card_alt(),
     );
     p.rect_filled(
         Rect::from_min_size(Pos2::new(hud_x + 12.0, rect.bottom() - 42.0), Vec2::new(42.0, 28.0)),
         CornerRadius::same(4),
-        Color32::from_rgb(56, 62, 68),
+        palette::track_bg(),
     );
 
     // Minimap terrain plate + river diagonal
@@ -568,12 +2006,12 @@ pub fn draw_minimap_showcase_card(
 
     if farm_on {
         let route = [pt(0.32, 0.78), pt(0.38, 0.64), pt(0.56, 0.56), pt(0.72, 0.68)];
-        p.add(egui::Shape::line(route.to_vec(), Stroke::new(2.2_f32, palette::GOLD)));
+        p.add(egui::Shape::line(route.to_vec(), Stroke::new(2.2_f32, palette::gold())));
         p.circle_filled(route[0], 4.5, Color32::from_rgb(245, 244, 248));
-        p.circle_stroke(route[0], 4.5, Stroke::new(1.6_f32, palette::BG));
+        p.circle_stroke(route[0], 4.5, Stroke::new(1.6_f32, palette::bg()));
         for node in &route[1..] {
-            p.circle_filled(*node, 4.6, palette::GOLD);
-            p.circle_stroke(*node, 4.6, Stroke::new(1.6_f32, palette::BG));
+            p.circle_filled(*node, 4.6, palette::gold());
+            p.circle_stroke(*node, 4.6, Stroke::new(1.6_f32, palette::bg()));
         }
     }
 
@@ -608,7 +2046,7 @@ pub fn draw_crimson_slider(ui: &mut egui::Ui, value: &mut i32, min: i32, max: i3
     p.rect_filled(
         Rect::from_min_size(Pos2::new(rect.left() + pad, cy - 2.2), Vec2::new(track_w, 4.4)),
         CornerRadius::same(2),
-        Color32::from_rgb(48, 45, 54),
+        palette::track_bg(),
     );
     p.rect_filled(
         Rect::from_min_size(
@@ -616,19 +2054,20 @@ pub fn draw_crimson_slider(ui: &mut egui::Ui, value: &mut i32, min: i32, max: i3
             Vec2::new(track_w * frac, 4.4),
         ),
         CornerRadius::same(2),
-        Color32::from_rgb(198, 56, 78),
+        palette::crimson(),
     );
     let knob_x = rect.left() + pad + track_w * frac;
     let active = resp.hovered() || resp.dragged();
+    let acc = palette::crimson();
     if active {
         p.circle_filled(
             Pos2::new(knob_x, cy),
             11.0,
-            Color32::from_rgba_unmultiplied(224, 70, 94, 42),
+            Color32::from_rgba_unmultiplied(acc.r(), acc.g(), acc.b(), 46),
         );
     }
     let r = if active { 7.8 } else { 6.5 };
-    p.circle_filled(Pos2::new(knob_x, cy), r, palette::CRIMSON);
+    p.circle_filled(Pos2::new(knob_x, cy), r, acc);
     *value != old
 }
 
@@ -640,8 +2079,8 @@ pub fn draw_segmented_choices<T: Copy + PartialEq>(
     let mut changed = false;
     let old = *current;
     egui::Frame::NONE
-        .fill(Color32::from_rgb(19, 18, 22))
-        .stroke(Stroke::new(1.0_f32, palette::BORDER))
+        .fill(palette::bg())
+        .stroke(Stroke::new(1.0_f32, palette::border()))
         .corner_radius(CornerRadius::same(17))
         .inner_margin(egui::Margin::same(3))
         .show(ui, |ui| {
@@ -674,12 +2113,20 @@ pub fn draw_segmented_choices<T: Copy + PartialEq>(
                     d.insert_temp(seg_id, (resp.hovered(), resp.is_pointer_button_down_on()))
                 });
 
+                let acc = palette::crimson();
+                let hov_c = palette::hover();
                 if act_t > 0.02 || hov_t > 0.02 || prs_t > 0.02 {
-                    let base = Color32::from_rgba_unmultiplied(255, 255, 255, (12.0 * hov_t) as u8);
+                    let base = Color32::from_rgba_unmultiplied(
+                        hov_c.r(),
+                        hov_c.g(),
+                        hov_c.b(),
+                        (210.0 * hov_t) as u8,
+                    );
+                    let act_fill = palette::card_hero();
                     let act_fill = Color32::from_rgba_unmultiplied(
-                        52,
-                        28,
-                        35,
+                        act_fill.r(),
+                        act_fill.g(),
+                        act_fill.b(),
                         (255.0 * act_t.clamp(0.0, 1.0)) as u8,
                     );
                     let fill = if act_t > 0.1 { act_fill } else { base };
@@ -691,9 +2138,9 @@ pub fn draw_segmented_choices<T: Copy + PartialEq>(
                             Stroke::new(
                                 1.0_f32,
                                 Color32::from_rgba_unmultiplied(
-                                    150,
-                                    52,
-                                    74,
+                                    acc.r(),
+                                    acc.g(),
+                                    acc.b(),
                                     (255.0 * act_t.clamp(0.0, 1.0)) as u8,
                                 ),
                             ),
@@ -702,12 +2149,10 @@ pub fn draw_segmented_choices<T: Copy + PartialEq>(
                     }
                 }
 
-                let txt_col = if active {
-                    palette::TEXT
-                } else if resp.hovered() {
-                    Color32::from_rgb(218, 214, 224)
+                let txt_col = if active || resp.hovered() {
+                    palette::text()
                 } else {
-                    palette::MUTED
+                    palette::muted()
                 };
                 let galley = ui.painter().layout_no_wrap(
                     lbl.to_string(),
@@ -720,7 +2165,7 @@ pub fn draw_segmented_choices<T: Copy + PartialEq>(
                     let gap = 4.0;
                     let combined_w = check_w + gap + galley.size().x;
                     let start_x = seg_rect.center().x - combined_w * 0.5;
-                    let ck = Stroke::new(1.5_f32, Color32::from_rgb(235, 210, 216));
+                    let ck = Stroke::new(1.5_f32, acc);
                     ui.painter().line_segment(
                         [Pos2::new(start_x + 1.0, cy + 0.2), Pos2::new(start_x + 3.8, cy + 3.2)],
                         ck,
@@ -756,28 +2201,43 @@ pub fn draw_segmented_choices<T: Copy + PartialEq>(
     changed
 }
 
-/// Draw vector account menu icons (0: Telegram dart, 1: Heart, 2: Download tray).
-pub fn draw_account_row_icon(painter: &egui::Painter, c: Pos2, kind: u8, color: Color32) {
-    let s = Stroke::new(1.45_f32, color);
+/// Vector icons for Account menu rows (0: Telegram, 1: Support Heart, 2: Release Shield) without square box backgrounds.
+#[allow(dead_code)]
+pub fn draw_account_row_badge(painter: &egui::Painter, box_rect: Rect, kind: u8) {
+    draw_account_row_icon(painter, box_rect.center(), kind, palette::text());
+}
+
+pub fn draw_account_row_icon(painter: &egui::Painter, c: Pos2, kind: u8, _color: Color32) {
     match kind {
         0 => {
-            draw_telegram_icon(painter, c, color);
+            draw_telegram_icon(painter, c, Color32::from_rgb(76, 198, 255));
         }
         1 => {
-            draw_heart_icon(painter, c, 12.0, false, color);
+            draw_heart_icon(painter, c, 14.0, true, Color32::from_rgb(236, 84, 112));
         }
         2 => {
-            painter.line_segment([Pos2::new(c.x, c.y - 5.2), Pos2::new(c.x, c.y + 2.2)], s);
-            painter.line_segment([Pos2::new(c.x - 2.8, c.y - 0.6), Pos2::new(c.x, c.y + 2.2)], s);
-            painter.line_segment([Pos2::new(c.x + 2.8, c.y - 0.6), Pos2::new(c.x, c.y + 2.2)], s);
+            // Verified release shield + checkmark glyph
+            let mint = Color32::from_rgb(86, 218, 154);
+            let shield = vec![
+                Pos2::new(c.x, c.y - 6.6),
+                Pos2::new(c.x + 5.6, c.y - 4.4),
+                Pos2::new(c.x + 5.0, c.y + 1.4),
+                Pos2::new(c.x, c.y + 6.4),
+                Pos2::new(c.x - 5.0, c.y + 1.4),
+                Pos2::new(c.x - 5.6, c.y - 4.4),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                shield.clone(),
+                Color32::from_rgba_unmultiplied(86, 218, 154, 42),
+                Stroke::new(1.35_f32, mint),
+            ));
             painter.add(egui::Shape::line(
                 vec![
-                    Pos2::new(c.x - 5.2, c.y + 2.8),
-                    Pos2::new(c.x - 5.2, c.y + 5.2),
-                    Pos2::new(c.x + 5.2, c.y + 5.2),
-                    Pos2::new(c.x + 5.2, c.y + 2.8),
+                    Pos2::new(c.x - 2.6, c.y + 0.1),
+                    Pos2::new(c.x - 0.5, c.y + 2.3),
+                    Pos2::new(c.x + 3.0, c.y - 1.9),
                 ],
-                s,
+                Stroke::new(1.7_f32, Color32::from_rgb(220, 252, 236)),
             ));
         }
         _ => {}
@@ -792,9 +2252,9 @@ pub fn draw_pts_toggle(ui: &mut egui::Ui, value: &mut bool) -> bool {
     }
     let anim = ui.ctx().animate_bool(resp.id, *value);
     let bg = if *value {
-        Color32::from_rgb(56, 26, 34)
+        palette::toggle_on_bg()
     } else {
-        Color32::from_rgb(44, 42, 52)
+        palette::track_bg()
     };
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(10), bg);
@@ -804,9 +2264,9 @@ pub fn draw_pts_toggle(ui: &mut egui::Ui, value: &mut bool) -> bool {
         Stroke::new(
             1.0_f32,
             if *value {
-                Color32::from_rgb(138, 48, 68)
+                palette::border_crimson()
             } else {
-                palette::BORDER
+                palette::border()
             },
         ),
         egui::StrokeKind::Inside,
@@ -816,9 +2276,9 @@ pub fn draw_pts_toggle(ui: &mut egui::Ui, value: &mut bool) -> bool {
         Pos2::new(knob_x, rect.center().y),
         7.5,
         if *value {
-            Color32::from_rgb(208, 62, 82)
+            palette::crimson()
         } else {
-            Color32::from_rgb(138, 134, 146)
+            palette::muted()
         },
     );
     resp.clicked()
@@ -1024,7 +2484,7 @@ pub fn attr_color(attr: HeroAttr) -> Color32 {
     }
 }
 
-pub const HERO_POOL_TILE_H: f32 = 175.0_f32;
+pub const HERO_POOL_TILE_H: f32 = 150.0_f32;
 
 /// Fixed-height hero card modeled after PTS Booster with 3D model render and aligned uniform sizing.
 pub fn draw_hero_pool_tile(
@@ -1043,18 +2503,18 @@ pub fn draw_hero_pool_tile(
     }
 
     let fill = if selected {
-        palette::CARD_HERO
+        palette::card_hero()
     } else if resp.hovered() {
-        Color32::from_rgb(40, 36, 48)
+        palette::hover()
     } else {
-        palette::CARD_ALT
+        palette::card_alt()
     };
     let border = if selected {
-        palette::CRIMSON
+        palette::crimson()
     } else if resp.hovered() {
-        Color32::from_rgb(92, 82, 108)
+        palette::subtle()
     } else {
-        palette::BORDER
+        palette::border()
     };
 
     ui.painter().rect(
@@ -1124,7 +2584,7 @@ pub fn draw_hero_pool_tile(
             egui::Align2::CENTER_CENTER,
             hero.short_code,
             FontId::new(13.0, egui::FontFamily::Name("heading".into())),
-            palette::TEXT,
+            palette::text(),
         );
     }
 
@@ -1162,6 +2622,7 @@ pub fn draw_hero_pool_tile(
     );
 
     let max_text_w = (w - 6.0).max(40.0);
+    let hero_bar_text = Color32::from_rgb(242, 240, 245);
     let mut name_size = 11.2_f32;
     let longest_word = hero.name.split_whitespace().max_by_key(|s| s.len()).unwrap_or(hero.name);
     while name_size > 9.0 {
@@ -1169,7 +2630,7 @@ pub fn draw_hero_pool_tile(
             .layout_no_wrap(
                 longest_word.to_string(),
                 FontId::new(name_size, egui::FontFamily::Name("heading".into())),
-                palette::TEXT,
+                hero_bar_text,
             )
             .size()
             .x;
@@ -1182,7 +2643,7 @@ pub fn draw_hero_pool_tile(
     let mut job = egui::text::LayoutJob::simple(
         hero.name.to_string(),
         FontId::new(name_size, egui::FontFamily::Name("heading".into())),
-        palette::TEXT,
+        hero_bar_text,
         max_text_w,
     );
     job.halign = egui::Align::Center;
@@ -1191,7 +2652,7 @@ pub fn draw_hero_pool_tile(
         rect.center().x,
         name_bar.center().y - galley.size().y * 0.5,
     );
-    p.galley(text_pos, galley, palette::TEXT);
+    p.galley(text_pos, galley, hero_bar_text);
 
     resp
 }
@@ -1204,20 +2665,20 @@ pub fn draw_timer_tile(
     let bg = if timer.highlight {
         Color32::from_rgba_unmultiplied(230, 172, 78, 28)
     } else {
-        palette::CARD_ALT
+        palette::card_alt()
     };
     let border = if timer.highlight {
-        palette::GOLD
+        palette::gold()
     } else {
-        palette::BORDER
+        palette::border()
     };
     let accent = if timer.highlight {
-        palette::GOLD
+        palette::gold()
     } else {
         match timer.label.as_str() {
-            "Лотосы" | "Мудрость" | "Руны воды" => palette::BLUE,
-            "Терзатель" => palette::CRIMSON,
-            _ => palette::GREEN,
+            "Лотосы" | "Мудрость" | "Руны воды" => palette::blue(),
+            "Терзатель" => palette::crimson(),
+            _ => palette::green(),
         }
     };
 
@@ -1232,16 +2693,16 @@ pub fn draw_timer_tile(
                 let (icon_rect, _) =
                     ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
                 draw_timer_glyph(ui.painter(), icon_rect.center(), &timer.label, accent);
-                ui.label(RichText::new(&timer.label).size(11.0).color(palette::MUTED));
+                ui.label(RichText::new(&timer.label).size(11.0).color(palette::muted()));
             });
             ui.add_space(3.0);
             ui.label(
                 RichText::new(format_clock_fn(timer.seconds_left))
                     .font(FontId::new(17.0, egui::FontFamily::Name("heading".into())))
                     .color(if timer.highlight {
-                        palette::GOLD
+                        palette::gold()
                     } else {
-                        palette::TEXT
+                        palette::text()
                     }),
             );
             ui.add_space(4.0);
@@ -1252,7 +2713,7 @@ pub fn draw_timer_tile(
                 egui::Sense::hover(),
             );
             ui.painter()
-                .rect_filled(bar_rect, CornerRadius::same(2), Color32::from_rgb(44, 40, 52));
+                .rect_filled(bar_rect, CornerRadius::same(2), palette::track_bg());
             let fill_rect = Rect::from_min_size(
                 bar_rect.min,
                 Vec2::new(bar_rect.width() * frac, bar_rect.height()),
@@ -1300,9 +2761,9 @@ pub fn draw_segmented_bar(
 ) {
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(label).size(11.0).color(palette::MUTED));
+            ui.label(RichText::new(label).size(11.0).color(palette::muted()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(format!("{cur} / {max}")).size(11.0).color(palette::TEXT));
+                ui.label(RichText::new(format!("{cur} / {max}")).size(11.0).color(palette::text()));
             });
         });
 
@@ -1310,17 +2771,18 @@ pub fn draw_segmented_bar(
         let (rect, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 7.0), egui::Sense::hover());
         let p = ui.painter();
-        p.rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(38, 34, 44));
+        p.rect_filled(rect, CornerRadius::same(3), palette::track_bg());
 
         let fill_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width() * frac, rect.height()));
         p.rect_filled(fill_rect, CornerRadius::same(3), color);
 
         if segments > 1 {
+            let bgc = palette::card();
             for i in 1..segments {
                 let x = rect.left() + rect.width() * (i as f32 / segments as f32);
                 p.line_segment(
                     [Pos2::new(x, rect.top() + 1.0), Pos2::new(x, rect.bottom() - 1.0)],
-                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(16, 14, 18, 160)),
+                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(bgc.r(), bgc.g(), bgc.b(), 180)),
                 );
             }
         }
@@ -1332,11 +2794,11 @@ pub fn draw_pace_gauge(ui: &mut egui::Ui, actual: i32, expected: i32, delta: i32
     let actual_frac = (actual as f32 / target_scale).clamp(0.03, 1.0);
     let expected_frac = (expected as f32 / target_scale).clamp(0.05, 0.95);
     let bar_col = if delta >= 0 {
-        palette::GREEN
+        palette::green()
     } else if delta >= -6 {
-        palette::GOLD
+        palette::gold()
     } else {
-        palette::CRIMSON
+        palette::crimson()
     };
 
     let (rect, _) =
@@ -1346,7 +2808,7 @@ pub fn draw_pace_gauge(ui: &mut egui::Ui, actual: i32, expected: i32, delta: i32
         Pos2::new(rect.left(), rect.center().y - 2.5),
         Vec2::new(rect.width(), 5.0),
     );
-    p.rect_filled(track, CornerRadius::same(3), Color32::from_rgb(40, 36, 46));
+    p.rect_filled(track, CornerRadius::same(3), palette::track_bg());
     p.rect_filled(
         Rect::from_min_size(track.min, Vec2::new(track.width() * actual_frac, track.height())),
         CornerRadius::same(3),
@@ -1355,20 +2817,20 @@ pub fn draw_pace_gauge(ui: &mut egui::Ui, actual: i32, expected: i32, delta: i32
     let mark_x = track.left() + track.width() * expected_frac;
     p.line_segment(
         [Pos2::new(mark_x, rect.top()), Pos2::new(mark_x, rect.bottom())],
-        Stroke::new(2.0_f32, palette::TEXT),
+        Stroke::new(2.0_f32, palette::text()),
     );
 }
 
 /// Compact stat tile for Live Match telemetry (KDA, Last Hits/Denies, GPM/XPM, Gold).
 pub fn draw_stat_kpi(ui: &mut egui::Ui, title: &str, value: &str, sub: &str, accent: Color32) {
     let resp = egui::Frame::NONE
-        .fill(palette::CARD_ALT)
-        .stroke(Stroke::new(1.0_f32, palette::BORDER))
+        .fill(palette::card_alt())
+        .stroke(Stroke::new(1.0_f32, palette::border()))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(9, 7))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).size(10.0).color(palette::MUTED));
+            ui.label(RichText::new(title).size(10.0).color(palette::muted()));
             ui.add_space(2.0);
             ui.label(
                 RichText::new(value)
@@ -1376,7 +2838,7 @@ pub fn draw_stat_kpi(ui: &mut egui::Ui, title: &str, value: &str, sub: &str, acc
                     .color(accent),
             );
             if !sub.is_empty() {
-                ui.label(RichText::new(sub).size(10.5).color(palette::SUBTLE));
+                ui.label(RichText::new(sub).size(10.5).color(palette::subtle()));
             }
         })
         .response;
@@ -1398,11 +2860,11 @@ pub fn draw_screen_preview(ui: &mut egui::Ui, current: &mut OverlayPosition) -> 
     let rect = Rect::from_center_size(stage.center(), Vec2::new(preview_w, 122.0));
     let p = ui.painter();
 
-    p.rect_filled(rect, CornerRadius::same(10), Color32::from_rgb(14, 13, 17));
+    p.rect_filled(rect, CornerRadius::same(10), palette::bg());
     p.rect_stroke(
         rect,
         CornerRadius::same(10),
-        Stroke::new(1.0_f32, palette::BORDER),
+        Stroke::new(1.0_f32, palette::border()),
         egui::StrokeKind::Inside,
     );
 
@@ -1413,17 +2875,17 @@ pub fn draw_screen_preview(ui: &mut egui::Ui, current: &mut OverlayPosition) -> 
             Vec2::new(92.0, 5.0),
         ),
         CornerRadius::same(2),
-        Color32::from_rgb(38, 35, 44),
+        palette::card_alt(),
     );
     let minimap = Rect::from_min_size(
         Pos2::new(rect.left() + 7.0, rect.bottom() - 35.0),
         Vec2::new(28.0, 28.0),
     );
-    p.rect_filled(minimap, CornerRadius::same(3), Color32::from_rgb(32, 30, 38));
+    p.rect_filled(minimap, CornerRadius::same(3), palette::pill_bg());
     p.rect_stroke(
         minimap,
         CornerRadius::same(3),
-        Stroke::new(1.0_f32, Color32::from_rgb(56, 52, 66)),
+        Stroke::new(1.0_f32, palette::pill_border()),
         egui::StrokeKind::Inside,
     );
     p.rect_filled(
@@ -1432,7 +2894,7 @@ pub fn draw_screen_preview(ui: &mut egui::Ui, current: &mut OverlayPosition) -> 
             Vec2::new(76.0, 10.0),
         ),
         CornerRadius::same(2),
-        Color32::from_rgb(32, 30, 38),
+        palette::pill_bg(),
     );
 
     let zones = [
@@ -1473,15 +2935,16 @@ pub fn draw_screen_preview(ui: &mut egui::Ui, current: &mut OverlayPosition) -> 
 
     for (anchor, zone_rect) in &zones {
         let active = *current == *anchor;
+        let acc = palette::crimson();
         let fill = if active {
-            Color32::from_rgba_unmultiplied(224, 70, 94, 46)
+            Color32::from_rgba_unmultiplied(acc.r(), acc.g(), acc.b(), 52)
         } else {
             Color32::from_rgba_unmultiplied(255, 255, 255, 10)
         };
         let stroke = if active {
-            Stroke::new(1.5_f32, palette::CRIMSON)
+            Stroke::new(1.5_f32, palette::crimson())
         } else {
-            Stroke::new(1.0_f32, Color32::from_rgb(64, 58, 72))
+            Stroke::new(1.0_f32, palette::pill_border())
         };
         p.rect_filled(*zone_rect, CornerRadius::same(5), fill);
         p.rect_stroke(
@@ -1567,7 +3030,7 @@ pub fn draw_toast_preview_card(ui: &mut egui::Ui, scale_pct: i32, opacity_pct: i
         egui::Align2::LEFT_CENTER,
         "Руна усиления через 20 секунд",
         FontId::new((12.4 * s).clamp(8.5, 19.0), egui::FontFamily::Name("heading".into())),
-        alpha_c(palette::TEXT, 255),
+        alpha_c(Color32::from_rgb(242, 240, 245), 255),
     );
 
     // Lifetime progress bar at bottom
@@ -1577,7 +3040,7 @@ pub fn draw_toast_preview_card(ui: &mut egui::Ui, scale_pct: i32, opacity_pct: i
             Vec2::new((rect.width() - 28.0 * s).max(16.0) * 0.68, (2.2 * s).max(1.5)),
         ),
         CornerRadius::same(2),
-        alpha_c(palette::GOLD, 255),
+        alpha_c(palette::gold(), 255),
     );
 }
 

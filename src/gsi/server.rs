@@ -9,6 +9,7 @@ use tiny_http::{Response, Server};
 pub const DEFAULT_GSI_PORT: u16 = 47520;
 pub const GSI_AUTH_TOKEN: &str = "dotabuster_local_v1";
 
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub enum ServerStatus {
     Starting,

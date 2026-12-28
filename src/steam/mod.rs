@@ -30,6 +30,7 @@ pub enum VideoMode {
 
 #[derive(Debug, Clone)]
 pub struct SteamDiagnostics {
+    #[allow(dead_code)]
     pub steam_path: Option<PathBuf>,
     pub installs: Vec<DotaInstall>,
     pub launch_option_status: LaunchOptionStatus,
@@ -177,6 +178,7 @@ pub fn install_gsi_config(diag: &SteamDiagnostics, port: u16, token: &str) -> Re
     primary_written.ok_or_else(|| "Не удалось определить путь установки".to_string())
 }
 
+#[allow(dead_code)]
 pub fn install_gsi_config_at_dota_dir(
     selected_dir: &Path,
     port: u16,
@@ -194,6 +196,7 @@ pub fn install_gsi_config_at_dota_dir(
     Ok(cfg_file)
 }
 
+#[allow(dead_code)]
 fn resolve_gsi_dir(base: &Path) -> Option<PathBuf> {
     if base.ends_with("gamestate_integration") {
         return Some(base.to_path_buf());

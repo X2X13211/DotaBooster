@@ -7,7 +7,7 @@ description = "Minimal Dota 2 GSI companion and live in-game overlay coach for W
 [dependencies]
 ab_glyph = "0.2"
 eframe = "0.31"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tiny_http = "0.12"
