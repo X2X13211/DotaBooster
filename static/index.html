@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="crimson">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DotaBooster — Ассистент и подсказки для Dota 2: таймеры, драфт 5v5, сборки</title>
+  <meta name="description" content="DotaBooster — умный ассистент и оверлей для Dota 2 в реальном времени: таймеры рун, лотосов и Рошана, анализ драфта 5v5, адаптивные сборки предметов по стадиям, прокачка скиллов и трекер вардов." />
+  <meta name="keywords" content="DotaBooster, Dota 2 ассистент, оверлей Dota 2, таймеры рун Dota 2, контрпики Dota 2, драфт 5v5, сборки предметов Dota 2" />
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
+  <meta name="theme-color" content="#e0465e" />
+  <link rel="canonical" href="https://dotabooster.online/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://dotabooster.online/" />
+  <meta property="og:locale" content="ru_RU" />
+  <meta property="og:site_name" content="DotaBooster" />
+  <meta property="og:title" content="DotaBooster — Ассистент и подсказки для Dota 2" />
+  <meta property="og:description" content="Таймеры рун и Рошана, анализ драфта 5v5, адаптивные сборки и умная миникарта в реальном времени." />
+  <meta property="og:image" content="https://dotabooster.online/static/showcase/app_home.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="DotaBooster — Ассистент и подсказки для Dota 2" />
+  <meta name="twitter:description" content="Таймеры рун и Рошана, анализ драфта 5v5, адаптивные сборки и умная миникарта в реальном времени." />
+  <meta name="twitter:image" content="https://dotabooster.online/static/showcase/app_home.png" />
+  <link rel="icon" type="image/png" href="/static/db_avatar.png" />
+  <link rel="stylesheet" href="/static/styles.css?v=3" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "DotaBooster",
+    "operatingSystem": "Windows",
+    "applicationCategory": "GameApplication",
+    "description": "Подсказки в игре Dota 2, таймеры объектов на карте, разбор драфта 5v5 и адаптивные сборки предметов по стадиям игры.",
+    "offers": [
+      {
+        "@type": "Offer",
+        "name": "Базовый",
+        "price": "0",
+        "priceCurrency": "RUB"
+      },
+      {
+        "@type": "Offer",
+        "name": "Pro",
+        "price": "299",
+        "priceCurrency": "RUB"
+      }
+    ]
+  }
+  </script>
+</head>
+<body class="page-layout">
+  <canvas id="bg-canvas" aria-hidden="true"></canvas>
+  <div class="vignette" aria-hidden="true"></div>
+
+  <header class="site-header">
+    <div class="site-header-inner">
+      <a href="#home" class="brand-logo" data-switch-tab="home">DotaBooster</a>
+
+      <nav class="site-nav" role="tablist" aria-label="Разделы сайта">
+        <span id="nav-glider" class="nav-glider" aria-hidden="true"></span>
+        <button type="button" class="nav-tab-btn active" role="tab" data-tab="home" aria-selected="true">
+          Главная
+        </button>
+        <button type="button" class="nav-tab-btn" role="tab" data-tab="faq" aria-selected="false">
+          Вопросы
+        </button>
+        <button type="button" class="nav-tab-btn" role="tab" data-tab="pricing" aria-selected="false">
+          Подписка
+        </button>
+      </nav>
+
+      <div class="header-actions">
+        <a id="download-app-btn" href="/download" class="header-download-btn">Скачать приложение</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="page-main">
+    <!-- TAB: ГЛАВНАЯ -->
+    <section id="tab-home" class="tab-panel tab-active" role="tabpanel">
+      <div class="hero-block">
+        <h1 class="hero-title">Подсказки в игре Dota 2 и разбор матчей</h1>
+      </div>
+
+      <!-- Transparent 3D Hero Stage -->
+      <section class="hero-3d-stage" id="hero-3d-stage" aria-label="Герои DotaBooster в 3D">
+        <canvas id="hero-3d-canvas" aria-hidden="true"></canvas>
+        <img
+          id="hero-3d-fallback"
+          class="hero-3d-fallback"
+          src="/static/showcase/hero_roster_cutout.png"
+          alt="Герои Dota 2: Templar Assassin, Sven, Juggernaut, Shadow Fiend, Faceless Void, Phantom Assassin"
+          width="586"
+          height="438"
+        />
+      </section>
+
+      <div class="hero-action-wrap">
+        <a href="/download" class="hero-free-btn">ПОПРОБОВАТЬ БЕСПЛАТНО</a>
+      </div>
+
+      <!-- Interactive Minimap Capabilities Block (like Screenshot 3) -->
+      <section class="minimap-showcase-section" aria-labelledby="minimap-heading">
+        <h2 id="minimap-heading" class="section-upper-title">РАСШИРЕННЫЕ ВОЗМОЖНОСТИ МИНИКАРТЫ</h2>
+
+        <div id="minimap-stage" class="minimap-stage">
+          <svg id="minimap-beam-svg" class="minimap-beam-svg" viewBox="0 0 1000 500" preserveAspectRatio="none" aria-hidden="true">
+            <defs>
+              <filter id="beamGlow" x="-20%" y="-20%" width="140%" height="140%">
+                <feGaussianBlur stdDeviation="2.5" result="blur" />
+                <feMerge>
+                  <feMergeNode in="blur" />
+                  <feMergeNode in="SourceGraphic" />
+                </feMerge>
+              </filter>
+            </defs>
+            <line id="minimap-beam-line" x1="250" y1="150" x2="500" y2="250" stroke="#f0c869" stroke-width="2.4" filter="url(#beamGlow)" />
+            <circle id="minimap-beam-dot" cx="500" cy="250" r="4.5" fill="#f0c869" />
+          </svg>
+
+          <!-- Left 3 Callouts -->
+          <div class="map-col map-col-left">
+            <button type="button" class="map-callout active" data-map-key="missing">
+              <span class="map-callout-icon map-icon-hero">
+                <img src="/static/showcase/icon_axe.png" alt="" />
+              </span>
+              <span class="map-callout-body">
+                <strong>Враг пропал</strong>
+                <span>Как давно врага видели в этой точке.</span>
+              </span>
+            </button>
+
+            <button type="button" class="map-callout" data-map-key="gank">
+              <span class="map-callout-icon map-icon-swords" aria-hidden="true">⚔</span>
+              <span class="map-callout-body">
+                <strong>Ганг на миде</strong>
+                <span>Мечи отмечают цель, золотая линия показывает путь к ней.</span>
+              </span>
+            </button>
+
+            <button type="button" class="map-callout" data-map-key="farm">
+              <span class="map-callout-icon map-icon-crosshair" aria-hidden="true">⌖</span>
+              <span class="map-callout-body">
+                <strong>Маршрут фарма</strong>
+                <span>Прицел — куда идти. Таймер — когда появятся крипы.</span>
+              </span>
+            </button>
+          </div>
+
+          <!-- Center Square Dota 2 Minimap + Interactive Markers -->
+          <div id="minimap-frame" class="minimap-center-frame">
+            <img src="/static/showcase/dota_minimap.png" alt="Миникарта Dota 2 с метками DotaBooster" class="minimap-base-img" />
+
+            <!-- Marker overlay: Missing enemy (Axe + 1:13 timer) -->
+            <div class="map-pin active" data-pin-key="missing" style="left: 50%; top: 53%;">
+              <div class="pin-pulse pin-pulse-red"></div>
+              <img src="/static/showcase/icon_axe.png" alt="Axe пропал" class="pin-hero-img" />
+              <span class="pin-timer-badge">1:13</span>
+            </div>
+
+            <!-- Marker overlay: Mid Gank path + Swords -->
+            <div class="map-pin" data-pin-key="gank" style="left: 47%; top: 44%;">
+              <svg class="pin-route-svg" viewBox="0 0 100 100" aria-hidden="true">
+                <path d="M 16 84 Q 36 62 49 48" stroke="#f0c869" stroke-width="2.6" stroke-dasharray="5 4" fill="none" />
+              </svg>
+              <div class="pin-swords-badge">⚔</div>
+              <span class="pin-timer-badge pin-badge-gold">Ганг</span>
+            </div>
+
+            <!-- Marker overlay: Farm route + Crosshair -->
+            <div class="map-pin" data-pin-key="farm" style="left: 60%; top: 69%;">
+              <svg class="pin-route-svg" viewBox="0 0 100 100" aria-hidden="true">
+                <polyline points="26,76 44,68 62,72" stroke="#f0c869" stroke-width="2.5" stroke-dasharray="4 3" fill="none" />
+              </svg>
+              <div class="pin-crosshair-badge">⌖</div>
+              <span class="pin-timer-badge">:53 стак</span>
+            </div>
+
+            <!-- Marker overlay: Where to place Ally Wards -->
+            <div class="map-pin" data-pin-key="ally_wards" style="left: 53%; top: 34%;">
+              <div class="pin-ward-pair">
+                <span class="pin-eye pin-eye-yellow" title="Observer Ward">
+                  <img src="/static/showcase/icon_ward_obs.png" alt="Observer" />
+                </span>
+                <span class="pin-eye pin-eye-blue" title="Sentry Ward">
+                  <img src="/static/showcase/icon_ward_sen.png" alt="Sentry" />
+                </span>
+              </div>
+            </div>
+
+            <!-- Marker overlay: Enemy Wards -->
+            <div class="map-pin" data-pin-key="enemy_wards" style="left: 73%; top: 55%;">
+              <div class="pin-pulse pin-pulse-purple"></div>
+              <div class="pin-ward-pair">
+                <span class="pin-eye pin-eye-red">▲</span>
+                <span class="pin-eye pin-eye-purple">▲</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right 2 Callouts -->
+          <div class="map-col map-col-right">
+            <button type="button" class="map-callout" data-map-key="ally_wards">
+              <span class="map-callout-icon map-icon-wards" aria-hidden="true">◉</span>
+              <span class="map-callout-body">
+                <strong>Куда поставить вард</strong>
+                <span>Жёлтый глаз — Observer, синий — Sentry.</span>
+              </span>
+            </button>
+
+            <button type="button" class="map-callout" data-map-key="enemy_wards">
+              <span class="map-callout-icon map-icon-enemy-wards" aria-hidden="true">▲</span>
+              <span class="map-callout-body">
+                <strong>Вражеские варды</strong>
+                <span>Красный — Observer, фиолетовый — Sentry.</span>
+              </span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Voice Pack Block ("Голоса тренера") -->
+      <section class="voice-showcase-section" aria-labelledby="voice-heading">
+        <div class="voice-card">
+          <div class="voice-card-head">
+            <h2 id="voice-heading">Голоса тренера</h2>
+            <div class="voice-pack-switch" role="tablist" aria-label="Выбор голоса">
+              <span id="voice-glider" class="voice-glider" aria-hidden="true"></span>
+              <button type="button" class="voice-pack-btn active" data-voice="anime" role="tab" aria-selected="true">
+                Аниме
+              </button>
+              <button type="button" class="voice-pack-btn" data-voice="altushka" role="tab" aria-selected="false">
+                Альтушка
+              </button>
+              <button type="button" class="voice-pack-btn" data-voice="gryaznulka" role="tab" aria-selected="false">
+                Грязнулька
+              </button>
+            </div>
+          </div>
+
+          <div class="voice-phrases-grid">
+            <button type="button" class="voice-phrase-btn" data-clip="greeting.wav">
+              <span class="phrase-meta">
+                <strong>Приветствие тренера</strong>
+              </span>
+              <span class="phrase-play" aria-hidden="true">
+                <span class="eq-bars"><i></i><i></i><i></i><i></i></span>
+                <span class="play-tri">▶</span>
+              </span>
+            </button>
+
+            <button type="button" class="voice-phrase-btn" data-clip="power_soon.wav">
+              <span class="phrase-meta">
+                <strong>Руна усиления</strong>
+              </span>
+              <span class="phrase-play" aria-hidden="true">
+                <span class="eq-bars"><i></i><i></i><i></i><i></i></span>
+                <span class="play-tri">▶</span>
+              </span>
+            </button>
+
+            <button type="button" class="voice-phrase-btn" data-clip="lotus_spawn.wav">
+              <span class="phrase-meta">
+                <strong>Пруд лотосов</strong>
+              </span>
+              <span class="phrase-play" aria-hidden="true">
+                <span class="eq-bars"><i></i><i></i><i></i><i></i></span>
+                <span class="play-tri">▶</span>
+              </span>
+            </button>
+
+            <button type="button" class="voice-phrase-btn" data-clip="roshan_killed.wav">
+              <span class="phrase-meta">
+                <strong>Рошан убит</strong>
+              </span>
+              <span class="phrase-play" aria-hidden="true">
+                <span class="eq-bars"><i></i><i></i><i></i><i></i></span>
+                <span class="play-tri">▶</span>
+              </span>
+            </button>
+
+            <button type="button" class="voice-phrase-btn" data-clip="hero_press_bkb.wav">
+              <span class="phrase-meta">
+                <strong>Сигнал на BKB</strong>
+              </span>
+              <span class="phrase-play" aria-hidden="true">
+                <span class="eq-bars"><i></i><i></i><i></i><i></i></span>
+                <span class="play-tri">▶</span>
+              </span>
+            </button>
+
+            <button type="button" class="voice-phrase-btn" data-clip="item_afford.wav">
+              <span class="phrase-meta">
+                <strong>Хватает на слот</strong>
+              </span>
+              <span class="phrase-play" aria-hidden="true">
+                <span class="eq-bars"><i></i><i></i><i></i><i></i></span>
+                <span class="play-tri">▶</span>
+              </span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Detailed Rich Showcase Sections -->
+      <div id="how-it-works" class="showcase-stack">
+        <!-- Feature 1: Match Connect + Role Pool -->
+        <article class="showcase-row">
+          <div class="showcase-copy">
+            <h2>Подключение к Dota 2 без риска для аккаунта</h2>
+            <p>
+              DotaBooster считывает состояние матча напрямую и не вмешивается в память игры. При первом запуске программа сама находит библиотеку Steam, проверяет видеорежим и подготавливает подключение.
+            </p>
+          </div>
+          <figure class="showcase-media">
+            <button type="button" class="shot-zoom-btn" data-zoom-src="/static/showcase/app_home.png" data-zoom-title="Главный экран DotaBooster">
+              <img src="/static/showcase/app_home.png" alt="Главный экран DotaBooster с 3D-моделями героев и топом меты" loading="lazy" />
+            </button>
+          </figure>
+        </article>
+
+        <!-- Feature 2: 5v5 Draft & Counterpicks -->
+        <article class="showcase-row showcase-row-reverse">
+          <div class="showcase-copy">
+            <h2>Контрпики и ваш личный пул</h2>
+            <p>
+              На стадии выбора героев ассистент учитывает всех врагов и союзников, автоматически поднимает лучших персонажей из раздела «Мои герои» и рассчитывает итоговый шанс победы в конкретном матч-апе.
+            </p>
+          </div>
+          <figure class="showcase-media">
+            <button type="button" class="shot-zoom-btn" data-zoom-src="/static/showcase/app_draft.png" data-zoom-title="Драфт 5v5 DotaBooster">
+              <img src="/static/showcase/app_draft.png" alt="Интерфейс 5v5 драфта и контрпиков DotaBooster" loading="lazy" />
+            </button>
+          </figure>
+        </article>
+
+        <!-- Feature 3: Animated Stage Build Card -->
+        <article class="showcase-row">
+          <div class="showcase-copy">
+            <h2>Адаптивные слоты по стадиям игры</h2>
+            <p>
+              Рекомендации перестраиваются от первых 600 золота до лейта с учётом купленных предметов, вражеских керри и магов. Программа также подсказывает порядок изучения способностей без ошибок с уровнем ультимейта.
+            </p>
+            <div id="animated-build-card" class="animated-build-card">
+              <div class="build-beam-track" aria-hidden="true"><span class="build-beam-pulse"></span></div>
+              <div class="build-steps-row">
+                <button type="button" class="build-node active" title="Battle Fury">
+                  <img src="/static/showcase/icon_bfury.png" alt="Battle Fury" loading="lazy" />
+                </button>
+                <span class="build-flow-arrow" aria-hidden="true">→</span>
+                <button type="button" class="build-node" title="Manta Style">
+                  <img src="/static/showcase/icon_manta.png" alt="Manta Style" loading="lazy" />
+                </button>
+                <span class="build-flow-arrow" aria-hidden="true">→</span>
+                <button type="button" class="build-node" title="Black King Bar">
+                  <img src="/static/showcase/icon_black_king_bar.png" alt="Black King Bar" loading="lazy" />
+                </button>
+                <span class="build-flow-arrow" aria-hidden="true">→</span>
+                <button type="button" class="build-node" title="Butterfly">
+                  <img src="/static/showcase/icon_butterfly.png" alt="Butterfly" loading="lazy" />
+                </button>
+              </div>
+            </div>
+          </div>
+          <figure class="showcase-media">
+            <button type="button" class="shot-zoom-btn" data-zoom-src="/static/showcase/app_meta.png" data-zoom-title="Мета и сборки DotaBooster">
+              <img src="/static/showcase/app_meta.png" alt="Мета и актуальная сборка предметов по стадиям" loading="lazy" />
+            </button>
+          </figure>
+        </article>
+
+        <!-- Feature 4: In-game Overlay & Timers -->
+        <article class="showcase-row showcase-row-reverse">
+          <div class="showcase-copy">
+            <h2>Уведомления в матче и доска тренера поверх игры</h2>
+            <p>
+              Неблокирующий клики оверлей поверх окна Dota 2 показывает тайминги рун, прудов лотосов, Терзателя и Рошана, доску тренера с выкупом и сборкой над инвентарём — без сворачивания игры.
+            </p>
+          </div>
+          <figure class="showcase-media">
+            <button type="button" class="shot-zoom-btn" data-zoom-src="/static/showcase/app_overlay.png" data-zoom-title="Внутриигровой оверлей DotaBooster">
+              <img src="/static/showcase/app_overlay.png" alt="Настройки внутриигрового оверлея DotaBooster" loading="lazy" />
+            </button>
+          </figure>
+        </article>
+      </div>
+    </section>
+
+    <!-- TAB: ВОПРОСЫ -->
+    <section id="tab-faq" class="tab-panel" role="tabpanel" hidden>
+      <div class="faq-wrap">
+        <header class="section-head">
+          <h1>Вопросы и ответы</h1>
+        </header>
+
+        <div class="faq-list">
+          <div class="faq-item open">
+            <button type="button" class="faq-trigger" aria-expanded="true">
+              <span>Безопасно ли использовать DotaBooster? За это не банят?</span>
+              <span class="faq-plus" aria-hidden="true"></span>
+            </button>
+            <div class="faq-panel">
+              <div class="faq-panel-inner">
+                <p>Да, программа работает через официальный интерфейс Dota 2 и системный захват изображения, не внедряется в файлы и память игры.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="faq-item">
+            <button type="button" class="faq-trigger" aria-expanded="false">
+              <span>Как подключить программу к Dota 2?</span>
+              <span class="faq-plus" aria-hidden="true"></span>
+            </button>
+            <div class="faq-panel">
+              <div class="faq-panel-inner">
+                <p>При первом запуске DotaBooster автоматически находит Steam и настраивает подключение. При необходимости путь и параметры можно проверить во вкладке «Настройки».</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="faq-item">
+            <button type="button" class="faq-trigger" aria-expanded="false">
+              <span>Какой режим экрана нужен для работы оверлея?</span>
+              <span class="faq-plus" aria-hidden="true"></span>
+            </button>
+            <div class="faq-panel">
+              <div class="faq-panel-inner">
+                <p>Для отображения уведомлений, доски тренера и панели сборки поверх игры выберите «Окно без рамки» в настройках видео Dota 2.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="faq-item">
+            <button type="button" class="faq-trigger" aria-expanded="false">
+              <span>Что даёт подписка DotaBooster Pro?</span>
+              <span class="faq-plus" aria-hidden="true"></span>
+            </button>
+            <div class="faq-panel">
+              <div class="faq-panel-inner">
+                <p>Подписка открывает оверлей сборки над инвентарём, контр-слоты под 5v5 драфт, распознавание врагов на карте и трекер вардов, доску тренера и оформление профиля.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="faq-item" id="faq-partners">
+            <button type="button" class="faq-trigger" aria-expanded="false">
+              <span>Есть ли условия для партнёров и реферальная программа?</span>
+              <span class="faq-plus" aria-hidden="true"></span>
+            </button>
+            <div class="faq-panel">
+              <div class="faq-panel-inner">
+                <p>Внутри приложения во вкладке «Аккаунт» доступна личная ссылка (+30 дней Pro за каждого приглашённого друга). По вопросам сотрудничества и стримерских интеграций пишите в поддержку Telegram.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB: ОПЛАТА -->
+    <section id="tab-pricing" class="tab-panel" role="tabpanel" hidden>
+      <div class="plans-wrap" aria-labelledby="plans-heading">
+        <header class="plans-header">
+          <h1 id="plans-heading">Подписки DotaBooster</h1>
+        </header>
+
+        <div id="plans-grid" class="plans-grid">
+          <article class="plan-card" data-plan-id="basic">
+            <div class="plan-top">
+              <span class="plan-name">Базовый</span>
+              <span class="plan-badge">Бесплатно</span>
+            </div>
+            <div class="plan-price-row">
+              <span class="plan-price">0 ₽</span>
+              <span class="plan-period">навсегда</span>
+            </div>
+            <div class="plan-subnote">Базовые функции без ограничений по времени</div>
+            <ul class="plan-list">
+              <li>Таймеры рун, Рошана и Аегиса</li>
+              <li>Базовая сборка предметов по стадиям</li>
+              <li>Озвучка: Аниме, Альтушка и Грязнулька</li>
+              <li>Пул «Мои герои» и 5 тем оформления</li>
+            </ul>
+            <button type="button" class="plan-btn plan-btn-secondary" data-select-basic="true">
+              Базовый доступ
+            </button>
+          </article>
+
+          <article class="plan-card plan-card-featured" data-plan-id="pro">
+            <div class="plan-top-line"></div>
+            <div class="plan-top">
+              <span class="plan-name">Pro</span>
+              <span class="plan-badge plan-badge-accent">Полный доступ</span>
+            </div>
+
+            <div class="period-switch" role="tablist" aria-label="Срок подписки">
+              <span id="period-glider" class="period-glider" aria-hidden="true"></span>
+              <button type="button" class="period-btn active" data-months="1" aria-selected="true">
+                1 мес
+              </button>
+              <button type="button" class="period-btn" data-months="3" aria-selected="false">
+                3 мес
+                <span class="period-save">−17%</span>
+              </button>
+              <button type="button" class="period-btn" data-months="6" aria-selected="false">
+                6 мес
+                <span class="period-save">−33%</span>
+              </button>
+            </div>
+
+            <div class="plan-price-row">
+              <span id="pro-price" class="plan-price">299 ₽</span>
+              <span class="plan-period">/ мес</span>
+            </div>
+
+            <ul class="plan-list">
+              <li>Всё из тарифа Базовый</li>
+              <li>Оверлей сборки над инвентарём и контр-слоты</li>
+              <li>Распознавание врагов на карте и трекер вардов</li>
+              <li>Доска тренера, прокачка скиллов, выкуп и вардинг</li>
+              <li>Живые тайминги, рамки, фоны и значки профиля</li>
+            </ul>
+            <button id="pro-submit-btn" type="button" class="plan-btn plan-btn-primary">
+              Выбрать на 1 мес за 299 ₽
+            </button>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="site-footer-inner">
+      <div class="footer-col">
+        <div class="footer-col-title">Продукт</div>
+        <ul class="footer-links-col">
+          <li><a href="#home" data-switch-tab="home" data-scroll-target="how-it-works">Как работает</a></li>
+          <li><a href="#pricing" data-switch-tab="pricing">Цены</a></li>
+          <li><a href="https://t.me/dotabooster_news" target="_blank" rel="noopener noreferrer">Сообщество</a></li>
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <div class="footer-col-title">Документы</div>
+        <ul class="footer-links-col">
+          <li><button type="button" class="footer-link-btn" data-doc="offer">Публичная оферта</button></li>
+          <li><button type="button" class="footer-link-btn" data-doc="privacy">Персональные данные</button></li>
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <div class="footer-col-title">Связаться</div>
+        <ul class="footer-links-col">
+          <li><a href="https://t.me/dotabooster_support" target="_blank" rel="noopener noreferrer">Поддержка в Telegram</a></li>
+          <li><a href="https://t.me/dotabooster_news" target="_blank" rel="noopener noreferrer">Канал в Telegram</a></li>
+        </ul>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Documents Modal -->
+  <div id="doc-modal" class="doc-modal" hidden role="dialog" aria-modal="true" aria-labelledby="doc-modal-title">
+    <div class="doc-modal-backdrop" data-close-modal="true"></div>
+    <div class="doc-modal-card">
+      <div class="plan-top-line"></div>
+      <div class="doc-modal-head">
+        <h2 id="doc-modal-title"></h2>
+        <button type="button" class="doc-modal-close" data-close-modal="true" aria-label="Закрыть">✕</button>
+      </div>
+      <div id="doc-modal-body" class="doc-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Screenshot Zoom Lightbox -->
+  <div id="shot-modal" class="doc-modal" hidden role="dialog" aria-modal="true" aria-labelledby="shot-modal-title">
+    <div class="doc-modal-backdrop" data-close-shot="true"></div>
+    <div class="shot-modal-card">
+      <div class="plan-top-line"></div>
+      <div class="doc-modal-head">
+        <h2 id="shot-modal-title"></h2>
+        <button type="button" class="doc-modal-close" data-close-shot="true" aria-label="Закрыть">✕</button>
+      </div>
+      <img id="shot-modal-img" src="" alt="" />
+    </div>
+  </div>
+
+  <script type="module" src="/static/scene.js?v=3"></script>
+  <script type="module" src="/static/hero3d.js?v=3"></script>
+  <script src="/static/app.js?v=3"></script>
+</body>
+</html>
