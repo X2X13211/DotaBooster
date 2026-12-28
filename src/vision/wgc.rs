@@ -42,6 +42,7 @@ struct WgcSessionState {
     staging: Option<(ID3D11Texture2D, u32, u32, DXGI_FORMAT)>,
     last_frame: Option<(CapturedRgba, Instant)>,
     last_roi: Option<((i32, i32, i32, i32), CapturedRgba, Instant)>,
+    last_any_frame_at: Instant,
 }
 
 struct WgcManager {
@@ -135,6 +136,7 @@ fn init_session_for_window(hwnd_raw: isize, vp_w: i32, vp_h: i32) -> windows::co
         staging: None,
         last_frame: None,
         last_roi: None,
+        last_any_frame_at: Instant::now(),
     })
 }
 
@@ -301,6 +303,18 @@ pub fn capture_dota_wgc_roi(
     capture_dota_wgc_impl(hwnd_raw, vp_w, vp_h, Some(roi), non_black_check)
 }
 
+/// True when an active WGC session recently produced valid Dota frames (< 2.5s),
+/// letting callers skip synchronous multi-second PrintWindow stalls between DWM swaps.
+pub fn is_session_healthy(hwnd_raw: isize) -> bool {
+    WGC_MANAGER.with(|cell| {
+        let mgr = cell.borrow();
+        mgr.session
+            .as_ref()
+            .map(|s| s.hwnd_raw == hwnd_raw && s.last_any_frame_at.elapsed() <= Duration::from_millis(2500))
+            .unwrap_or(false)
+    })
+}
+
 fn capture_dota_wgc_impl(
     hwnd_raw: isize,
     vp_w: i32,
@@ -356,10 +370,12 @@ fn capture_dota_wgc_impl(
         if let Some(frame) = latest_frame {
             match readback_wgc_region(st, frame, vp_w, vp_h, roi) {
                 Ok(cap) if non_black_check(&cap.rgba, cap.w, cap.h) => {
+                    let frame_now = Instant::now();
+                    st.last_any_frame_at = frame_now;
                     if let Some(r) = roi {
-                        st.last_roi = Some((r, cap.clone(), Instant::now()));
+                        st.last_roi = Some((r, cap.clone(), frame_now));
                     } else {
-                        st.last_frame = Some((cap.clone(), Instant::now()));
+                        st.last_frame = Some((cap.clone(), frame_now));
                     }
                     return Some(cap);
                 }
@@ -367,37 +383,40 @@ fn capture_dota_wgc_impl(
                 Err(_) => {
                     // Reset session cleanly and fall back to PrintWindow on transient DXGI failure.
                     mgr.session = None;
-                    mgr.cooldown_until = Some(now + Duration::from_secs(5));
+                    mgr.cooldown_until = Some(now + Duration::from_millis(500));
                     return None;
                 }
             }
         }
 
-        // Reuse fresh compositor frame up to 650ms when DWM didn't emit a new swap between reads.
+        // Reuse fresh compositor frame up to 110ms for ROI / 180ms for full when DWM didn't emit a new swap between reads.
         if let Some(r) = roi {
             if let Some((ref full, ts)) = st.last_frame {
-                if ts.elapsed() <= Duration::from_millis(650) {
+                if ts.elapsed() <= Duration::from_millis(180) {
                     if let Some(cropped) = full.crop(r.0, r.1, r.2, r.3) {
                         return Some(cropped);
                     }
                 }
             }
             if let Some((cached_r, ref cached_roi, ts)) = st.last_roi {
-                if cached_r == r && ts.elapsed() <= Duration::from_millis(650) {
+                if cached_r == r && ts.elapsed() <= Duration::from_millis(110) {
                     return Some(cached_roi.clone());
                 }
             }
         } else if let Some((ref cached, ts)) = st.last_frame {
-            if ts.elapsed() <= Duration::from_millis(650)
+            if ts.elapsed() <= Duration::from_millis(180)
                 && (cached.w as i32 - vp_w).abs() <= 4
                 && (cached.h as i32 - vp_h).abs() <= 4
             {
                 return Some(cached.clone());
             }
-            if ts.elapsed() > Duration::from_millis(1600) {
-                mgr.session = None;
-                mgr.cooldown_until = Some(now + Duration::from_secs(5));
-            }
+        }
+
+        // Only reset WGC if BOTH full and ROI reads produced zero frames for >3s (never reset just because
+        // recent ticks were ROI-only while st.last_frame stayed untouched!).
+        if st.last_any_frame_at.elapsed() > Duration::from_millis(3000) {
+            mgr.session = None;
+            mgr.cooldown_until = Some(now + Duration::from_millis(500));
         }
         None
     })

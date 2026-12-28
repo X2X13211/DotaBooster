@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="crimson">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>DotaBooster — Оплата подписки</title>
+  <link rel="icon" type="image/png" href="/static/db_avatar.png" />
+  <link rel="stylesheet" href="/static/styles.css?v=4" />
+</head>
+<body>
+  <canvas id="bg-canvas" aria-hidden="true"></canvas>
+  <div class="vignette" aria-hidden="true"></div>
+
+  <div id="checkout-status" class="checkout-status" role="status" aria-live="polite"></div>
+
+  <main class="shell">
+    <section class="checkout-card" aria-labelledby="checkout-heading">
+      <div class="plan-top-line"></div>
+      <div class="checkout-inner">
+        <a id="back-link" href="/" class="back-link">
+          <svg class="back-arrow" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M10.5 3.5L5.5 8L10.5 12.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>Назад к подпискам</span>
+        </a>
+
+        <h1 id="checkout-heading" class="checkout-title">Оплата подписки Pro</h1>
+
+        <div class="order-summary">
+          <div>
+            <div id="order-title" class="order-name">Подписка Pro на 1 месяц</div>
+          </div>
+          <div id="order-total" class="order-total">299 ₽</div>
+        </div>
+
+        <form id="checkout-form" novalidate>
+          <div id="auto-account-box" class="auto-account-box" hidden>
+            <div>
+              <span class="auto-account-label">Аккаунт DotaBooster</span>
+              <div id="auto-account-name" class="auto-account-value"></div>
+            </div>
+          </div>
+
+          <div id="manual-account-field" class="field">
+            <label for="account">Аккаунт DotaBooster</label>
+            <input
+              id="account"
+              name="account"
+              type="text"
+              autocomplete="username"
+              placeholder="Логин или почта"
+              required
+            />
+          </div>
+
+          <div class="field">
+            <label for="receipt-email">Почта для чека</label>
+            <input
+              id="receipt-email"
+              name="receipt_email"
+              type="email"
+              autocomplete="email"
+              placeholder="Введите почту для чека"
+              maxlength="120"
+              required
+            />
+          </div>
+
+          <div class="field">
+            <label for="promo-code">Промокод</label>
+            <div class="promo-input-wrap">
+              <input
+                id="promo-code"
+                name="promo_code"
+                type="text"
+                placeholder="Введите промокод"
+                maxlength="32"
+              />
+              <button id="apply-promo-btn" type="button" class="promo-inline-btn">Применить</button>
+            </div>
+            <div id="promo-note" class="promo-note"></div>
+          </div>
+
+          <button id="pay-btn" type="submit" class="plan-btn plan-btn-primary">
+            Оплатить 299 ₽
+          </button>
+        </form>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/static/scene.js?v=4"></script>
+  <script src="/static/checkout.js?v=4"></script>
+  <script src="/static/metrika-consent.js?v=4"></script>
+</body>
+</html>

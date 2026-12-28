@@ -43,6 +43,7 @@ pub struct RecHero {
 pub struct DraftRecommendation {
     pub hero: RecHero,
     pub score: i32,
+    pub fit_pct: u8,
     pub reason: String,
     pub is_favorite: bool,
 }
@@ -919,6 +920,156 @@ pub fn build_live_draft_advice_with_prefs(
     score_draft_candidates(role, picked_hero, allies, enemies, banned, db, Some(prefs))
 }
 
+/// Overlay-ready draft picks: always guarantees at least 5 recommended heroes for the chosen role,
+/// falling back cleanly to proven role Meta picks in Turbo / Bots when enemy picks are hidden.
+pub fn recommend_draft_overlay_picks(
+    role: Role,
+    picked_hero: &str,
+    allies: &[String],
+    enemies: &[String],
+    banned: &[String],
+    db: Option<&MetaDatabase>,
+    prefs: Option<&HeroPoolPrefs>,
+) -> DraftAdvice {
+    let mut advice = score_draft_candidates(role, picked_hero, allies, enemies, banned, db, prefs);
+    if advice.recommendations.len() >= 5 {
+        return advice;
+    }
+
+    let unavailable: Vec<String> = allies
+        .iter()
+        .chain(enemies.iter())
+        .chain(banned.iter())
+        .map(|s| normalize_hero_key(s))
+        .collect();
+    let mut chosen: Vec<String> = advice
+        .recommendations
+        .iter()
+        .map(|r| normalize_hero_key(&r.hero.id))
+        .collect();
+
+    // Pad first from strict role pool (ignoring strict_favorites filter if favorites < 5), then any remaining meta hero.
+    let mut pad_pool: Vec<&super::heroes::CatalogHero> = super::heroes::ALL_HEROES
+        .iter()
+        .filter(|h| h.roles.contains(&role))
+        .collect();
+    pad_pool.sort_by(|a, b| {
+        let ab = offline_meta_role_bonus(role, a.key)
+            + db.and_then(|d| d.find_hero(a.key).map(|m| ((m.high_wr - 50.0) * 3.0).round() as i32)).unwrap_or(0);
+        let bb = offline_meta_role_bonus(role, b.key)
+            + db.and_then(|d| d.find_hero(b.key).map(|m| ((m.high_wr - 50.0) * 3.0).round() as i32)).unwrap_or(0);
+        bb.cmp(&ab)
+    });
+
+    for entry in pad_pool.into_iter().chain(super::heroes::ALL_HEROES.iter()) {
+        if advice.recommendations.len() >= 5 {
+            break;
+        }
+        if chosen.iter().any(|k| k == entry.key) || unavailable.iter().any(|u| u == entry.key) {
+            continue;
+        }
+        if prefs.map(|p| p.is_ignored(entry.key)).unwrap_or(false) {
+            continue;
+        }
+        chosen.push(entry.key.to_string());
+        let prev_pct = advice
+            .recommendations
+            .last()
+            .map(|r| r.fit_pct)
+            .unwrap_or(78);
+        let raw_score = 52 + offline_meta_role_bonus(role, entry.key);
+        let fit_pct = score_to_fit_pct(raw_score, false).min(prev_pct.saturating_sub(2).max(60));
+        advice.recommendations.push(DraftRecommendation {
+            hero: RecHero {
+                id: format!("npc_dota_hero_{}", entry.key),
+                name: entry.name.to_string(),
+            },
+            score: raw_score,
+            fit_pct,
+            reason: catalog_style_tag(entry).to_string(),
+            is_favorite: false,
+        });
+    }
+    advice
+}
+
+fn offline_meta_role_bonus(role: Role, key: &str) -> i32 {
+    let tier_list: &[&str] = match role {
+        Role::Carry => &[
+            "life_stealer",
+            "juggernaut",
+            "medusa",
+            "morphling",
+            "drow_ranger",
+            "slark",
+            "templar_assassin",
+            "phantom_assassin",
+            "luna",
+            "faceless_void",
+        ],
+        Role::Mid => &[
+            "storm_spirit",
+            "ember_spirit",
+            "puck",
+            "sand_king",
+            "queenofpain",
+            "lina",
+            "viper",
+            "nevermore",
+            "leshrac",
+            "invoker",
+        ],
+        Role::Offlane => &[
+            "axe",
+            "mars",
+            "centaur",
+            "sand_king",
+            "tidehunter",
+            "legion_commander",
+            "bristleback",
+            "underlord",
+            "dawnbreaker",
+            "primal_beast",
+        ],
+        Role::Support4 => &[
+            "spirit_breaker",
+            "earthshaker",
+            "hoodwink",
+            "rubick",
+            "tusk",
+            "nyx_assassin",
+            "tiny",
+            "marci",
+            "shadow_shaman",
+            "weaver",
+        ],
+        Role::Support5 => &[
+            "lich",
+            "witch_doctor",
+            "jakiro",
+            "oracle",
+            "crystal_maiden",
+            "lion",
+            "warlock",
+            "dazzle",
+            "disruptor",
+            "undying",
+        ],
+    };
+    tier_list
+        .iter()
+        .position(|&k| k == key)
+        .map(|pos| 10 - (pos as i32).min(9))
+        .unwrap_or(0)
+}
+
+fn score_to_fit_pct(raw_score: i32, is_fav: bool) -> u8 {
+    let fav_nudge = if is_fav { 5 } else { 0 };
+    let effective = raw_score + fav_nudge;
+    let pct = 58 + ((effective - 42) * 39 / 46).clamp(1, 41);
+    pct.clamp(58, 99) as u8
+}
+
 fn score_draft_candidates(
     role: Role,
     picked_hero: &str,
@@ -973,12 +1124,12 @@ fn score_draft_candidates(
         seen_keys.insert(entry.key.to_string());
 
         let profile = find_profile(entry.key);
-        let mut score = if profile.is_some() { 52 } else { 50 };
+        let mut raw_score = if profile.is_some() { 52 } else { 50 };
         if entry.roles.first() == Some(&role) {
-            score += 4;
+            raw_score += 5;
         }
-        if is_fav {
-            score += 48;
+        if enemy_keys.is_empty() {
+            raw_score += offline_meta_role_bonus(role, entry.key);
         }
 
         let mut good_against = Vec::new();
@@ -987,24 +1138,28 @@ fn score_draft_candidates(
         if let Some(prof) = profile {
             for ek in &enemy_keys {
                 if prof.counters.contains(&ek.as_str()) {
-                    score += 22;
+                    raw_score += 22;
                     good_against.push(pretty_key(ek));
                 }
                 if prof.weak_to.contains(&ek.as_str()) {
-                    score -= 18;
+                    raw_score -= 18;
                     bad_against.push(pretty_key(ek));
                 }
             }
         } else {
             let bonus = style_counter_bonus(entry.style, entry.key, &enemy_keys);
-            score += bonus.0;
+            raw_score += bonus.0;
             good_against.extend(bonus.1);
         }
 
         let mut extra_notes = Vec::new();
         if let Some(d) = db {
             if let Some(mh) = d.find_hero(entry.key) {
-                let mut wr_delta = (mh.high_wr - 50.0) * 1.3;
+                let wr_mul = if enemy_keys.is_empty() { 2.1 } else { 1.3 };
+                let mut wr_delta = (mh.high_wr - 50.0) * wr_mul;
+                if enemy_keys.is_empty() && mh.high_picks > 0 {
+                    wr_delta += (mh.high_picks as f32).log10().max(0.0).min(6.0) * 1.1;
+                }
                 if mh.high_picks > 0 {
                     extra_notes.push(format!("WR {:.1}%", mh.high_wr));
                 }
@@ -1021,14 +1176,20 @@ fn score_draft_candidates(
                         }
                     }
                 }
-                score += wr_delta.round() as i32;
+                raw_score += wr_delta.round() as i32;
             }
         }
+
+        let score = raw_score + if is_fav { 48 } else { 0 };
+        let fit_pct = score_to_fit_pct(raw_score, is_fav);
 
         let base_reason = if !good_against.is_empty() {
             format!("Силён против {}", good_against.join(", "))
         } else if !bad_against.is_empty() {
             format!("Осторожно: слаб против {}", bad_against.join(", "))
+        } else if enemy_keys.is_empty() {
+            let tag = profile.map(|p| p.style_tag).unwrap_or_else(|| catalog_style_tag(entry));
+            format!("Мета на роль · {tag}")
         } else if let Some(prof) = profile {
             prof.style_tag.to_string()
         } else {
@@ -1047,13 +1208,21 @@ fn score_draft_candidates(
                 name: entry.name.to_string(),
             },
             score,
+            fit_pct,
             reason,
             is_favorite: is_fav,
         });
     }
 
-    scored.sort_by(|a, b| b.score.cmp(&a.score));
+    scored.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| b.fit_pct.cmp(&a.fit_pct)));
     scored.truncate(25);
+    let mut prev_pct = 99u8;
+    for rec in &mut scored {
+        if rec.fit_pct > prev_pct {
+            rec.fit_pct = prev_pct;
+        }
+        prev_pct = rec.fit_pct;
+    }
 
     let (strategy_headline, strategy_detail) = if !picked_hero.is_empty() {
         if let Some(prof) = find_profile(picked_hero) {
@@ -1072,12 +1241,13 @@ fn score_draft_candidates(
     } else if let Some(top) = scored.first() {
         if enemies.is_empty() {
             (
-                format!("Подбор на роль: {}", role.label()),
-                "Выбери пики врагов ниже".to_string(),
+                format!("Топ-5 мета-пиков: {}", role.label()),
+                "Пики врагов скрыты (турбо / боты) — предложены лучшие мета-герои на роль."
+                    .to_string(),
             )
         } else {
             (
-                format!("Лучший пик сейчас: {}", top.hero.name),
+                format!("Лучший пик сейчас: {} ({}%)", top.hero.name, top.fit_pct),
                 top.reason.clone(),
             )
         }
@@ -1211,5 +1381,44 @@ mod tests {
             let pool = role_pool_heroes(role);
             assert_eq!(pool.len(), 15, "expected 15 heroes for {:?}", role);
         }
+    }
+
+    #[test]
+    fn draft_percentages_descend_and_overlay_always_returns_five_for_bots_or_turbo() {
+        // Blind pick (Bots / Turbo): 0 enemies -> returns >= 5 strong meta heroes with descending %
+        for role in Role::ALL {
+            let blind = recommend_draft_overlay_picks(role, "", &[], &[], &[], None, None);
+            assert!(
+                blind.recommendations.len() >= 5,
+                "{role:?} returned < 5 recommendations: {}",
+                blind.recommendations.len()
+            );
+            assert!(
+                blind.recommendations[0].fit_pct >= 60 && blind.recommendations[0].fit_pct <= 99
+            );
+            for win in blind.recommendations.windows(2) {
+                assert!(
+                    win[0].fit_pct >= win[1].fit_pct,
+                    "{role:?} percentages must be descending: {} < {}",
+                    win[0].fit_pct,
+                    win[1].fit_pct
+                );
+            }
+        }
+
+        // Strict favorites with only 1 hero -> overlay wrapper still pads up to 5 picks
+        let mut prefs = HeroPoolPrefs::default();
+        prefs.toggle_favorite(Role::Mid, "puck");
+        prefs.only_favorites_in_draft = true;
+        let padded = recommend_draft_overlay_picks(
+            Role::Mid,
+            "",
+            &[],
+            &["npc_dota_hero_huskar".to_string()],
+            &[],
+            None,
+            Some(&prefs),
+        );
+        assert!(padded.recommendations.len() >= 5);
     }
 }

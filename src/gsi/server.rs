@@ -1,10 +1,10 @@
-use super::types::{GsiPayload, NormalizedGameState};
+use super::types::{GsiPayload, MatchPhase, NormalizedGameState};
 use eframe::egui;
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tiny_http::{Response, Server};
 
 static LAST_GSI_LOG_UNIX: AtomicU64 = AtomicU64::new(0);
@@ -50,6 +50,7 @@ pub struct SharedGsiState {
     pub packet_count: Mutex<u64>,
     pub last_error: Mutex<Option<String>>,
     pub repaint_ctx: Mutex<Option<egui::Context>>,
+    pub clock_anchor: Mutex<Option<(i32, Instant, bool)>>,
     pub shutdown: AtomicBool,
     pub packet_seq: AtomicU64,
     pub packet_notify: Condvar,
@@ -64,6 +65,7 @@ impl Default for SharedGsiState {
             packet_count: Mutex::new(0),
             last_error: Mutex::new(None),
             repaint_ctx: Mutex::new(None),
+            clock_anchor: Mutex::new(None),
             shutdown: AtomicBool::new(false),
             packet_seq: AtomicU64::new(0),
             packet_notify: Condvar::new(),
@@ -78,6 +80,77 @@ impl SharedGsiState {
             let _ = self.packet_notify.wait_timeout(guard, timeout);
         } else {
             std::thread::sleep(timeout);
+        }
+    }
+
+    pub fn update_clock_anchor(&self, normalized: &NormalizedGameState) {
+        let Ok(mut guard) = self.clock_anchor.lock() else {
+            return;
+        };
+        let in_live = matches!(normalized.phase(), MatchPhase::PreGame | MatchPhase::InProgress);
+        if !in_live {
+            *guard = None;
+            return;
+        }
+        let now = normalized.received_at.unwrap_or_else(Instant::now);
+        let clk = normalized.map.clock_time;
+        if normalized.map.paused {
+            *guard = Some((clk, now, true));
+            return;
+        }
+        match *guard {
+            Some((prev_clk, prev_at, _)) if clk == prev_clk + 1 && now.duration_since(prev_at) <= Duration::from_millis(2400) => {
+                // Caught exact integer second rollover from Dota 2 (~0.1s GSI throttle -> midpoint -45ms).
+                let snapped = now.checked_sub(Duration::from_millis(45)).unwrap_or(now);
+                *guard = Some((clk, snapped, true));
+            }
+            Some((prev_clk, _, _)) if (clk - prev_clk).abs() <= 1 => {}
+            _ => {
+                *guard = Some((clk, now, false));
+            }
+        }
+    }
+
+    pub fn synced_clock_now(&self, state: &mut NormalizedGameState) {
+        if state.is_simulated
+            || state.map.paused
+            || !matches!(state.phase(), MatchPhase::PreGame | MatchPhase::InProgress)
+        {
+            return;
+        }
+        let now = Instant::now();
+        let rec_age = state
+            .received_at
+            .map(|r| now.saturating_duration_since(r).as_secs_f32())
+            .unwrap_or(0.0);
+        if rec_age > 4.0 {
+            return;
+        }
+
+        if let Ok(guard) = self.clock_anchor.lock() {
+            if let Some((anchor_clk, anchor_at, locked)) = *guard {
+                let raw_clk = state.map.clock_time;
+                let synced = if locked {
+                    let est = anchor_clk
+                        + (now.saturating_duration_since(anchor_at).as_secs_f32() + 0.03)
+                            .floor() as i32;
+                    est.clamp(raw_clk, raw_clk + 1)
+                } else {
+                    let est = raw_clk + ((rec_age + 0.15).floor() as i32).clamp(0, 1);
+                    est.max(raw_clk)
+                };
+                let delta = synced - raw_clk;
+                if delta > 0 {
+                    state.map.clock_time = synced;
+                    state.map.game_time += delta;
+                }
+                return;
+            }
+        }
+        let delta = ((rec_age + 0.15).floor() as i32).clamp(0, 1);
+        if delta > 0 {
+            state.map.clock_time += delta;
+            state.map.game_time += delta;
         }
     }
 }
@@ -139,6 +212,7 @@ pub fn spawn_gsi_server(port: u16, shared: Arc<SharedGsiState>) {
 
                     let normalized = NormalizedGameState::from_raw(&raw, count, now_unix);
                     maybe_dump_gsi_latest(&body, &normalized, now_unix);
+                    shared.update_clock_anchor(&normalized);
                     if let Ok(mut latest) = shared.latest.lock() {
                         *latest = Some(normalized);
                     }

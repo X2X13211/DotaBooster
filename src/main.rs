@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod auth;
 mod coach;
 mod gsi;
 mod meta;
@@ -12,7 +13,7 @@ mod vision;
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily, ViewportBuilder};
 use gsi::server::{spawn_gsi_server, SharedGsiState, DEFAULT_GSI_PORT};
 use std::sync::Arc;
-use ui::DotaBusterApp;
+use ui::{DotaBoosterShell, LOGIN_WIN_H, LOGIN_WIN_W};
 
 fn load_app_icon() -> Option<egui::IconData> {
     let img = image::load_from_memory(include_bytes!("../assets/db_avatar.png")).ok()?;
@@ -90,9 +91,9 @@ fn main() -> Result<(), eframe::Error> {
     let mut viewport = ViewportBuilder::default()
         .with_title("DotaBooster")
         .with_decorations(false)
-        .with_inner_size([1300.0, 800.0])
-        .with_min_inner_size([1300.0, 800.0])
-        .with_max_inner_size([1300.0, 800.0])
+        .with_inner_size([LOGIN_WIN_W, LOGIN_WIN_H])
+        .with_min_inner_size([LOGIN_WIN_W, LOGIN_WIN_H])
+        .with_max_inner_size([LOGIN_WIN_W, LOGIN_WIN_H])
         .with_resizable(false)
         .with_maximize_button(false);
     if let Some(icon) = load_app_icon() {
@@ -109,7 +110,7 @@ fn main() -> Result<(), eframe::Error> {
         options,
         Box::new(move |cc| {
             load_windows_fonts(&cc.egui_ctx);
-            Ok(Box::new(DotaBusterApp::new(cc, Arc::clone(&shared_gsi))))
+            Ok(Box::new(DotaBoosterShell::new(cc, Arc::clone(&shared_gsi))))
         }),
     )
 }

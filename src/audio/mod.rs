@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AudioMode {
     Chime,
     Voice,
@@ -51,6 +51,8 @@ pub struct VoicePrefsCfg {
     pub rate_pct: i32,
     #[serde(default = "default_volume_pct")]
     pub volume_pct: i32,
+    #[serde(default)]
+    pub mode: Option<AudioMode>,
 }
 
 fn default_rate_pct() -> i32 {
@@ -61,12 +63,19 @@ fn default_volume_pct() -> i32 {
     80
 }
 
+impl VoicePrefsCfg {
+    pub fn resolved_mode(&self) -> AudioMode {
+        self.mode.unwrap_or(AudioMode::Voice)
+    }
+}
+
 impl Default for VoicePrefsCfg {
     fn default() -> Self {
         Self {
             narrator: VoiceNarrator::Anime,
             rate_pct: 100,
             volume_pct: 80,
+            mode: Some(AudioMode::Voice),
         }
     }
 }
@@ -113,7 +122,9 @@ pub enum VoiceClipKind {
     StartGold,
     BountySoon,
     WaterSoon,
+    WaterSoonNoBottle,
     WaterSpawn,
+    WaterSpawnNoBottle,
     PowerSoon,
     PowerSpawn,
     LotusSoon,
@@ -156,7 +167,9 @@ macro_rules! define_voice_pack {
             pub static START_GOLD: &[u8] = include_bytes!(concat!("../../assets/voice/", $folder, "/start_gold.wav"));
             pub static BOUNTY_SOON: &[u8] = include_bytes!(concat!("../../assets/voice/", $folder, "/bounty_soon.wav"));
             pub static WATER_SOON: &[u8] = include_bytes!(concat!("../../assets/voice/", $folder, "/water_soon.wav"));
+            pub static WATER_SOON_NO_BOTTLE: &[u8] = include_bytes!(concat!("../../assets/voice/", $folder, "/water_soon_nobottle.wav"));
             pub static WATER_SPAWN: &[u8] = include_bytes!(concat!("../../assets/voice/", $folder, "/water_spawn.wav"));
+            pub static WATER_SPAWN_NO_BOTTLE: &[u8] = include_bytes!(concat!("../../assets/voice/", $folder, "/water_spawn_nobottle.wav"));
             pub static POWER_SOON: &[u8] = include_bytes!(concat!("../../assets/voice/", $folder, "/power_soon.wav"));
             pub static POWER_SPAWN: &[u8] = include_bytes!(concat!("../../assets/voice/", $folder, "/power_spawn.wav"));
             pub static LOTUS_SOON: &[u8] = include_bytes!(concat!("../../assets/voice/", $folder, "/lotus_soon.wav"));
@@ -195,7 +208,9 @@ macro_rules! define_voice_pack {
                     VoiceClipKind::StartGold => START_GOLD,
                     VoiceClipKind::BountySoon => BOUNTY_SOON,
                     VoiceClipKind::WaterSoon => WATER_SOON,
+                    VoiceClipKind::WaterSoonNoBottle => WATER_SOON_NO_BOTTLE,
                     VoiceClipKind::WaterSpawn => WATER_SPAWN,
+                    VoiceClipKind::WaterSpawnNoBottle => WATER_SPAWN_NO_BOTTLE,
                     VoiceClipKind::PowerSoon => POWER_SOON,
                     VoiceClipKind::PowerSpawn => POWER_SPAWN,
                     VoiceClipKind::LotusSoon => LOTUS_SOON,
@@ -223,7 +238,7 @@ macro_rules! define_voice_pack {
             }
 
             #[cfg(test)]
-            pub static ALL: [&[u8]; 36] = [
+            pub static ALL: [&[u8]; 38] = [
                 GREETING,
                 SOUND_ON,
                 ROLE_CARRY,
@@ -236,7 +251,9 @@ macro_rules! define_voice_pack {
                 START_GOLD,
                 BOUNTY_SOON,
                 WATER_SOON,
+                WATER_SOON_NO_BOTTLE,
                 WATER_SPAWN,
+                WATER_SPAWN_NO_BOTTLE,
                 POWER_SOON,
                 POWER_SPAWN,
                 LOTUS_SOON,
@@ -361,15 +378,32 @@ pub fn resolve_clip_kind(raw_text: &str) -> VoiceClipKind {
     if lower.contains("драфт") {
         return VoiceClipKind::DraftStart;
     }
-    if lower.contains("руны воды") {
-        return if lower.contains("через") {
-            VoiceClipKind::WaterSoon
-        } else {
+    let soon_is_imminent = if lower.contains("через") {
+        let secs_num = lower
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|p| !p.is_empty())
+            .filter_map(|p| p.parse::<u32>().ok())
+            .next();
+        secs_num.map(|s| s <= 11).unwrap_or(false)
+    } else {
+        false
+    };
+    if lower.contains("руны воды") || lower.contains("руна воды") {
+        let wants_bottle = lower.contains("bottle") || lower.contains("ботл");
+        return if lower.contains("через") && !soon_is_imminent {
+            if wants_bottle {
+                VoiceClipKind::WaterSoon
+            } else {
+                VoiceClipKind::WaterSoonNoBottle
+            }
+        } else if wants_bottle {
             VoiceClipKind::WaterSpawn
+        } else {
+            VoiceClipKind::WaterSpawnNoBottle
         };
     }
     if lower.contains("руна усиления") {
-        return if lower.contains("через") {
+        return if lower.contains("через") && !soon_is_imminent {
             VoiceClipKind::PowerSoon
         } else {
             VoiceClipKind::PowerSpawn
@@ -379,21 +413,21 @@ pub fn resolve_clip_kind(raw_text: &str) -> VoiceClipKind {
         return VoiceClipKind::BountySoon;
     }
     if lower.contains("лотос") {
-        return if lower.contains("через") || lower.contains("созреют") {
+        return if (lower.contains("через") || lower.contains("созреют")) && !soon_is_imminent {
             VoiceClipKind::LotusSoon
         } else {
             VoiceClipKind::LotusSpawn
         };
     }
     if lower.contains("мудрост") {
-        return if lower.contains("через") {
+        return if lower.contains("через") && !soon_is_imminent {
             VoiceClipKind::WisdomSoon
         } else {
             VoiceClipKind::WisdomSpawn
         };
     }
     if lower.contains("терзатель") {
-        return if lower.contains("через") {
+        return if lower.contains("через") && !soon_is_imminent {
             VoiceClipKind::TormentorSoon
         } else {
             VoiceClipKind::TormentorSpawn
@@ -447,8 +481,23 @@ pub fn resolve_clip_kind(raw_text: &str) -> VoiceClipKind {
 }
 
 /// Returns the pre-mastered embedded WAV clip for `Anime` (`baya`) or `Altushka` (`xenia`),
-/// or `None` for SAPI-backed `Gryaznulka`.
+/// or `None` when the line carries dynamic hero/count tactical callouts (routed to live Russian TTS)
+/// or when `Gryaznulka` is active.
 pub fn resolve_embedded_clip(narrator: VoiceNarrator, raw_text: &str) -> Option<&'static [u8]> {
+    let lower = raw_text.to_lowercase();
+    if lower.contains("под руну")
+        || lower.contains("поставил вард")
+        || lower.contains("в наш лес")
+        || lower.contains("в нашу тройку")
+        || lower.contains("разбей смок")
+        || lower.contains("мана-реген")
+        || lower.contains("первый скилл")
+        || lower.contains("заканчивается мана")
+        || lower.contains("мало маны")
+        || lower.contains("не хватает маны")
+    {
+        return None;
+    }
     let kind = resolve_clip_kind(raw_text);
     match narrator {
         VoiceNarrator::Anime => Some(anime_clips::clip(kind)),
@@ -459,13 +508,13 @@ pub fn resolve_embedded_clip(narrator: VoiceNarrator, raw_text: &str) -> Option<
 
 /// Converts alert/notification headlines into clean, TTS-friendly Russian lines.
 pub fn format_tts_line(narrator: VoiceNarrator, raw_text: &str) -> String {
-    let clean = raw_text
+    let mut clean = raw_text
         .replace('·', ",")
         .replace("Alt+R", "Альт Эр")
         .replace("Alt + R", "Альт Эр")
         .replace("BKB", "БэКаБэ")
         .replace("TP", "телепорт")
-        .replace("HP", "здоровья")
+        .replace("HP", "хэпэ")
         .replace("MKB", "МКБ")
         .replace("Spirit Vessel", "Спирит Вессел")
         .replace("Silver Edge", "Сильвер Эдж")
@@ -500,35 +549,151 @@ pub fn format_tts_line(narrator: VoiceNarrator, raw_text: &str) -> String {
         .replace("Skadi", "Скади")
         .replace("Dust", "Даст")
         .replace("Sentry", "Сентри")
-        .replace("Juggernaut", "Джаггернаута")
-        .replace("Shadow Fiend", "Шэдоу Финда")
-        .replace("Huskar", "Хускара")
-        .replace("Bristleback", "Бристлбэка")
-        .replace("Necrophos", "Некрофоса")
-        .replace("Phantom Assassin", "Фантомку")
-        .replace("Phantom Lancer", "Пэ Эл")
-        .replace("Alchemist", "Алхимика")
-        .replace("Morphling", "Морфлинга")
-        .replace("Lifestealer", "Лайфстилера")
-        .replace("Oracle", "Оракла")
-        .replace("Dazzle", "Даззла")
-        .replace("Abaddon", "Абаддона")
-        .replace("Pudge", "Пуджа")
-        .replace("Riki", "Рики")
-        .replace("Bounty Hunter", "Баунти Хантера")
-        .replace("Nyx Assassin", "Никса")
-        .replace("Lion", "Лиона")
-        .replace("Axe", "Акса")
-        .replace("Ursa", "Урсу")
-        .replace("Slark", "Сларка")
-        .replace("Viper", "Вайпера")
-        .replace("Sniper", "Снайпера")
-        .replace(" з.", " золота")
-        .trim()
-        .to_string();
+        .replace(" з.", " золота");
+
+    // Natural Cyrillic phonetics for all Dota 2 heroes so WinRT Irina/Pavel pronounce every callout cleanly.
+    const HERO_PHONETICS: &[(&str, &str, &str)] = &[
+        ("Anti-Mage", "Антимаг", "Антимага"),
+        ("Phantom Assassin", "Фантомка", "Фантомку"),
+        ("Phantom Lancer", "Фантом Лансер", "Фантом Лансера"),
+        ("Templar Assassin", "Темпларка", "Темпларку"),
+        ("Shadow Fiend", "Шэдоу Финд", "Шэдоу Финда"),
+        ("Shadow Shaman", "Шаман", "Шамана"),
+        ("Shadow Demon", "Шэдоу Демон", "Шэдоу Демона"),
+        ("Crystal Maiden", "Кристал Мэйден", "Кристал Мэйден"),
+        ("Spirit Breaker", "Бара", "Бару"),
+        ("Bounty Hunter", "Баунти Хантер", "Баунти Хантера"),
+        ("Nyx Assassin", "Никс", "Никса"),
+        ("Witch Doctor", "Вич Доктор", "Вич Доктора"),
+        ("Nature's Prophet", "Фурион", "Фуриона"),
+        ("Outworld Devourer", "Одэ", "Одэ"),
+        ("Centaur Warrunner", "Кентавр", "Кентавра"),
+        ("Wraith King", "Врейз Кинг", "Врейз Кинга"),
+        ("Dragon Knight", "Драгон Найт", "Драгон Найта"),
+        ("Chaos Knight", "Хаос Найт", "Хаос Найта"),
+        ("Legion Commander", "Легионка", "Легионку"),
+        ("Storm Spirit", "Шторм Спирит", "Шторм Спирита"),
+        ("Ember Spirit", "Эмбер Спирит", "Эмбер Спирита"),
+        ("Void Spirit", "Войд Спирит", "Войд Спирита"),
+        ("Earth Spirit", "Эрт Спирит", "Эрт Спирита"),
+        ("Faceless Void", "Войд", "Войда"),
+        ("Drow Ranger", "Тракса", "Траксу"),
+        ("Queen of Pain", "Квопа", "Квопу"),
+        ("Vengeful Spirit", "Венга", "Венгу"),
+        ("Skywrath Mage", "Скаймаг", "Скаймага"),
+        ("Ancient Apparition", "Аппарат", "Аппарата"),
+        ("Treant Protector", "Трент", "Трента"),
+        ("Monkey King", "Манки Кинг", "Манки Кинга"),
+        ("Troll Warlord", "Тролль", "Тролля"),
+        ("Primal Beast", "Праймл Бист", "Праймл Биста"),
+        ("Dark Willow", "Дарк Виллоу", "Дарк Виллоу"),
+        ("Dark Seer", "Дарк Сир", "Дарк Сира"),
+        ("Sand King", "Сэнд Кинг", "Сэнд Кинга"),
+        ("Ring Master", "Рингмастер", "Рингмастера"),
+        ("Death Prophet", "Банша", "Баншу"),
+        ("Elder Titan", "Элдер Титан", "Элдер Титана"),
+        ("Night Stalker", "Найт Сталкер", "Найт Сталкера"),
+        ("Keeper of the Light", "Котл", "Котла"),
+        ("Lone Druid", "Лон Друид", "Лон Друида"),
+        ("Arc Warden", "Арк Варден", "Арк Вардена"),
+        ("Ogre Magi", "Огр Маг", "Огра Мага"),
+        ("Winter Wyvern", "Виверна", "Виверну"),
+        ("Juggernaut", "Джаггернаут", "Джаггернаута"),
+        ("Lifestealer", "Лайфстилер", "Лайфстилера"),
+        ("Bloodseeker", "Бладсикер", "Бладсикера"),
+        ("Bristleback", "Бристлбэк", "Бристлбэка"),
+        ("Necrophos", "Некрофос", "Некрофоса"),
+        ("Alchemist", "Алхимик", "Алхимика"),
+        ("Morphling", "Морфлинг", "Морфлинга"),
+        ("Underlord", "Андерлорд", "Андерлорда"),
+        ("Dawnbreaker", "Донбрейкер", "Донбрейкера"),
+        ("Earthshaker", "Шейкер", "Шейкера"),
+        ("Clockwerk", "Клокверк", "Клокверка"),
+        ("Tidehunter", "Тайдхантер", "Тайдхантера"),
+        ("Timbersaw", "Тимбер", "Тимбера"),
+        ("Omniknight", "Омникнайт", "Омникнайта"),
+        ("Grimstroke", "Гримстроук", "Гримстроука"),
+        ("Snapfire", "Снэпфайр", "Снэпфайр"),
+        ("Windranger", "Винда", "Винду"),
+        ("Terrorblade", "Террорблейд", "Террорблейда"),
+        ("Gyrocopter", "Гирокоптер", "Гирокоптера"),
+        ("Pangolier", "Пангольер", "Пангольера"),
+        ("Broodmother", "Бруда", "Бруду"),
+        ("Enchantress", "Энча", "Энчу"),
+        ("Venomancer", "Веномансер", "Веномансера"),
+        ("Batrider", "Бэтрайдер", "Бэтрайдера"),
+        ("Disruptor", "Дизраптор", "Дизраптора"),
+        ("Naga Siren", "Нага Сирена", "Нагу Сирену"),
+        ("Brewmaster", "Брюмастер", "Брюмастера"),
+        ("Beastmaster", "Бистмастер", "Бистмастера"),
+        ("Centaur", "Кентавр", "Кентавра"),
+        ("Hoodwink", "Худвинк", "Худвинка"),
+        ("Silencer", "Сайленсер", "Сайленсера"),
+        ("Abaddon", "Абаддон", "Абаддона"),
+        ("Invoker", "Инвокер", "Инвокера"),
+        ("Rubick", "Рубик", "Рубика"),
+        ("Oracle", "Оракл", "Оракла"),
+        ("Dazzle", "Даззл", "Даззла"),
+        ("Warlock", "Варлок", "Варлока"),
+        ("Phoenix", "Феникс", "Феникса"),
+        ("Undying", "Андаинг", "Андаинга"),
+        ("Mirana", "Мирана", "Мирану"),
+        ("Magnus", "Магнус", "Магнуса"),
+        ("Slardar", "Слардар", "Слардара"),
+        ("Huskar", "Хускар", "Хускара"),
+        ("Medusa", "Медуза", "Медузу"),
+        ("Spectre", "Спектра", "Спектру"),
+        ("Sniper", "Снайпер", "Снайпера"),
+        ("Weaver", "Вивер", "Вивера"),
+        ("Clinkz", "Клинкз", "Клинкза"),
+        ("Tinker", "Тинкер", "Тинкера"),
+        ("Leshrac", "Лешрак", "Лешрака"),
+        ("Enigma", "Энигма", "Энигму"),
+        ("Kunkka", "Кункка", "Кункку"),
+        ("Pudge", "Пудж", "Пуджа"),
+        ("Viper", "Вайпер", "Вайпера"),
+        ("Slark", "Сларк", "Сларка"),
+        ("Ursa", "Урса", "Урсу"),
+        ("Riki", "Рики", "Рики"),
+        ("Lion", "Лион", "Лиона"),
+        ("Lich", "Лич", "Лича"),
+        ("Bane", "Бэйн", "Бэйна"),
+        ("Luna", "Луна", "Луну"),
+        ("Lina", "Лина", "Лину"),
+        ("Sven", "Свен", "Свена"),
+        ("Puck", "Пак", "Пака"),
+        ("Zeus", "Зевс", "Зевса"),
+        ("Doom", "Дум", "Дума"),
+        ("Lycan", "Ликан", "Ликана"),
+        ("Marci", "Марси", "Марси"),
+        ("Muerta", "Муэрта", "Муэрту"),
+        ("Meepo", "Мипо", "Мипо"),
+        ("Pugna", "Пугна", "Пугну"),
+        ("Razor", "Разор", "Разора"),
+        ("Jakiro", "Джакиро", "Джакиро"),
+        ("Tiny", "Тини", "Тини"),
+        ("Tusk", "Таск", "Таска"),
+        ("Chen", "Чен", "Чена"),
+        ("Kez", "Кез", "Кеза"),
+        ("Axe", "Акс", "Акса"),
+        ("Io", "Висп", "Виспа"),
+    ];
+    for &(en, nom, acc) in HERO_PHONETICS {
+        let on_pat = format!("на {en}");
+        if clean.contains(&on_pat) {
+            clean = clean.replace(&on_pat, &format!("на {acc}"));
+        }
+        let vs_pat = format!("против {en}");
+        if clean.contains(&vs_pat) {
+            clean = clean.replace(&vs_pat, &format!("против {acc}"));
+        }
+        if clean.contains(en) {
+            clean = clean.replace(en, nom);
+        }
+    }
 
     let _ = narrator;
-    clean
+    clean.trim().to_string()
 }
 
 fn worker_loop(rx: mpsc::Receiver<AudioCmd>, init_prefs: VoicePrefsCfg) {
@@ -712,8 +877,9 @@ fn worker_loop(rx: mpsc::Receiver<AudioCmd>, init_prefs: VoicePrefsCfg) {
 fn sapi_params(narrator: VoiceNarrator, rate_pct: i32) -> (i32, &'static str, &'static str) {
     let base_rate = ((rate_pct - 100) as f32 / 10.0).round() as i32;
     match narrator {
-        VoiceNarrator::Gryaznulka => (base_rate.clamp(-10, 10), "Male", "-12%"),
-        VoiceNarrator::Altushka | VoiceNarrator::Anime => (base_rate.clamp(-10, 10), "Female", "+0%"),
+        VoiceNarrator::Gryaznulka => (base_rate.clamp(-10, 10), "Male", "0.90"),
+        VoiceNarrator::Anime => (base_rate.clamp(-10, 10), "Female", "1.12"),
+        VoiceNarrator::Altushka => (base_rate.clamp(-10, 10), "Female", "1.03"),
     }
 }
 
@@ -1033,34 +1199,71 @@ impl WindowsTtsPipe {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let ps_script = concat!(
             "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; ",
-            "Add-Type -AssemblyName System.Speech; ",
-            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; ",
-            "$s.Rate = 1; ",
-            "$s.Volume = 80; ",
-            "$ru = [System.Globalization.CultureInfo]'ru-RU'; ",
-            "$ruVoices = @($s.GetInstalledVoices($ru) | Where-Object { $_.Enabled }); ",
-            "if ($ruVoices.Count -gt 0) { $s.SelectVoice($ruVoices[0].VoiceInfo.Name) }; ",
-            "$pitch = '+0%'; ",
+            "$useWinRt = $false; ",
+            "try { ",
+            "  Add-Type -AssemblyName System.Runtime.WindowsRuntime -ErrorAction Stop; ",
+            "  [void][Windows.Media.SpeechSynthesis.SpeechSynthesizer, Windows.Media.SpeechSynthesis, ContentType=WindowsRuntime]; ",
+            "  $asTaskGen = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]; ",
+            "  $w = New-Object Windows.Media.SpeechSynthesis.SpeechSynthesizer; ",
+            "  $ruW = @([Windows.Media.SpeechSynthesis.SpeechSynthesizer]::AllVoices | Where-Object { $_.Language -like 'ru*' }); ",
+            "  if ($ruW.Count -gt 0) { $w.Voice = $ruW[0]; $useWinRt = $true } ",
+            "} catch { $useWinRt = $false } ",
+            "$sp = $null; $s = $null; $ruS = @(); ",
+            "if (-not $useWinRt) { ",
+            "  Add-Type -AssemblyName System.Speech; ",
+            "  $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; ",
+            "  $s.Rate = 1; $s.Volume = 80; ",
+            "  $ru = [System.Globalization.CultureInfo]'ru-RU'; ",
+            "  $ruS = @($s.GetInstalledVoices($ru) | Where-Object { $_.Enabled }); ",
+            "  if ($ruS.Count -gt 0) { $s.SelectVoice($ruS[0].VoiceInfo.Name) }; ",
+            "} ",
+            "$curVol = 0.8; $curRate = 1.05; $curPitch = 1.05; ",
             "while (($line = [Console]::In.ReadLine()) -ne $null) { ",
             "  if ($line -eq '__CANCEL__') { ",
-            "    try { $s.SpeakAsyncCancelAll() } catch {} ",
+            "    if ($sp) { try { $sp.Stop() } catch {} } ",
+            "    if ($s) { try { $s.SpeakAsyncCancelAll() } catch {} } ",
             "  } elseif ($line.StartsWith('__CFG__:')) { ",
             "    $p = $line.Split(':'); ",
             "    if ($p.Length -ge 4) { ",
-            "      try { $s.Rate = [int]$p[1]; $s.Volume = [int]$p[2]; ",
-            "        if ($p.Length -ge 5) { $pitch = $p[4] } ",
-            "        $want = if ($p[3] -eq 'Female') { [System.Speech.Synthesis.VoiceGender]::Female } else { [System.Speech.Synthesis.VoiceGender]::Male }; ",
-            "        $matched = $ruVoices | Where-Object { $_.VoiceInfo.Gender -eq $want } | Select-Object -First 1; ",
-            "        if ($matched) { $s.SelectVoice($matched.VoiceInfo.Name) } elseif ($ruVoices.Count -gt 0) { $s.SelectVoice($ruVoices[0].VoiceInfo.Name) } ",
+            "      try { ",
+            "        $r = [int]$p[1]; $v = [int]$p[2]; ",
+            "        $wantFem = ($p[3] -eq 'Female'); ",
+            "        $pVal = if ($p.Length -ge 5) { [double]$p[4] } else { 1.0 }; ",
+            "        if ($useWinRt) { ",
+            "          $curRate = [Math]::Max(0.6, [Math]::Min(1.8, 1.04 + $r * 0.06)); ",
+            "          $curVol = [Math]::Max(0.0, [Math]::Min(1.0, $v / 100.0)); ",
+            "          $curPitch = [Math]::Max(0.75, [Math]::Min(1.35, $pVal)); ",
+            "          $w.Options.SpeakingRate = $curRate; $w.Options.AudioVolume = $curVol; $w.Options.AudioPitch = $curPitch; ",
+            "          $gWant = if ($wantFem) { 'Female' } else { 'Male' }; ",
+            "          $m = $ruW | Where-Object { $_.Gender -eq $gWant } | Select-Object -First 1; ",
+            "          if ($m) { $w.Voice = $m } ",
+            "        } else { ",
+            "          $s.Rate = $r; $s.Volume = $v; ",
+            "          $want = if ($wantFem) { [System.Speech.Synthesis.VoiceGender]::Female } else { [System.Speech.Synthesis.VoiceGender]::Male }; ",
+            "          $m = $ruS | Where-Object { $_.VoiceInfo.Gender -eq $want } | Select-Object -First 1; ",
+            "          if ($m) { $s.SelectVoice($m.VoiceInfo.Name) } ",
+            "        } ",
             "      } catch {} ",
             "    } ",
-            "  } elseif ($line.StartsWith('__SAMPLE__:')) { ",
-            "    $txt = $line.Substring(11).Trim(); ",
+            "  } else { ",
+            "    $async = $line.StartsWith('__SAMPLE__:'); ",
+            "    $txt = if ($async) { $line.Substring(11).Trim() } else { $line.Trim() }; ",
             "    if ($txt.Length -gt 0) { ",
-            "      try { $esc = [System.Security.SecurityElement]::Escape($txt); $ssml = \"<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='ru-RU'><prosody pitch='$pitch'>$esc</prosody></speak>\"; $s.SpeakAsyncCancelAll(); $s.SpeakSsmlAsync($ssml) | Out-Null } catch { try { $s.SpeakAsync($txt) | Out-Null } catch {} } ",
+            "      if ($useWinRt) { ",
+            "        try { ",
+            "          if ($sp) { try { $sp.Stop() } catch {} } ",
+            "          $op = $w.SynthesizeTextToStreamAsync($txt); ",
+            "          $mTask = $asTaskGen.MakeGenericMethod([Windows.Media.SpeechSynthesis.SpeechSynthesisStream]); ",
+            "          $task = $mTask.Invoke($null, @($op)); $task.Wait(-1) | Out-Null; $st = $task.Result; ",
+            "          $io = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($st); ",
+            "          $ms = New-Object System.IO.MemoryStream; $io.CopyTo($ms); $ms.Position = 0; ",
+            "          $sp = New-Object System.Media.SoundPlayer($ms); ",
+            "          if ($async) { $sp.Play() } else { $sp.PlaySync() } ",
+            "        } catch {} ",
+            "      } else { ",
+            "        try { if ($async) { $s.SpeakAsyncCancelAll(); $s.SpeakAsync($txt) | Out-Null } else { $s.Speak($txt) } } catch {} ",
+            "      } ",
             "    } ",
-            "  } elseif ($line.Trim().Length -gt 0) { ",
-            "    try { $esc = [System.Security.SecurityElement]::Escape($line.Trim()); $ssml = \"<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='ru-RU'><prosody pitch='$pitch'>$esc</prosody></speak>\"; $s.SpeakSsml($ssml) } catch { try { $s.Speak($line.Trim()) } catch {} } ",
             "  } ",
             "}"
         );
@@ -1131,8 +1334,11 @@ mod tests {
             ("Выбрана роль: Оффлейн", VoiceClipKind::RoleOfflane),
             ("Выбрана роль: Поз. 4", VoiceClipKind::RoleSup4),
             ("Выбрана роль: Поз. 5", VoiceClipKind::RoleSup5),
-            ("Руны воды через 15 секунд", VoiceClipKind::WaterSoon),
-            ("Руны воды на реке!", VoiceClipKind::WaterSpawn),
+            ("Руны воды (под Bottle) через 15 секунд", VoiceClipKind::WaterSoon),
+            ("Руны воды через 15 секунд", VoiceClipKind::WaterSoonNoBottle),
+            ("Руны воды (под Bottle) через 3 секунды", VoiceClipKind::WaterSpawn),
+            ("Руны воды — наполни Bottle!", VoiceClipKind::WaterSpawn),
+            ("Руны воды на реке!", VoiceClipKind::WaterSpawnNoBottle),
             ("Руна усиления через 20 секунд", VoiceClipKind::PowerSoon),
             ("Руна усиления появилась!", VoiceClipKind::PowerSpawn),
             ("Руны богатства через 15 секунд", VoiceClipKind::BountySoon),
@@ -1173,6 +1379,21 @@ mod tests {
             assert!(resolve_embedded_clip(VoiceNarrator::Gryaznulka, raw).is_none());
             let gryaz = format_tts_line(VoiceNarrator::Gryaznulka, raw);
             assert!(!gryaz.is_empty());
+        }
+
+        // Dynamic hero/cast callouts must route to spoken TTS for ALL narrators (no ItemTip mis-clip!)
+        let dynamic_lines = [
+            "Аккуратно! Lion пропал на 34с — возможно, уже идёт на мид под руну!",
+            "Внимание! Crystal Maiden зашёл в наш лес — возможно, поставил вард!",
+            "Собери команду, разбей смок и выйди на Anti-Mage — 3 врагов на топе!",
+            "Мало маны! Вайпер, на первый скилл осталось 4 выстрела — докупи мана-реген!",
+        ];
+        for line in dynamic_lines {
+            assert!(resolve_embedded_clip(VoiceNarrator::Anime, line).is_none());
+            assert!(resolve_embedded_clip(VoiceNarrator::Altushka, line).is_none());
+            assert!(resolve_embedded_clip(VoiceNarrator::Gryaznulka, line).is_none());
+            let spoken = format_tts_line(VoiceNarrator::Anime, line);
+            assert!(!spoken.contains("Anti-Mage") && !spoken.contains("Lion"));
         }
     }
 
