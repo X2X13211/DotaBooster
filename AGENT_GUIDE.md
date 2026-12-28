@@ -1,24 +1,25 @@
-# AGENT_GUIDE.md — Подробное руководство по архитектуре DotaBuster
+# AGENT_GUIDE.md — Подробное руководство по архитектуре DotaBooster
 
-Этот документ предназначен для разработчиков и AI-агентов, которые будут поддерживать, дорабатывать и тестировать проект **DotaBuster**.
+Этот документ предназначен для разработчиков и AI-агентов, которые будут поддерживать, дорабатывать и тестировать проект **DotaBooster** (имя бинарника Crate: `dotabuster`, релизный файл: `DotaBooster.exe`).
 
 ---
 
 ## 1. Общая идея и технологический стек
 
-**DotaBuster** — Windows-приложение на **Rust** (edition 2021), которое:
+**DotaBooster** — Windows-приложение на **Rust** (edition 2021), которое:
 1. Принимает JSON-пакеты **Dota 2 Game State Integration (GSI)** по локальному HTTP.
-2. Загружает статистику меты, контрпики, популярные сборки и иконки из **OpenDota API** и **Steam CDN** с локальным дисковым кэшем.
-3. Рассчитывает таймеры карты, рекомендации по драфту, прокачке способностей и покупке предметов под текущую роль и стадию матча.
-4. Отображает главный интерфейс на **egui / eframe (`0.31`)** и отдельные нативные **Win32 Layered Windows** (`WS_EX_LAYERED | WS_EX_TOPMOST`) поверх Dota 2 без перехвата кликов игры (и с отдельной кликабельной мини-панелью).
+2. Загружает статистику меты, контрпики, тайминги предметов (`/api/scenarios/itemTimings`), составы матчей (`/api/live`), популярные сборки и иконки из **OpenDota API** и **Steam CDN** с локальным дисковым кэшем.
+3. Распознаёт героев в топбаре/драфте/таблице `Tab` и на миникарте без вмешательства в память игры с помощью **Windows.Graphics.Capture (D3D11 ROI)**, **Windows.Media.Ocr** и встроенного **183-портретного атласа**.
+4. Рассчитывает таймеры карты, рекомендации по драфту, прокачке способностей, вардингу и покупке предметов под текущую роль и стадию матча.
+5. Отображает главный интерфейс на **egui / eframe (`0.31`)** и 6 отдельных нативных **Win32 Layered Windows** (`WS_EX_LAYERED | WS_EX_TOPMOST`) поверх Dota 2 без перехвата кликов игры (и с кликабельными панелями управления/меню).
 
 Основные зависимости ([Cargo.toml](Cargo.toml)):
-- `eframe = "0.31"` (внутри `egui`) — GUI главного окна и мини-режима.
+- `eframe = "0.31"` (внутри `egui`) — GUI главного окна (`1300×800`) и мини-режима.
 - `tiny_http = "0.12"` — встроенный HTTP POST-сервер для приёма GSI.
-- `serde`, `serde_json` — разбор GSI JSON и кэша OpenDota / пула героев.
-- `image = "0.25"` (PNG) — декодирование PNG-иконок и ресайз 3D-рендеров героев.
+- `serde`, `serde_json` — разбор GSI JSON, индекса портретов и кэша OpenDota / пула героев.
+- `image = "0.25"` (`png`, `jpeg`) — декодирование PNG-иконок/атласа и загрузка пользовательских аватаров (PNG/JPEG).
 - `ab_glyph = "0.2"` — программная растеризация шрифтов (`Segoe UI` / `Segoe UI Bold`) прямо в BGRA-буфер Win32-оверлеев.
-- `winreg = "0.56"`, `windows-sys = "0.59"` — поиск Steam в реестре, HTTPS-запросы через `WinHTTP`, layered-окна GDI/User32 и глобальные хоткеи.
+- `winreg = "0.56"`, `windows = "0.58"`, `windows-sys = "0.59"` — поиск Steam в реестре, WinRT/D3D11 захват `Windows.Graphics.Capture`, `WinHTTP`, layered-окна GDI/User32, мьютекс `SingleInstanceGuard` и глобальные хоткеи.
 
 ---
 
@@ -26,35 +27,40 @@
 
 ```
 src/
-├── main.rs            # Точка входа, GUI, шрифты Windows (Segoe UI), запуск GSI-сервера и eframe
+├── main.rs            # Точка входа, SingleInstanceGuard, иконка окна, шрифты Segoe UI, запуск GSI и eframe (1300x800)
 ├── gsi/
 │   ├── mod.rs         # Экспорт server и types
-│   ├── server.rs      # HTTP POST слушатель 127.0.0.1:47520, SharedGsiState, Condvar
-│   └── types.rs       # GsiPayload и нормализованный NormalizedGameState + парсинг фаз/слотов/драфта
+│   ├── server.rs      # HTTP POST слушатель 127.0.0.1:47520, SharedGsiState, Condvar и дамп gsi_latest.json
+│   └── types.rs       # GsiPayload и нормализованный NormalizedGameState + парсинг фаз/слотов/драфта/миникарты
 ├── steam/
-│   └── mod.rs         # Поиск Steam, libraryfolders.vdf, запись gamestate_integration_dotabuster.cfg, режим экрана
+│   └── mod.rs         # Поиск Steam, libraryfolders.vdf, авто-обновление GSI cfg, видеорежим и DotaUserSettings (user_convars.vcfg)
 ├── meta/
-│   └── mod.rs         # OpenDota API + Steam CDN (WinHttp), кэш в %LOCALAPPDATA%\DotaBuster\cache, иконки
+│   └── mod.rs         # OpenDota API (itemTimings, /api/live) + Steam CDN (WinHttp), 8-поточная предзагрузка, кэш
 ├── coach/
-│   ├── mod.rs         # Роли, таймеры карты, RoleAlertPolicy, NotificationDispatch, RoshanTracker, SkillAdvisor, MatchSimulator
-│   ├── heroes.rs      # Встроенный каталог 128 героев Dota 2 (ALL_HEROES), роли, BuildStyle, алиасы поиска (ру/en/сленг)
-│   ├── build.rs       # Стадийные сборки (Start/Early/Mid/Late + situational_items), 5v5 анализ и контр-предметы
+│   ├── mod.rs         # Роли, таймеры карты, RoleAlertPolicy, NotificationDispatch, RoshanTracker, SkillAdvisor, evaluate_buyback, MatchSimulator
+│   ├── heroes.rs      # Встроенный каталог 128 героев Dota 2 (ALL_HEROES), роли, BuildStyle, алиасы поиска (ру/en/сленг/OCR)
+│   ├── build.rs       # Стадийные сборки (Start/Early/Mid/Late + situational_items), тайминги OpenDota, 5v5 угрозы (вкл. Rubick/Morphling)
 │   ├── draft.rs       # Подбор героев в драфте, пул 15 героев на роль, контрпики, HeroPoolPrefs (%LOCALAPPDATA%\DotaBuster\hero_pool.json)
 │   └── wards.rs       # Ролевой советник по вардингу (WardAdvisor) и авто-очистка после установки варда
 ├── vision/
-│   └── mod.rs         # Компьютерное зрение по клиентской области Dota 2: топбар, таргет, миникарта, пропавшие враги и варды
+│   ├── mod.rs         # CV-пайплайн: 183-портретный атлас, калибровка 1080p топбара, __mm_* треки MIA, табло врагов, детектор вардов, console.log
+│   ├── wgc.rs         # Аппаратный захват окна Dota 2 через Windows.Graphics.Capture (D3D11 + CopySubresourceRegion ROI)
+│   └── ocr.rs         # Фоновый persistent-воркер Windows.Media.Ocr (en-US/ru) для распознавания таблицы по Tab
 ├── overlay/
-│   └── mod.rs         # Отдельный поток Win32: 5 layered окон (Toast/HUD, Доска тренера, Dock-пилюля, Сборка, Миникарта, Меню)
+│   └── mod.rs         # Отдельный поток Win32: 6 layered окон (Toast/HUD, Доска, Dock, Сборка над инвентарём, Миникарта, Меню)
 ├── audio/
 │   └── mod.rs         # Офлайн-пакеты (Anime/Altushka, 36×2 WAV) + Verhelst-Roelands WSOLA + play_wav_async + System.Speech TTS (Грязнулька)
 └── ui/
     ├── mod.rs         # DotaBusterApp, LiveCoachCore, воркер коуча, темы, Аккаунт, вкладки интерфейса и предпрослушивание ползунков
-    └── visuals.rs     # AppTheme (5 палитр), AvatarFrame, NickBadge, BannerBackground, векторные иконки, слайдеры и превью
+    └── visuals.rs     # AppTheme (5 палитр), SidebarIcon, sdf_grid_mesh карточек героев, AvatarFrame, NickBadge, BannerBackground
 assets/
-├── badges/            # 6 PNG-значков у ника (badge_aa/axe/rapier/roshan/void/wk.png)
+├── db_avatar.png / .ico / app.rc  # Брендовая иконка окна, .exe и Win32-оверлеев
+├── portraits_atlas.png            # Встроенный атлас из 183 портретов героев (база + Arcana/Persona)
+├── portraits_index.json           # Индекс ключей героев для атласа портретов
+├── badges/                        # 6 PNG-значков у ника (badge_aa/axe/rapier/roshan/void/wk.png)
 └── voice/
-    ├── altushka/      # 36 вшитых WAV-клипов Silero TTS (xenia, 24 kHz mono PCM)
-    └── anime/         # 36 вшитых WAV-клипов Silero TTS (baya, 24 kHz mono PCM)
+    ├── altushka/                  # 36 вшитых WAV-клипов Silero TTS (xenia, 24 kHz mono PCM)
+    └── anime/                     # 36 вшитых WAV-клипов Silero TTS (baya, 24 kHz mono PCM)
 ```
 
 ---
@@ -64,34 +70,29 @@ assets/
 При запуске приложения работают **6 потоков / групп потоков**:
 
 1. **Главный GUI-поток (`eframe`)** (`src/main.rs`, `src/ui/mod.rs`)
-   - Отрисовывает окно `DotaBuster` (`1080×700`, минимум `360×160`) или компактное мини-окно (`390×178`).
+   - Отрисовывает фиксированное безрамочное окно `DotaBooster` (`1300×800`) или компактное мини-окно (`390×178`). Защита от дублирующего окна — `acquire_single_instance()`.
    - В `DotaBusterApp::update()` забирает снимок из `Arc<Mutex<LiveCoachCore>>`, синхронизирует пользовательские настройки (`role`, `overlay_toasts`, `overlay_scale_pct`, `overlay_opacity_pct`, `board_hotkey`, `voice_*`, и др.), передаёт `pending_actions` и вызывает `core.step()`.
 
 2. **Поток GSI HTTP-сервера (`spawn_gsi_server`, `src/gsi/server.rs`)**
-   - Слушает `127.0.0.1:47520` (`DEFAULT_GSI_PORT`).
-   - Проверяет лимит тела (`2 МБ`) и токен `auth.token == "dotabuster_local_v1"` (`GSI_AUTH_TOKEN`), если он передан.
-   - Преобразует сырой `GsiPayload` в `NormalizedGameState::from_raw(...)`.
-   - Сохраняет состояние в `SharedGsiState::latest`, увеличивает `packet_seq`, будит подписчиков через `packet_notify.notify_all()` и запрашивает перерисовку UI (`ctx.request_repaint()`).
+   - Слушает `127.0.0.1:47520` (`DEFAULT_GSI_PORT`), проверяет лимит тела (`2 МБ`) и токен `auth.token == "dotabuster_local_v1"`.
+   - Преобразует `GsiPayload` в `NormalizedGameState::from_raw(...)`, периодически сбрасывает сырой пакет в `%LOCALAPPDATA%\DotaBuster\logs\gsi_latest.json` (`maybe_dump_gsi_latest`), будит коуча через `Condvar` и вызывает `ctx.request_repaint()`.
 
 3. **Фоновый поток тренера (`spawn_coach_worker`, `src/ui/mod.rs`)**
-   - Критически важен для работы в бою: **даже если главное окно свёрнуто или перекрыто Dota 2**, `eframe::update()` Windows может вызывать реже, поэтому `spawn_coach_worker` ждёт `wait_for_packet_or_timeout(200ms)` и сам вызывает `core.step()`.
+   - Критически важен для работы в бою: **даже если главное окно свёрнуто или перекрыто Dota 2**, `spawn_coach_worker` ждёт `wait_for_packet_or_timeout(200ms)` и сам вызывает `core.step()`.
    - Внутри `LiveCoachCore::step()`:
-     - Читает события горячих клавиш / кликов Dock-панели через `overlay.poll_hotkeys()`.
-     - Сбрасывает состояние при смене `map.matchid` (`RoshanTracker`, `NotificationDispatch`, `SkillAdvisor`, `notified_item_afford`).
-     - Выбирает активное состояние: реальное из GSI (если в матче — автоматически останавливает симулятор) или `MatchSimulator`, если включён тест.
-     - Вызывает `evaluate_match()`, `analyze_live_build()`, `dispatch_live_alerts()`, `sync_in_game_hud()` и `sync_coach_board()`.
+     - Читает события горячих клавиш / кликов панелей через `overlay.poll_hotkeys()`.
+     - Сбрасывает состояние при реальной смене `map.matchid` (переход `"0" -> match_id` сохраняет предыгровой трекинг).
+     - Вызывает `self.vision.update(...)`, `evaluate_match()`, `analyze_live_build()`, `dispatch_live_alerts()`, `sync_in_game_hud()`, `sync_coach_board()`, `sync_build_window()`, `sync_minimap_overlay()` (`confirmed_minimap_strip` / `confirmed_missing_markers`) и `sync_menu_overlay()`.
 
-4. **Поток обновления метаданных + 4 воркера иконок (`MetaService::new`, `src/meta/mod.rs`)**
-   - Сразу при старте синхронно читает локальный JSON-кэш (UI на первом кадре не пустой) и догружает недостающих героев из каталога.
+4. **Поток обновления метаданных + 8 воркеров иконок (`MetaService::new`, `src/meta/mod.rs`)**
+   - Сразу при старте синхронно читает локальный JSON-кэш и предзагружает иконки/портреты в 8 потоков.
    - Фоном опрашивает OpenDota по HTTPS (`winhttp_get_bytes` -> `api.opendota.com`):
-     - `/api/heroStats` — TTL 6 часов (`hero_stats.json`)
-     - `/api/constants/items` — TTL 24 часа (`constants_items.json`)
-     - `/api/heroes/{id}/itemPopularity` и `/api/heroes/{id}/matchups` — TTL 12 часов (`build_{id}.json`, `matchups_{id}.json`)
-   - Пул из 4 потоков качает и кэширует PNG из `cdn.cloudflare.steamstatic.com` в `%LOCALAPPDATA%\DotaBuster\cache\{items,heroes,models,abilities}`. Рендеры моделей сжимаются до `220px` для экономии памяти и времени декодирования.
+     - `/api/heroStats` (TTL 6ч), `/api/constants/items` (TTL 24ч), `/api/heroes/{id}/itemPopularity`, `/api/heroes/{id}/matchups`, `/api/scenarios/itemTimings?hero_id={id}` (TTL 12ч), плюс `/api/live` (`lookup_live_match_rosters`).
+   - Качает и кэширует PNG из `cdn.cloudflare.steamstatic.com` в `%LOCALAPPDATA%\DotaBuster\cache\{items,heroes,models,abilities}`.
 
 5. **Поток Win32-оверлея (`OverlayController::new`, `src/overlay/mod.rs`)**
-   - Общается с UI/коучем через два lock-free/non-blocking канала `mpsc`: `OverlayCmd` (внутрь) и `HotkeyEvent` (наружу).
-   - Создаёт 3 popup layered-окна и обрабатывает цикл Windows-сообщений (`PeekMessageW` + `WM_HOTKEY`).
+   - Общается с UI/коучем через два канала `mpsc`: `OverlayCmd` (внутрь) и `HotkeyEvent` (наружу).
+   - Управляет 6 popup layered-окнами (`DotaBoosterOverlayWnd`, `DotaBoosterBoardWnd`, `DotaBoosterDockWnd`, `DotaBoosterBuildWnd`, `DotaBoosterMinimapWnd`, `DotaBoosterMenuWnd`) и обрабатывает цикл Windows-сообщений (`PeekMessageW` + `WM_HOTKEY`).
 
 6. **Поток аудио (`AudioEngine::new`, `src/audio/mod.rs`)**
    - Генерирует 3 чистых 16-bit PCM WAV-сигнала (`CueTone::{Info, Timing, Warning}`) и воспроизводит их через `winmm::PlaySoundW`.
@@ -128,18 +129,23 @@ assets/
 
 ### 4.4. Нативные Win32-оверлеи (`src/overlay/mod.rs`)
 - Рендеринг выполнен вручную на CPU в `Canvas` (`BGRA` premultiplied alpha) через **GDI `CreateDIBSection` + `UpdateLayeredWindow`** — без создания тяжелого второго GPU/WebView контекста, с нулевой задержкой и 100% поддержкой прозрачности.
-- Окна:
-  1. `hwnd_toast` (`DotaBusterOverlayWnd`, базово `504px` × высота контента): **WS_EX_TRANSPARENT** полностью пропускает клики мыши в Dota 2. Содержит компактную HUD-полосу (время, 2 ближайших таймера, статус выкупа/Рошана, КДА, добитые крипы и темп фарма), пилюлю прокачки скилла и тематический тост с иконкой. Масштабируется на `user_scale` (`0.5–1.5`) и `win_alpha` (`25%–100%`).
-  2. `hwnd_board` (`DotaBusterBoardWnd`, `860×316`): 3-колоночная «Доска тренера» (совет/скилл | сборка/нейтралка | темп фарма/выкуп/угрозы), включаемая горячей клавишей (`Тильда (~)`, `Alt + X` или `F9`) или кнопкой на мини-панели.
-  3. `hwnd_dock` (`DotaBusterDockWnd`, `42×118`): кликабельная боковая пилюля без `WS_EX_TRANSPARENT` и с `WM_MOUSEACTIVATE -> MA_NOACTIVATE` — при клике (HUD / Аудио / Доска) не забирает фокус у Dota 2.
-- Поиск целевого окна: `target_viewport_rect()` ищет `FindWindowW("SDL_app", "Dota 2")` (видимое, не свёрнутое окно) или откатывается на разрешение основного экрана.
+- **Неблокирующие окна (`WS_EX_TRANSPARENT`)**:
+  1. `hwnd_toast` (`DotaBoosterOverlayWnd`, базово `504px` × высота контента): компактная HUD-полоса (часы, 2 таймера, статус выкупа/Рошана, КДА, крипы, темп фарма), пилюля прокачки скилла и тост; отступ сверху `68.0 * scale` очищает баннер «До горна».
+  2. `hwnd_board` (`DotaBoosterBoardWnd`, `860×340`): 3-колоночная «Доска тренера» (`Тильда (~)` / `Alt + X` / `F9`).
+  3. `hwnd_build` (`DotaBoosterBuildWnd`): горизонтальная панель сборки над 6-слотовым инвентарём (`compute_build_window_layout`) + полоса контр-слотов с иконками вражеских героев (`BuildCounterPin.hero_icon`).
+  4. `hwnd_minimap` (`DotaBoosterMinimapWnd`): метки вардов, MIA-маркеры пропавших врагов (включая `__mm_*`) и верхняя полоса присутствия врагов (пропорциональный кроп `blit_icon_rounded_styled`).
+- **Кликабельные без захвата фокуса (`WM_MOUSEACTIVATE -> MA_NOACTIVATE`)**:
+  5. `hwnd_dock` (`DotaBoosterDockWnd`): боковая пилюля быстрого управления (HUD / Звук / Доска).
+  6. `hwnd_menu` (`DotaBoosterMenuWnd`): панель выбора роли поверх главного меню Dota 2 (активна при живом GSI-сигнале).
 
 ### 4.5. GUI, темы и кастомизация (`src/ui/mod.rs`, `src/ui/visuals.rs`)
-- Вкладки `NavTab`: `Home`, `Meta`, `Draft`, `Overlay`, `Match`, `MyHeroes`, `Settings`, `Account`.
-- 5 цветовых тем `AppTheme` (`CrimsonDark`, `MidnightBlue`, `EmeraldGrove`, `VoidAmethyst`, `ImmortalGold`): переключаются из шапки (`set_active_app_theme` + `apply_visual_style`), все карточки настроек (`pts_setting_card_frame`), бейджи иконок (`pts_setting_icon_badge`), кнопки ролей, превью миникарты/экрана и скроллбары используют `palette::*`.
-- Кастомизация профиля (`account_profile.json` + `account_avatar.png`): загрузка PNG/JPEG фото (`image` с фичей `"jpeg"`), 10 рамок `AvatarFrame`, 9 значков `NickBadge` (часть в `assets/badges/`), 6 фонов `BannerBackground`.
-- Для плавности бокового меню и кнопок используется helper `smooth_anim_t` на базе `unstable_dt` и `ctx.request_repaint()`. Важное правило для боковой панели: фон пунктов всегда рисуется **100% непрозрачным** (от `palette::sidebar_bg()` к активному цвету), а левая дуга `palette::crimson()` рисуется под сдвинутым вправо на `3.2 * t` передним слоем внутри выделенного прямоугольника кнопки.
-- Все векторные иконки (`draw_setting_icon`, `draw_map_legend_icon`, `draw_telegram_icon`, `draw_minimap_showcase_card`, галочка `✓` в `draw_segmented_choices`) отрисовываются напрямую через `egui::Painter` без зависимости от юникодных символов системного шрифта.
+- Вкладки `NavTab`: `Home`, `Meta`, `Draft`, `Overlay`, `Match`, `MyHeroes`, `Settings`, `Account`. Боковое меню (`exact_width(248.0)`, кнопки высотой `45.0` через `sidebar_nav_pill`) оснащено векторными иконками `SidebarIcon` + `draw_account_icon`.
+- 5 цветовых тем `AppTheme` (`CrimsonDark`, `MidnightBlue`, `EmeraldGrove`, `VoidAmethyst`, `ImmortalGold`): переключаются из шапки (`set_active_app_theme` + `apply_visual_style`), все элементы используют палитру `palette::*`.
+- Карточки героев `draw_hero_pool_tile` используют процедурные SDF-градиенты (`sdf_grid_mesh`, `hero_card_backdrop_mesh`, `hero_card_name_fade_mesh`). Кастомизация профиля (`account_profile.json` + `account_avatar.png`): PNG/JPEG фото, 10 рамок `AvatarFrame`, 9 значков `NickBadge`, 6 фонов `BannerBackground`.
+
+### 4.6. Компьютерное зрение (`src/vision/mod.rs`, `wgc.rs`, `ocr.rs`)
+- Захват кадров через `Windows.Graphics.Capture` (`capture_dota_wgc_roi`, D3D11 + `CopySubresourceRegion` с `D3D11_BOX`) с откатом на `PrintWindow` / `BitBlt`.
+- Встроенный атлас `assets/portraits_atlas.png` (`183` слота база + Arcana/Persona), калиброванная геометрия `1920×1080` топбара, фильтр обесцвеченных мёртвых портретов по верхней 60% полосе, глобальная 10-слотовая уникальность, фоновый Tab OCR (`Windows.Media.Ocr`) и разбор `console.log`.
 
 ---
 
@@ -149,8 +155,8 @@ assets/
 # Проверка без предупреждений
 cargo check --offline --bin dotabuster
 
-# Запуск 35 юнит-тестов (1 живой сетевой тест OpenDota отмечен #[ignore])
-cargo test --offline
+# Запуск 47 юнит-тестов (1 живой сетевой тест OpenDota отмечен #[ignore])
+cargo test --offline --bin dotabuster
 
 # Повторный запуск включая сетевой дымовой тест OpenDota
 cargo test -- --ignored
@@ -160,7 +166,7 @@ cargo build --offline --release
 ```
 
 ### Практические советы для агента при правках
-1. **Не забудь остановить запущенный процесс перед заменой exe**: Windows не даст перезаписать `DotaBuster.exe`, если он запущен (`Stop-Process -Name "DotaBuster" -Force`).
-2. **UI-контраст и кликабельность**: при добавлении элементов в `render_sidebar`, `pts_setting_row_reserved` или `draw_segmented_choices` сохраняйте фиксированные ширины/резервы (`right_reserve`), чтобы подписи не накладывались на элементы справа, а оверлей (`hwnd_toast` / `hwnd_board`) не терял флаг `WS_EX_TRANSPARENT`.
+1. **Не забудь остановить запущенный процесс перед заменой exe**: Windows не даст перезаписать `DotaBooster.exe`, если он запущен (`Stop-Process -Name "DotaBooster" -Force`).
+2. **UI-контраст и кликабельность**: при добавлении элементов в `render_sidebar`, `pts_setting_row_reserved` или `draw_segmented_choices` сохраняйте фиксированные ширины/резервы (`right_reserve`), чтобы подписи не накладывались на элементы справа, а оверлей (`hwnd_toast` / `hwnd_board` / `hwnd_build`) сохранял `WS_EX_TRANSPARENT`.
 3. **Не ломайте ролевую политику**: правила для мида (отключение лотусов) и керри/саппортов (отключение мидовых рун) покрыты тестами в `src/coach/mod.rs` — обязательно прогоняйте `cargo test` после правок.
-4. **Не пушьте напрямую в `main`**: работайте через отдельную ветку (`git checkout -b feature/...`) и Pull Request.
+4. **Не пушьте напрямую в `main`**: ветка `main` защищена Repository Ruleset (обязателен Pull Request); работайте в `develop_branch_2` или отдельной ветке и открывайте PR в `main`.

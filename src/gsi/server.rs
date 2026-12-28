@@ -1,10 +1,36 @@
 use super::types::{GsiPayload, NormalizedGameState};
 use eframe::egui;
 use std::io::Read;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tiny_http::{Response, Server};
+
+static LAST_GSI_LOG_UNIX: AtomicU64 = AtomicU64::new(0);
+
+fn logs_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("DotaBuster").join("logs")
+}
+
+fn maybe_dump_gsi_latest(raw_body: &str, normalized: &NormalizedGameState, now_unix: u64) {
+    if cfg!(test) {
+        return;
+    }
+    let min_interval = if normalized.is_in_match() { 2 } else { 15 };
+    let prev = LAST_GSI_LOG_UNIX.load(Ordering::Relaxed);
+    if now_unix.saturating_sub(prev) < min_interval {
+        return;
+    }
+    LAST_GSI_LOG_UNIX.store(now_unix, Ordering::Relaxed);
+    let dir = logs_dir();
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let _ = std::fs::write(dir.join("gsi_latest.json"), raw_body);
+    }
+}
 
 pub const DEFAULT_GSI_PORT: u16 = 47520;
 pub const GSI_AUTH_TOKEN: &str = "dotabuster_local_v1";
@@ -112,6 +138,7 @@ pub fn spawn_gsi_server(port: u16, shared: Arc<SharedGsiState>) {
                         .unwrap_or(0);
 
                     let normalized = NormalizedGameState::from_raw(&raw, count, now_unix);
+                    maybe_dump_gsi_latest(&body, &normalized, now_unix);
                     if let Ok(mut latest) = shared.latest.lock() {
                         *latest = Some(normalized);
                     }

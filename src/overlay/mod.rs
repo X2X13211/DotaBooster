@@ -59,6 +59,7 @@ pub struct BuildCounterPin {
     pub owned: bool,
     pub affordable: bool,
     pub icon: Option<Arc<DecodedIcon>>,
+    pub hero_icon: Option<Arc<DecodedIcon>>,
 }
 
 #[derive(Clone, Default)]
@@ -799,6 +800,7 @@ mod win32_overlay {
                                     || a.owned != b.owned
                                     || a.affordable != b.affordable
                                     || a.icon.is_some() != b.icon.is_some()
+                                    || a.hero_icon.is_some() != b.hero_icon.is_some()
                             })
                             || build_win_data.items.len() != data.items.len()
                             || build_win_data.items.iter().zip(data.items.iter()).any(|(a, b)| {
@@ -1111,7 +1113,7 @@ mod win32_overlay {
                 }
             }
 
-            // 3. Horizontal In-Game Build Window (★ counters strip ABOVE + horizontal item-card strip with icons)
+            // 3. Horizontal In-Game Build Window aligned evenly above the Inventory
             if !hwnd_build.is_null() {
                 let show_build_win = build_win_data.visible && !build_win_data.items.is_empty();
                 if !show_build_win {
@@ -1124,26 +1126,18 @@ mod win32_overlay {
                         !build_shown || last_build_topmost.elapsed() >= Duration::from_secs(2);
                     if build_dirty || !build_shown || need_topmost {
                         build_dirty = false;
-                        let bscale = (dpi / 96.0).clamp(1.0, 2.5) * user_scale.clamp(0.75, 1.35);
                         let col_count = build_win_data.items.len().clamp(1, 5);
                         let has_counters = !build_win_data.counters.is_empty();
-                        let logical_bw = (26.0
-                            + (col_count as f32 * 64.0)
-                            + ((col_count.saturating_sub(1)) as f32 * 9.0))
-                            .max(260.0);
-                        let logical_bh = 108.0 + if has_counters { 42.0 } else { 0.0 };
-                        let bw = (logical_bw * bscale).round() as i32;
-                        let bh = (logical_bh * bscale).round() as i32;
+                        let (bx, by, bw, bh, bscale) = compute_build_window_layout(
+                            vp,
+                            col_count,
+                            has_counters,
+                            minimap_on_left,
+                            minimap_large,
+                            user_scale,
+                        );
                         let mut bcanvas = Canvas::new(bw as usize, bh as usize);
                         render_build_window(&mut bcanvas, &fonts, bscale, &build_win_data);
-                        let margin_x = (14.0 * bscale).round() as i32;
-                        let shop_reserve_y = (206.0 * (vp.3 as f32 / 1080.0)).round() as i32;
-                        let bx = if minimap_on_left {
-                            vp.0 + vp.2 - bw - margin_x
-                        } else {
-                            vp.0 + margin_x
-                        };
-                        let by = (vp.1 + vp.3 - shop_reserve_y - bh).max(vp.1 + 48);
                         present_layered(
                             hwnd_build,
                             &bcanvas,
@@ -1276,7 +1270,8 @@ mod win32_overlay {
 
             // 6. Clickable In-Game Dota 2 Main Menu Role Pill Bar
             let dota_fg = is_dota_foreground();
-            let show_menu = !hwnd_menu.is_null() && menu_data.visible && !hud.in_match && dota_fg;
+            let gsi_live = menu_data.live_dot[1] > 150;
+            let show_menu = !hwnd_menu.is_null() && menu_data.visible && gsi_live && !hud.in_match && dota_fg;
             if !hwnd_menu.is_null() {
                 if !show_menu {
                     if menu_shown {
@@ -1898,10 +1893,10 @@ mod win32_overlay {
         let margin_x = (20.0 * scale).round() as i32;
 
         match pos {
-            OverlayPosition::TopCenter => (vp_x + (vp_w - win_w) / 2, vp_y + (52.0 * scale).round() as i32),
+            OverlayPosition::TopCenter => (vp_x + (vp_w - win_w) / 2, vp_y + (68.0 * scale).round() as i32),
             OverlayPosition::TopRight => (
                 vp_x + vp_w - win_w - margin_x,
-                vp_y + (52.0 * scale).round() as i32,
+                vp_y + (68.0 * scale).round() as i32,
             ),
             OverlayPosition::AboveMinimap => {
                 let minimap_reserve = (310.0 * scale).round() as i32;
@@ -2343,6 +2338,50 @@ mod win32_overlay {
         }
     }
 
+    fn compute_build_window_layout(
+        vp: (i32, i32, i32, i32),
+        col_count: usize,
+        has_counters: bool,
+        minimap_on_left: bool,
+        minimap_large: bool,
+        user_scale: f32,
+    ) -> (i32, i32, i32, i32, f32) {
+        let hud_scale = (vp.3 as f32 / 1080.0).clamp(0.65, 2.2);
+        let bscale = hud_scale * user_scale.clamp(0.75, 1.25);
+        let cols = col_count.clamp(1, 5);
+        let tile_w = 56.0_f32;
+        let gap = 6.0_f32;
+        let side_pad = 10.0_f32;
+        let min_w = if has_counters { 276.0 } else { 246.0 };
+        let logical_bw = (side_pad * 2.0
+            + cols as f32 * tile_w
+            + (cols.saturating_sub(1)) as f32 * gap)
+            .max(min_w);
+        let logical_bh = 102.0 + if has_counters { 34.0 } else { 0.0 };
+        let bw = (logical_bw * bscale).round() as i32;
+        let bh = (logical_bh * bscale).round() as i32;
+
+        // Align symmetrically directly above Dota 2's 6-slot Inventory (cx + 269*s, y_top ~ vp_h - 166*s),
+        // clear of Spells/Buffs on the left and Scan/Glyph/Quickbuy/Stash/Shop on the right.
+        let target_cx = (vp.0 as f32 + vp.2 as f32 * 0.5) + 269.0 * hud_scale;
+        let mrect = crate::vision::minimap_rect_in_viewport(vp, minimap_on_left, minimap_large);
+        let min_x = if minimap_on_left {
+            (mrect.0 + mrect.2 + 12).max(vp.0 + 12)
+        } else {
+            vp.0 + 12
+        };
+        let max_x = if !minimap_on_left {
+            (mrect.0 - bw - 12).min(vp.0 + vp.2 - bw - 12)
+        } else {
+            vp.0 + vp.2 - bw - 12
+        }
+        .max(min_x);
+        let bx = ((target_cx - bw as f32 * 0.5).round() as i32).clamp(min_x, max_x);
+        let inv_top_reserve = (176.0 * hud_scale).round() as i32;
+        let by = (vp.1 + vp.3 - inv_top_reserve - bh).max(vp.1 + 52);
+        (bx, by, bw, bh, bscale)
+    }
+
     fn render_build_window(
         c: &mut Canvas,
         fonts: &Fonts,
@@ -2354,36 +2393,54 @@ mod win32_overlay {
         let mut top_y = pad;
 
         if !data.counters.is_empty() {
-            let bar_h = 34.0 * scale;
+            let bar_h = 29.0 * scale;
             c.draw_card(
                 pad,
                 top_y,
                 total_w,
                 bar_h,
-                9.0 * scale,
+                8.0 * scale,
                 [24, 20, 29, 240],
                 [178, 134, 62, 232],
             );
 
-            let star_cx = pad + 14.0 * scale;
+            let star_cx = pad + 13.0 * scale;
             let star_cy = top_y + bar_h * 0.5;
-            draw_canvas_star(c, star_cx, star_cy, 6.0 * scale, [252, 208, 76, 255]);
+            draw_canvas_star(c, star_cx, star_cy, 5.2 * scale, [252, 208, 76, 255]);
 
-            let mut cx = pad + 26.0 * scale;
-            let chip_max_x = pad + total_w - 8.0 * scale;
+            let mut cx = pad + 24.0 * scale;
+            let chip_max_x = pad + total_w - 6.0 * scale;
             for ctr in data.counters.iter().take(3) {
-                let tag_txt = if ctr.owned {
-                    format!("✓ {}", ctr.name)
-                } else if !ctr.vs_hero.is_empty() {
-                    format!("{} · {}", ctr.name, ctr.vs_hero)
+                let item_tw = c.measure_text(fonts.bold(), &ctr.name, 9.0 * scale);
+                let has_item_ic = ctr.icon.is_some();
+                let has_hero_ic = ctr.hero_icon.is_some();
+                let vs_fallback = if !has_hero_ic && !ctr.vs_hero.is_empty() {
+                    format!(" · {}", ctr.vs_hero)
                 } else {
-                    ctr.name.clone()
+                    String::new()
                 };
-                let tw = c.measure_text(fonts.bold(), &tag_txt, 9.8 * scale);
-                let chip_w = (tw + 32.0 * scale).min((chip_max_x - cx).max(0.0));
-                if chip_w < 54.0 * scale {
+                let vs_tw = if vs_fallback.is_empty() {
+                    0.0
+                } else {
+                    c.measure_text(fonts.bold(), &vs_fallback, 8.6 * scale)
+                };
+                let check_w = if ctr.owned { 11.0 * scale } else { 0.0 };
+                let item_ic_w = if has_item_ic { 21.0 * scale } else { 0.0 };
+                let hero_ic_w = if has_hero_ic { 20.0 * scale } else { 0.0 };
+                let full_chip_w = 10.0 * scale + check_w + item_ic_w + item_tw + vs_tw + hero_ic_w + 2.0 * scale;
+
+                let use_fallback_text = cx + full_chip_w <= chip_max_x;
+                let compact_chip_w = 10.0 * scale + check_w + item_ic_w + item_tw + hero_ic_w + 2.0 * scale;
+                let chip_w = if use_fallback_text {
+                    full_chip_w
+                } else if cx + compact_chip_w <= chip_max_x {
+                    compact_chip_w
+                } else if cx == pad + 24.0 * scale {
+                    (chip_max_x - cx).max(60.0 * scale)
+                } else {
                     break;
-                }
+                };
+
                 let (cbg, ctxt) = if ctr.owned {
                     ([24, 52, 38, 238], [96, 224, 152, 255])
                 } else if ctr.affordable {
@@ -2391,66 +2448,97 @@ mod win32_overlay {
                 } else {
                     ([46, 36, 24, 240], [248, 202, 98, 255])
                 };
-                c.fill_rounded_rect(cx, top_y + 4.5 * scale, chip_w, bar_h - 9.0 * scale, 6.0 * scale, cbg);
+                c.fill_rounded_rect(cx, top_y + 4.0 * scale, chip_w, bar_h - 8.0 * scale, 5.5 * scale, cbg);
+
                 let mut tx = cx + 5.0 * scale;
-                if let Some(ref ic) = ctr.icon {
-                    c.blit_icon_rounded(tx, top_y + 7.5 * scale, 22.0 * scale, 17.0 * scale, 3.0 * scale, ic, 1.0);
-                    tx += 26.0 * scale;
+                if ctr.owned {
+                    c.draw_checkmark(tx + 3.5 * scale, star_cy, 3.6 * scale, ctxt);
+                    tx += check_w;
                 }
-                let avail_tw = (cx + chip_w - 5.0 * scale - tx).max(16.0 * scale);
-                c.draw_text_clipped(fonts.bold(), &tag_txt, tx, star_cy, 9.8 * scale, ctxt, avail_tw);
-                cx += chip_w + 6.0 * scale;
+                if let Some(ref ic) = ctr.icon {
+                    c.blit_icon_rounded(tx, top_y + 6.5 * scale, 18.0 * scale, 14.5 * scale, 3.0 * scale, ic, 0.96);
+                    tx += item_ic_w;
+                }
+                let text_limit = (cx + chip_w - 4.5 * scale - hero_ic_w - tx).max(16.0 * scale);
+                c.draw_text_clipped(fonts.bold(), &ctr.name, tx, star_cy, 9.0 * scale, ctxt, text_limit);
+                tx += item_tw.min(text_limit);
+                if use_fallback_text && !vs_fallback.is_empty() {
+                    let rem = (cx + chip_w - 4.5 * scale - tx).max(0.0);
+                    if rem > 6.0 {
+                        c.draw_text_clipped(fonts.bold(), &vs_fallback, tx, star_cy, 8.6 * scale, [212, 208, 224, 235], rem);
+                    }
+                }
+                if let Some(ref hic) = ctr.hero_icon {
+                    let hsz = 15.5 * scale;
+                    let hx = cx + chip_w - hsz - 4.0 * scale;
+                    let hy_c = star_cy;
+                    c.fill_circle(hx + hsz * 0.5, hy_c, hsz * 0.5 + 1.1 * scale, [234, 76, 98, 235]);
+                    c.blit_icon_rounded_styled(
+                        hx,
+                        hy_c - hsz * 0.5,
+                        hsz,
+                        hsz,
+                        hsz * 0.5,
+                        hic,
+                        0.98,
+                        false,
+                    );
+                }
+                cx += chip_w + 5.0 * scale;
             }
-            top_y += bar_h + 6.0 * scale;
+            top_y += bar_h + 5.0 * scale;
         }
 
-        let card_h = (c.h as f32 - pad - top_y).max(96.0 * scale);
+        let card_h = (c.h as f32 - pad - top_y).max(88.0 * scale);
         c.draw_card(
             pad,
             top_y,
             total_w,
             card_h,
-            11.0 * scale,
+            10.0 * scale,
             [16, 15, 20, 244],
             [68, 56, 74, 240],
         );
 
-        let hy = top_y + 14.0 * scale;
-        c.fill_circle(pad + 13.0 * scale, hy, 3.6 * scale, [224, 70, 94, 255]);
+        let hy = top_y + 13.0 * scale;
+        c.fill_circle(pad + 12.0 * scale, hy, 3.2 * scale, [224, 70, 94, 255]);
         c.draw_text(
             fonts.bold(),
             "СБОРКА",
-            pad + 22.0 * scale,
+            pad + 20.0 * scale,
             hy,
-            11.0 * scale,
+            10.2 * scale,
             [242, 240, 245, 255],
         );
         if !data.stage_tag.is_empty() {
-            let st_w = c.measure_text(fonts.bold(), &data.stage_tag, 9.5 * scale);
-            let st_x = pad + 76.0 * scale;
-            c.fill_rounded_rect(st_x, hy - 8.0 * scale, st_w + 10.0 * scale, 16.0 * scale, 4.5 * scale, [46, 36, 26, 238]);
-            c.draw_text(fonts.bold(), &data.stage_tag, st_x + 5.0 * scale, hy, 9.5 * scale, [238, 184, 82, 255]);
+            let st_w = c.measure_text(fonts.bold(), &data.stage_tag, 8.8 * scale);
+            let st_x = pad + 70.0 * scale;
+            c.fill_rounded_rect(st_x, hy - 7.5 * scale, st_w + 9.0 * scale, 15.0 * scale, 4.0 * scale, [46, 36, 26, 238]);
+            c.draw_text(fonts.bold(), &data.stage_tag, st_x + 4.5 * scale, hy, 8.8 * scale, [238, 184, 82, 255]);
         }
         if !data.role_label.is_empty() {
-            let rw = c.measure_text(fonts.bold(), &data.role_label, 9.8 * scale);
+            let rw = c.measure_text(fonts.bold(), &data.role_label, 9.0 * scale);
             c.draw_text(
                 fonts.bold(),
                 &data.role_label,
-                pad + total_w - rw - 11.0 * scale,
+                pad + total_w - rw - 10.0 * scale,
                 hy,
-                9.8 * scale,
+                9.0 * scale,
                 [158, 152, 170, 240],
             );
         }
 
-        let tile_w = 64.0 * scale;
-        let tile_h = 72.0 * scale;
-        let gap = 9.0 * scale;
-        let row_y = top_y + 26.0 * scale;
+        let visible_count = data.items.len().clamp(1, 5);
+        let tile_w = 56.0 * scale;
+        let tile_h = 64.0 * scale;
+        let gap = 6.0 * scale;
+        let row_w = visible_count as f32 * tile_w + (visible_count.saturating_sub(1)) as f32 * gap;
+        let row_start_x = pad + (total_w - row_w) * 0.5;
+        let row_y = top_y + 23.0 * scale;
         let first_unowned_idx = data.items.iter().position(|it| !it.owned);
 
         for (idx, item) in data.items.iter().take(5).enumerate() {
-            let tx = pad + 9.0 * scale + idx as f32 * (tile_w + gap);
+            let tx = row_start_x + idx as f32 * (tile_w + gap);
             let is_next = first_unowned_idx == Some(idx);
 
             let (tbg, tborder, sub_col) = if item.owned {
@@ -2463,69 +2551,80 @@ mod win32_overlay {
                 ([28, 26, 34, 236], [56, 52, 68, 235], [176, 170, 192, 245])
             };
 
-            c.draw_card(tx, row_y, tile_w, tile_h, 7.5 * scale, tbg, tborder);
+            c.draw_card(tx, row_y, tile_w, tile_h, 7.0 * scale, tbg, tborder);
 
-            let img_w = 52.0 * scale;
-            let img_h = 37.0 * scale;
+            let img_w = 46.0 * scale;
+            let img_h = 33.0 * scale;
             let img_x = tx + (tile_w - img_w) * 0.5;
-            let img_y = row_y + 5.0 * scale;
+            let img_y = row_y + 4.5 * scale;
             if let Some(ref ic) = item.icon {
                 c.blit_icon_rounded(
                     img_x,
                     img_y,
                     img_w,
                     img_h,
-                    4.5 * scale,
+                    4.0 * scale,
                     ic,
                     if item.owned { 0.72 } else { 1.0 },
                 );
             } else {
-                c.fill_rounded_rect(img_x, img_y, img_w, img_h, 4.5 * scale, [44, 40, 54, 220]);
+                c.fill_rounded_rect(img_x, img_y, img_w, img_h, 4.0 * scale, [44, 40, 54, 220]);
             }
 
-            if item.owned || item.affordable {
-                let badge = if item.owned { "✓" } else { "$" };
-                let bcol = if item.owned { [48, 178, 114, 245] } else { [230, 172, 78, 248] };
-                c.fill_rounded_rect(img_x + img_w - 13.0 * scale, img_y + 2.0 * scale, 12.0 * scale, 12.0 * scale, 3.0 * scale, bcol);
-                c.draw_text(fonts.bold(), badge, img_x + img_w - 10.0 * scale, img_y + 8.0 * scale, 8.8 * scale, [16, 16, 20, 255]);
+            if item.owned {
+                let bx = img_x + img_w - 11.5 * scale;
+                let by_b = img_y + 1.5 * scale;
+                c.fill_rounded_rect(bx, by_b, 10.5 * scale, 10.5 * scale, 3.0 * scale, [48, 178, 114, 245]);
+                c.draw_checkmark(bx + 5.2 * scale, by_b + 5.3 * scale, 3.2 * scale, [16, 16, 20, 255]);
+            } else if item.affordable {
+                c.fill_rounded_rect(img_x + img_w - 11.5 * scale, img_y + 1.5 * scale, 10.5 * scale, 10.5 * scale, 3.0 * scale, [230, 172, 78, 248]);
+                c.draw_text(fonts.bold(), "$", img_x + img_w - 8.6 * scale, img_y + 6.8 * scale, 8.0 * scale, [16, 16, 20, 255]);
             }
 
-            let ntw = c.measure_text(fonts.bold(), &item.name, 8.8 * scale).min(tile_w - 6.0 * scale);
+            let ntw = c.measure_text(fonts.bold(), &item.name, 8.2 * scale).min(tile_w - 5.0 * scale);
             c.draw_text_clipped(
                 fonts.bold(),
                 &item.name,
                 tx + ((tile_w - ntw) * 0.5),
-                row_y + 49.0 * scale,
-                8.8 * scale,
+                row_y + 44.0 * scale,
+                8.2 * scale,
                 [238, 236, 242, 250],
-                tile_w - 6.0 * scale,
+                tile_w - 5.0 * scale,
             );
 
             let sub_txt = if item.owned {
                 "Готово".to_string()
             } else if item.affordable {
-                format!("КУПИТЬ · {}", item.target_time)
+                if item.target_time.is_empty() {
+                    "КУПИТЬ".to_string()
+                } else {
+                    format!("КУПИТЬ · {}", item.target_time)
+                }
             } else if item.cost > 0 {
-                format!("{} · {}", item.cost, item.target_time)
+                if item.target_time.is_empty() {
+                    format!("{}з", item.cost)
+                } else {
+                    format!("{} · {}", item.cost, item.target_time)
+                }
             } else {
                 item.target_time.clone()
             };
-            let stw = c.measure_text(fonts.bold(), &sub_txt, 8.5 * scale).min(tile_w - 6.0 * scale);
+            let stw = c.measure_text(fonts.bold(), &sub_txt, 7.8 * scale).min(tile_w - 5.0 * scale);
             c.draw_text_clipped(
                 fonts.bold(),
                 &sub_txt,
                 tx + ((tile_w - stw) * 0.5),
-                row_y + 62.0 * scale,
-                8.5 * scale,
+                row_y + 55.5 * scale,
+                7.8 * scale,
                 sub_col,
-                tile_w - 6.0 * scale,
+                tile_w - 5.0 * scale,
             );
 
-            if idx + 1 < data.items.len().min(5) {
+            if idx + 1 < visible_count {
                 let ax = tx + tile_w + gap * 0.5;
                 let ay = row_y + tile_h * 0.42;
-                c.draw_line_thick(ax - 2.0 * scale, ay - 3.5 * scale, ax + 1.8 * scale, ay, 1.0 * scale, [134, 128, 150, 220]);
-                c.draw_line_thick(ax + 1.8 * scale, ay, ax - 2.0 * scale, ay + 3.5 * scale, 1.0 * scale, [134, 128, 150, 220]);
+                c.draw_line_thick(ax - 1.6 * scale, ay - 3.0 * scale, ax + 1.5 * scale, ay, 0.9 * scale, [134, 128, 150, 220]);
+                c.draw_line_thick(ax + 1.5 * scale, ay, ax - 1.6 * scale, ay + 3.0 * scale, 0.9 * scale, [134, 128, 150, 220]);
             }
         }
     }
@@ -3512,6 +3611,12 @@ mod win32_overlay {
             self.blit_icon_rounded_styled(x, y, w, h, r, icon, alpha_mul, false);
         }
 
+        fn draw_checkmark(&mut self, cx: f32, cy: f32, sz: f32, col: [u8; 4]) {
+            let stroke = (sz * 0.28).max(0.85);
+            self.draw_line_thick(cx - sz * 0.52, cy + sz * 0.05, cx - sz * 0.10, cy + sz * 0.48, stroke, col);
+            self.draw_line_thick(cx - sz * 0.10, cy + sz * 0.48, cx + sz * 0.56, cy - sz * 0.44, stroke, col);
+        }
+
         fn blit_icon_rounded_styled(
             &mut self,
             x: f32,
@@ -3537,6 +3642,19 @@ mod win32_overlay {
             let hw = w * 0.5 - r_eff;
             let hh = h * 0.5 - r_eff;
 
+            // Preserve natural aspect ratio cleanly (center-crop wide hero portraits into square circles)
+            let src_aspect = icon.w as f32 / icon.h.max(1) as f32;
+            let dst_aspect = w / h.max(1.0);
+            let (src_x0, src_y0, src_w, src_h) = if src_aspect > dst_aspect * 1.08 {
+                let cw = (icon.h as f32 * dst_aspect).min(icon.w as f32);
+                ((icon.w as f32 - cw) * 0.5, 0.0, cw, icon.h as f32)
+            } else if dst_aspect > src_aspect * 1.08 {
+                let ch = (icon.w as f32 / dst_aspect).min(icon.h as f32);
+                (0.0, (icon.h as f32 - ch) * 0.5, icon.w as f32, ch)
+            } else {
+                (0.0, 0.0, icon.w as f32, icon.h as f32)
+            };
+
             for py in y0..=y1 {
                 for px in x0..=x1 {
                     let dx = ((px as f32 + 0.5) - cx).abs() - hw;
@@ -3546,9 +3664,9 @@ mod win32_overlay {
                         continue;
                     }
                     let cov = (0.5 - dist).clamp(0.0, 1.0) * alpha_mul.clamp(0.0, 1.0);
-                    let fx = ((((px as f32 + 0.5) - x) / w) * icon.w as f32 - 0.5)
+                    let fx = (src_x0 + (((px as f32 + 0.5) - x) / w) * src_w - 0.5)
                         .clamp(0.0, (icon.w as f32 - 1.0).max(0.0));
-                    let fy = ((((py as f32 + 0.5) - y) / h) * icon.h as f32 - 0.5)
+                    let fy = (src_y0 + (((py as f32 + 0.5) - y) / h) * src_h - 0.5)
                         .clamp(0.0, (icon.h as f32 - 1.0).max(0.0));
                     let sx0 = (fx.floor() as usize).min(icon.w as usize - 1);
                     let sy0 = (fy.floor() as usize).min(icon.h as usize - 1);
@@ -3747,6 +3865,14 @@ mod win32_overlay {
             };
             render_coach_board(&mut board, &fonts, Some(&av), 1.0, &data);
             assert!(board.bgra.iter().skip(3).step_by(4).any(|&a| a > 200));
+
+            let (bx, by, bw, bh, _) =
+                compute_build_window_layout((0, 0, 1920, 1080), 5, true, true, false, 1.0);
+            assert!(bx >= 1045 && bx + bw <= 1435, "bx={bx}, right={}", bx + bw);
+            assert!(by + bh <= 908 && by >= 700, "by={by}, bottom={}", by + bh);
+
+            let (_ox, oy) = compute_window_origin(OverlayPosition::TopCenter, (0, 0, 1920, 1080), 504, 80, 1.0);
+            assert!(oy >= 66, "TopCenter must clear pre-horn banner: oy={oy}");
         }
     }
 }

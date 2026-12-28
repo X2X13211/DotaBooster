@@ -21,7 +21,8 @@ use crate::coach::{
 use crate::gsi::server::{SharedGsiState, DEFAULT_GSI_PORT, GSI_AUTH_TOKEN};
 use crate::gsi::types::{format_hero_name, format_item_name, MatchPhase, NormalizedGameState};
 use crate::meta::{
-    format_time_ago, normalize_hero_key, normalize_item_key, MetaService, RuneIconKind, SyncStatus,
+    format_time_ago, normalize_hero_key, normalize_item_key, DecodedIcon, MetaService,
+    RuneIconKind, SyncStatus,
 };
 use crate::overlay::{
     BoardBuildItem, BoardThreatItem, BuildCounterPin, BuildWindowData, BuildWindowItem,
@@ -31,7 +32,8 @@ use crate::overlay::{
 };
 use crate::vision::{EnemyPresenceStatus, VisionTracker};
 use crate::steam::{
-    install_gsi_config, scan_steam_environment, LaunchOptionStatus, SteamDiagnostics, VideoMode,
+    install_gsi_config, refresh_outdated_gsi_cfg_if_needed, scan_steam_environment,
+    LaunchOptionStatus, SteamDiagnostics, VideoMode,
 };
 use eframe::egui::{self, Color32, CornerRadius, FontId, RichText, Stroke, Vec2, ViewportCommand};
 use std::collections::{HashMap, HashSet};
@@ -468,12 +470,8 @@ impl LiveCoachCore {
         let t2 = s.timers.get(1);
         let status_pill = if let Some(ref rosh) = s.roshan_status {
             rosh.clone()
-        } else if s.buyback.ready {
-            "Выкуп готов".to_string()
-        } else if s.buyback.gold_needed > 0 {
-            format!("Выкуп +{}", s.buyback.gold_needed)
         } else {
-            format!("{} з.", st.player.gold)
+            s.buyback.label.clone()
         };
 
         let kda_label = format!(
@@ -779,7 +777,7 @@ impl LiveCoachCore {
             return;
         }
 
-        let items: Vec<BuildWindowItem> = plan
+            let items: Vec<BuildWindowItem> = plan
             .core_path
             .iter()
             .take(5)
@@ -819,6 +817,7 @@ impl LiveCoachCore {
                         owned: false,
                         affordable: cost > 0 && st.player.gold >= cost,
                         icon: self.meta.request_item_icon(&adv.item_key),
+                        hero_icon: self.hero_icon_for_vs_label(&adv.vs_hero),
                     });
                 }
             }
@@ -831,6 +830,7 @@ impl LiveCoachCore {
                         owned: sit.owned,
                         affordable: !sit.owned && sit.cost > 0 && st.player.gold >= sit.cost,
                         icon: self.meta.request_item_icon(&sit.key),
+                        hero_icon: self.hero_icon_for_vs_label(&sit.vs_label),
                     });
                 }
             }
@@ -846,6 +846,23 @@ impl LiveCoachCore {
         });
     }
 
+    fn hero_icon_for_vs_label(&self, vs_label: &str) -> Option<Arc<DecodedIcon>> {
+        let raw = vs_label
+            .trim()
+            .strip_prefix("vs ")
+            .unwrap_or(vs_label)
+            .trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let found = ALL_HEROES.iter().find(|h| {
+            h.key.eq_ignore_ascii_case(raw) || format_hero_name(h.key).eq_ignore_ascii_case(raw)
+        })?;
+        self.meta
+            .cached_hero_portrait_if_ready(found.key)
+            .or_else(|| self.meta.request_hero_icon(found.key))
+    }
+
     fn sync_minimap_overlay(&self, state: Option<&NormalizedGameState>) {
         let in_match = state
             .map(|s| matches!(s.phase(), MatchPhase::PreGame | MatchPhase::InProgress))
@@ -855,6 +872,7 @@ impl LiveCoachCore {
             return;
         }
 
+        let clock_time = state.map(|s| s.map.clock_time).unwrap_or(0);
         let ward_spots = self
             .ward_advisor
             .active_spots
@@ -868,7 +886,7 @@ impl LiveCoachCore {
 
         let missing_heroes = self
             .vision
-            .missing_markers(&self.meta)
+            .confirmed_missing_markers(clock_time, &self.meta)
             .into_iter()
             .map(|m| MinimapMissingHeroPin {
                 hero_name: m.hero_name,
@@ -891,7 +909,25 @@ impl LiveCoachCore {
             })
             .collect();
 
-        let (_, enemies_5v5) = self.combined_5v5(state);
+        let extra_enemies: Vec<String> = state
+            .map(|st| {
+                let mut list = st.draft.enemy_picks.clone();
+                let my_team = st.my_team_id();
+                for sh in &st.spectator_heroes {
+                    let is_enemy = my_team.map(|mt| sh.team != mt).unwrap_or(sh.team == 3);
+                    if is_enemy && !sh.hero.name.is_empty() && !list.contains(&sh.hero.name) {
+                        list.push(sh.hero.name.clone());
+                    }
+                }
+                for e in &self.manual_enemies {
+                    if !list.iter().any(|x| x == e) {
+                        list.push(e.clone());
+                    }
+                }
+                list
+            })
+            .unwrap_or_default();
+
         let dead_enemies: Vec<String> = state
             .map(|st| {
                 let my_team = st.my_team_id();
@@ -906,9 +942,9 @@ impl LiveCoachCore {
             })
             .unwrap_or_default();
 
-        let mut enemy_strip: Vec<MinimapEnemyStripPin> = self
+        let enemy_strip: Vec<MinimapEnemyStripPin> = self
             .vision
-            .enemy_presence_strip(&enemies_5v5, &dead_enemies, &self.meta)
+            .confirmed_minimap_strip(&extra_enemies, &dead_enemies, clock_time, &self.meta)
             .into_iter()
             .map(|ep| MinimapEnemyStripPin {
                 hero_name: ep.hero_name,
@@ -925,16 +961,6 @@ impl LiveCoachCore {
                 scanning: false,
             })
             .collect();
-
-        while enemy_strip.len() < 5 {
-            enemy_strip.push(MinimapEnemyStripPin {
-                hero_name: "?".to_string(),
-                status: EnemyPresenceStatusKind::Unknown,
-                missing_secs: 0,
-                icon: None,
-                scanning: true,
-            });
-        }
 
         self.overlay.update_minimap(MinimapOverlayData {
             in_match: true,
@@ -1019,15 +1045,20 @@ impl LiveCoachCore {
         }
 
         if let Some(ref st) = current_state {
-            if !st.map.matchid.is_empty() && st.map.matchid != self.last_match_id {
+            if !st.map.matchid.is_empty() && st.map.matchid != "0" {
+                let real_match_changed = !self.last_match_id.is_empty()
+                    && self.last_match_id != "0"
+                    && st.map.matchid != self.last_match_id;
                 self.last_match_id = st.map.matchid.clone();
-                self.roshan.reset();
-                self.alert_dispatch.reset();
-                self.ward_advisor.reset();
-                self.vision.reset();
-                self.skill_advisor.reset();
-                self.notified_item_afford.clear();
-                self.notified_start_gold = false;
+                if real_match_changed {
+                    self.roshan.reset();
+                    self.alert_dispatch.reset();
+                    self.ward_advisor.reset();
+                    self.vision.reset();
+                    self.skill_advisor.reset();
+                    self.notified_item_afford.clear();
+                    self.notified_start_gold = false;
+                }
             }
             if !st.hero.name.is_empty() || st.hero.id > 0 {
                 let hero_id = if st.hero.id > 0 {
@@ -1107,6 +1138,7 @@ impl LiveCoachCore {
             CoachAction::StartDraftSim => {
                 self.alert_dispatch.reset();
                 self.ward_advisor.reset();
+                self.vision.reset();
                 self.notified_start_gold = false;
                 self.simulator.start_draft();
             }
@@ -1264,12 +1296,27 @@ impl DotaBusterApp {
         apply_visual_style(&cc.egui_ctx);
 
         let meta = Arc::new(MetaService::new(cc.egui_ctx.clone()));
-        let steam_diag = scan_steam_environment(DEFAULT_GSI_PORT);
+        let mut steam_diag = scan_steam_environment(DEFAULT_GSI_PORT);
+        if refresh_outdated_gsi_cfg_if_needed(&steam_diag, DEFAULT_GSI_PORT, GSI_AUTH_TOKEN) {
+            steam_diag = scan_steam_environment(DEFAULT_GSI_PORT);
+        }
+        let minimap_prefs = steam_diag.minimap_prefs.clone();
 
-        let coach_core = Arc::new(Mutex::new(LiveCoachCore::new(
-            Arc::clone(&shared_gsi),
-            Arc::clone(&meta),
-        )));
+        let mut core = LiveCoachCore::new(Arc::clone(&shared_gsi), Arc::clone(&meta));
+        if minimap_prefs.detected_from_cfg {
+            core.minimap_on_left = minimap_prefs.minimap_on_left;
+            core.minimap_large = minimap_prefs.minimap_large;
+            core.vision.set_minimap_options(
+                minimap_prefs.minimap_hero_size,
+                minimap_prefs.minimap_simple_colors,
+            );
+            core.overlay.set_minimap_config(
+                minimap_prefs.minimap_on_left,
+                minimap_prefs.minimap_large,
+                core.map_wards_enabled,
+            );
+        }
+        let coach_core = Arc::new(Mutex::new(core));
         if let Ok(core) = coach_core.lock() {
             core.audio.update_voice_config(
                 voice_prefs.rate_pct,
@@ -1311,8 +1358,8 @@ impl DotaBusterApp {
             sound_cues_enabled: true,
             map_wards_enabled: true,
             map_farm_route_enabled: true,
-            minimap_on_left: true,
-            minimap_large: false,
+            minimap_on_left: minimap_prefs.minimap_on_left,
+            minimap_large: minimap_prefs.minimap_large,
             synced_scale_pct: 100,
             synced_opacity_pct: 100,
             synced_hotkey: OverlayHotkey::AltX,
@@ -2279,6 +2326,17 @@ impl DotaBusterApp {
                                                 Ok(path) => {
                                                     self.steam_diag =
                                                         scan_steam_environment(DEFAULT_GSI_PORT);
+                                                    let mp = self.steam_diag.minimap_prefs.clone();
+                                                    if mp.detected_from_cfg {
+                                                        self.minimap_on_left = mp.minimap_on_left;
+                                                        self.minimap_large = mp.minimap_large;
+                                                        if let Ok(mut core) = self.coach_core.lock() {
+                                                            core.vision.set_minimap_options(
+                                                                mp.minimap_hero_size,
+                                                                mp.minimap_simple_colors,
+                                                            );
+                                                        }
+                                                    }
                                                     self.feedback_msg = Some((
                                                         format!(
                                                             "Конфиг записан: {}",

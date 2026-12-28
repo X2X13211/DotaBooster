@@ -439,7 +439,7 @@ pub fn analyze_live_build(
         .max_by_key(|it| it.priority)
         .cloned();
 
-    let board_threats = build_board_threat_cards(&enemy_keys);
+    let board_threats = build_board_threat_cards_for_matchup(&hero_key, &enemy_keys);
     let counter_advices: Vec<EnemyCounterAdvice> = tactical
         .counter_advices
         .into_iter()
@@ -458,11 +458,47 @@ pub fn analyze_live_build(
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn build_board_threat_cards(enemies: &[String]) -> Vec<EnemyThreatCard> {
+    build_board_threat_cards_for_matchup("", enemies)
+}
+
+fn rubick_steal_priority(enemy: &str) -> Option<&'static str> {
+    match enemy {
+        "tidehunter" => Some("Украсть: Ravage"),
+        "enigma" => Some("Украсть: Black Hole"),
+        "magnataur" => Some("Украсть: RP"),
+        "faceless_void" => Some("Украсть: Chronosphere"),
+        "earthshaker" => Some("Украсть: Echo / Fissure"),
+        "doom_bringer" => Some("Украсть: Doom"),
+        "lion" => Some("Украсть: Finger / Hex"),
+        "lina" => Some("Украсть: Laguna Blade"),
+        "warlock" => Some("Украсть: Голема"),
+        "kunkka" => Some("Украсть: Корабль"),
+        "shredder" | "necrolyte" => Some("Украсть: Косу / Пилу"),
+        "jakiro" | "invoker" => Some("Украсть: Прокаст"),
+        _ => None,
+    }
+}
+
+fn morphling_donor_priority(enemy: &str) -> Option<&'static str> {
+    match enemy {
+        "earthshaker" => Some("Донор: Тотем + Fissure"),
+        "gyrocopter" => Some("Донор: Flak / Barrage"),
+        "dark_willow" => Some("Донор: Форма + Контроль"),
+        "alchemist" => Some("Донор: Стан + Стим"),
+        "shadow_shaman" | "lion" => Some("Донор: Хекс + Стан"),
+        "puck" | "storm_spirit" | "queenofpain" => Some("Донор: Мобильность"),
+        "phantom_assassin" => Some("Донор: Блинк + Бафф"),
+        _ => None,
+    }
+}
+
+fn build_board_threat_cards_for_matchup(my_hero: &str, enemies: &[String]) -> Vec<EnemyThreatCard> {
     let mut out = Vec::new();
     for ek in enemies {
         let hero_name = format_hero_name(ek);
-        let (title, tag) = match ek.as_str() {
+        let (mut title, mut tag) = match ek.as_str() {
             "necrolyte" => (format!("{hero_name}: Коса и хил"), "Vessel / BKB"),
             "lion" => (format!("{hero_name}: Хекс и палец"), "BKB / Lotus"),
             "dazzle" => (format!("{hero_name}: Грейв и хил"), "Vessel / Фокус"),
@@ -537,6 +573,17 @@ fn build_board_threat_cards(enemies: &[String]) -> Vec<EnemyThreatCard> {
                 (format!("{hero_name}: {problem}"), role_tag)
             }
         };
+        if my_hero == "rubick" {
+            if let Some(steal) = rubick_steal_priority(ek) {
+                title = format!("{hero_name}: {steal}");
+                tag = "Кража спелла";
+            }
+        } else if my_hero == "morphling" {
+            if let Some(morph) = morphling_donor_priority(ek) {
+                title = format!("{hero_name}: {morph}");
+                tag = "Цель Morph";
+            }
+        }
         out.push(EnemyThreatCard {
             hero_key: ek.clone(),
             title,
@@ -1374,6 +1421,10 @@ pub fn resolve_role_build_stages(
 
     let (start_items, early_items, mid_items, late_items, od_situational, from_opendota) =
         if let Some(raw_pop) = raw_opt.filter(|_| !db.items_by_id.is_empty()) {
+            let timings_map = db.hero_item_timings.get(&hero_id).or_else(|| {
+                db.find_hero(clean_key)
+                    .and_then(|mh| db.hero_item_timings.get(&mh.id))
+            });
             let od_start = extract_filtered_od_items(
                 &raw_pop.start_game_items,
                 db,
@@ -1383,54 +1434,61 @@ pub fn resolve_role_build_stages(
                 StageKind::Start,
                 6,
             );
-            let od_early = extract_filtered_od_items(
-                &raw_pop.early_game_items,
-                db,
-                clean_key,
-                hero_ranged,
-                role,
-                StageKind::Early,
-                5,
+            let od_early = sort_od_items_by_timing(
+                extract_filtered_od_items(
+                    &raw_pop.early_game_items,
+                    db,
+                    clean_key,
+                    hero_ranged,
+                    role,
+                    StageKind::Early,
+                    5,
+                ),
+                timings_map,
             );
-            let od_mid = extract_filtered_od_items(
-                &raw_pop.mid_game_items,
-                db,
-                clean_key,
-                hero_ranged,
-                role,
-                StageKind::Mid,
-                10,
+            let od_mid = sort_od_items_by_timing(
+                extract_filtered_od_items(
+                    &raw_pop.mid_game_items,
+                    db,
+                    clean_key,
+                    hero_ranged,
+                    role,
+                    StageKind::Mid,
+                    6,
+                ),
+                timings_map,
             );
-            let od_late = extract_filtered_od_items(
-                &raw_pop.late_game_items,
-                db,
-                clean_key,
-                hero_ranged,
-                role,
-                StageKind::Late,
-                12,
+            let od_late = sort_od_items_by_timing(
+                extract_filtered_od_items(
+                    &raw_pop.late_game_items,
+                    db,
+                    clean_key,
+                    hero_ranged,
+                    role,
+                    StageKind::Late,
+                    6,
+                ),
+                timings_map,
             );
 
             let has_od = !od_mid.is_empty() || !od_late.is_empty() || !od_early.is_empty();
+            // Always keep curated sequential order (sig_*) as the progression spine so unordered
+            // high-total-count staples like BKB never jump ahead of boots or first farming/tempo items.
             let start = if is_primary_role && od_start.len() >= 3 {
                 merge_stage_lists(&od_start, &sig_start, 5)
             } else {
                 merge_stage_lists(&sig_start, &od_start, 5)
             };
-            let early_merged = if is_primary_role && !od_early.is_empty() {
-                merge_stage_lists(&od_early, &sig_early, 5)
+            let early_merged = merge_stage_lists(&sig_early, &od_early, 5);
+            let mid_merged = if sig_mid.is_empty() {
+                od_mid.clone()
             } else {
-                merge_stage_lists(&sig_early, &od_early, 5)
-            };
-            let mid_merged = if is_primary_role && !od_mid.is_empty() {
                 merge_stage_lists(&sig_mid, &od_mid, 6)
-            } else {
-                merge_stage_lists(&sig_mid, &od_mid, 5)
             };
-            let late_merged = if is_primary_role && !od_late.is_empty() {
-                merge_stage_lists(&sig_late, &od_late, 6)
+            let late_merged = if sig_late.is_empty() {
+                od_late.clone()
             } else {
-                merge_stage_lists(&sig_late, &od_late, 5)
+                merge_stage_lists(&sig_late, &od_late, 6)
             };
             let (early, mid, late) = sanitize_progression(
                 early_merged,
@@ -1443,11 +1501,15 @@ pub fn resolve_role_build_stages(
             let od_extra: Vec<String> = od_late.into_iter().chain(od_mid).collect();
             (start, early, mid, late, od_extra, has_od)
         } else if let Some(pop) = db.hero_builds.get(&hero_id) {
+            let timings_map = db.hero_item_timings.get(&hero_id);
             let filter_stage = |list: &[String], st: StageKind| -> Vec<String> {
-                list.iter()
-                    .filter(|k| item_valid_for_hero_role(k, clean_key, hero_ranged, role, st, db))
-                    .cloned()
-                    .collect()
+                sort_od_items_by_timing(
+                    list.iter()
+                        .filter(|k| item_valid_for_hero_role(k, clean_key, hero_ranged, role, st, db))
+                        .cloned()
+                        .collect(),
+                    timings_map,
+                )
             };
             let start = merge_stage_lists(&sig_start, &filter_stage(&pop.start_items, StageKind::Start), 5);
             let early_m = merge_stage_lists(&sig_early, &filter_stage(&pop.early_items, StageKind::Early), 5);
@@ -1679,6 +1741,48 @@ fn item_valid_for_hero_role(
     }
 }
 
+fn item_progression_order_rank(key: &str) -> i32 {
+    match key {
+        "bottle" => 100,
+        "magic_wand" | "null_talisman" | "wraith_band" | "bracer" | "soul_ring" => 200,
+        "power_treads" | "phase_boots" | "arcane_boots" | "tranquil_boots" => 300,
+        "hand_of_midas" | "falcon_blade" | "urn_of_shadows" | "orb_of_corrosion" | "armlet"
+        | "mask_of_madness" | "vladmir" => 450,
+        "witch_blade" | "orchid" | "bfury" | "maelstrom" | "echo_sabre" | "desolator"
+        | "phylactery" | "diffusal_blade" | "blade_mail" | "radiance" | "mage_slayer"
+        | "dragon_lance" | "spirit_vessel" | "mekansm" | "aether_lens" | "glimmer_cape"
+        | "rod_of_atos" | "pavise" | "solar_crest" => 700,
+        "blink" | "force_staff" | "cyclone" | "invis_sword" | "pipe" | "crimson_guard"
+        | "holy_locket" => 850,
+        "kaya_and_sange" | "yasha_and_kaya" | "sange_and_yasha" | "manta" | "harpoon"
+        | "hurricane_pike" | "gungir" | "mjollnir" | "bloodstone" | "heavens_halberd"
+        | "ultimate_scepter" => 1050,
+        "black_king_bar" => 1300,
+        "sphere" | "lotus_orb" | "aeon_disk" | "guardian_greaves" | "boots_of_bearing" => 1450,
+        "aghanims_shard" => 1500,
+        "devastator" | "shivas_guard" | "greater_crit" | "butterfly" | "skadi" | "silver_edge"
+        | "nullifier" | "bloodthorn" | "disperser" | "assault" | "heart" | "ethereal_blade" => 1700,
+        "sheepstick" | "satanic" | "abyssal_blade" | "octarine_core" | "wind_waker"
+        | "refresher" | "swift_blink" | "overwhelming_blink" | "arcane_blink" => 1950,
+        _ => 1150,
+    }
+}
+
+fn sort_od_items_by_timing(
+    mut items: Vec<String>,
+    timings: Option<&std::collections::HashMap<String, i32>>,
+) -> Vec<String> {
+    items.sort_by_key(|k| {
+        if let Some(sec) = timings.and_then(|m| m.get(k)).copied() {
+            let tier_bias = item_progression_order_rank(k) / 3;
+            (sec + tier_bias, item_progression_order_rank(k))
+        } else {
+            (item_progression_order_rank(k), 0)
+        }
+    });
+    items
+}
+
 fn merge_stage_lists(primary: &[String], secondary: &[String], max_len: usize) -> Vec<String> {
     let mut out = Vec::new();
     for k in primary.iter().chain(secondary.iter()) {
@@ -1722,30 +1826,33 @@ fn sanitize_progression(
         })
         .collect();
 
-    // Remove downgraded components if upgraded form appears in mid or late
+    // Remove naked sub-components superseded anywhere, and midgame items only if their
+    // direct upgrade is already placed inside `mid` (so Late upgrades like Parasma/Mjollnir
+    // never wipe out Witch Blade / Maelstrom / Dragon Lance during Early/Mid progression).
     let all_higher: Vec<String> = mid.iter().chain(late.iter()).cloned().collect();
     let superseded = |k: &str| -> bool {
         match k {
             "yasha" => all_higher.iter().any(|h| matches!(h.as_str(), "manta" | "sange_and_yasha" | "yasha_and_kaya")),
             "sange" => all_higher.iter().any(|h| matches!(h.as_str(), "sange_and_yasha" | "kaya_and_sange" | "heavens_halberd" | "abyssal_blade")),
             "kaya" => all_higher.iter().any(|h| matches!(h.as_str(), "kaya_and_sange" | "yasha_and_kaya" | "ethereal_blade")),
-            "maelstrom" => all_higher.iter().any(|h| matches!(h.as_str(), "mjollnir" | "gungir")),
-            "echo_sabre" => all_higher.iter().any(|h| h == "harpoon"),
-            "dragon_lance" => late.iter().any(|h| h == "hurricane_pike"),
-            "witch_blade" => late.iter().any(|h| h == "devastator"),
+            "maelstrom" => mid.iter().any(|h| matches!(h.as_str(), "mjollnir" | "gungir")),
+            "echo_sabre" => mid.iter().any(|h| h == "harpoon"),
+            "dragon_lance" => mid.iter().any(|h| h == "hurricane_pike"),
+            "witch_blade" => mid.iter().any(|h| h == "devastator"),
             "basher" => all_higher.iter().any(|h| h == "abyssal_blade"),
             "mekansm" => all_higher.iter().any(|h| h == "guardian_greaves"),
             "urn_of_shadows" => all_higher.iter().any(|h| h == "spirit_vessel"),
-            "diffusal_blade" => late.iter().any(|h| h == "disperser"),
-            "orchid" => late.iter().any(|h| h == "bloodthorn"),
-            "blink" => late.iter().any(|h| matches!(h.as_str(), "swift_blink" | "overwhelming_blink" | "arcane_blink")),
+            "diffusal_blade" => mid.iter().any(|h| h == "disperser"),
+            "orchid" => mid.iter().any(|h| h == "bloodthorn"),
+            "blink" => mid.iter().any(|h| matches!(h.as_str(), "swift_blink" | "overwhelming_blink" | "arcane_blink")),
             _ => false,
         }
     };
 
     let mid_clean: Vec<String> = mid
-        .into_iter()
+        .iter()
         .filter(|k| !superseded(k))
+        .cloned()
         .take(5)
         .collect();
     late.retain(|k| {
@@ -1821,8 +1928,8 @@ fn hero_role_signature(
         ("drow_ranger", Role::Carry) => vecs(
             &["tango", "branches", "slippers", "circlet", "faerie_fire"],
             &["power_treads", "magic_wand", "wraith_band"],
-            &["dragon_lance", "manta", "hurricane_pike", "black_king_bar"],
-            &["butterfly", "greater_crit", "silver_edge", "satanic", "aghanims_shard"],
+            &["dragon_lance", "manta", "black_king_bar", "silver_edge"],
+            &["hurricane_pike", "butterfly", "greater_crit", "satanic", "aghanims_shard"],
         ),
         ("ursa", Role::Carry) => vecs(
             &["quelling_blade", "tango", "branches", "magic_stick", "faerie_fire"],
@@ -1839,8 +1946,8 @@ fn hero_role_signature(
         ("faceless_void", Role::Carry) => vecs(
             &["quelling_blade", "tango", "branches", "magic_stick"],
             &["power_treads", "magic_wand", "mask_of_madness"],
-            &["maelstrom", "manta", "black_king_bar", "mjollnir"],
-            &["skadi", "butterfly", "greater_crit", "refresher", "aghanims_shard"],
+            &["maelstrom", "manta", "black_king_bar", "skadi"],
+            &["mjollnir", "butterfly", "greater_crit", "refresher", "aghanims_shard"],
         ),
         ("life_stealer", Role::Carry) => vecs(
             &["quelling_blade", "tango", "branches", "gauntlets", "circlet"],
@@ -1881,8 +1988,8 @@ fn hero_role_signature(
         ("muerta", Role::Carry) => vecs(
             &["tango", "branches", "mantle", "circlet", "magic_stick"],
             &["power_treads", "magic_wand", "falcon_blade"],
-            &["maelstrom", "dragon_lance", "black_king_bar", "mjollnir"],
-            &["hurricane_pike", "greater_crit", "silver_edge", "sheepstick", "aghanims_shard"],
+            &["maelstrom", "dragon_lance", "black_king_bar", "silver_edge"],
+            &["mjollnir", "hurricane_pike", "greater_crit", "sheepstick", "aghanims_shard"],
         ),
         ("kez", Role::Carry) | ("kez", Role::Mid) => vecs(
             &["quelling_blade", "tango", "branches", "magic_stick", "faerie_fire"],
@@ -1893,20 +2000,20 @@ fn hero_role_signature(
         ("storm_spirit", Role::Mid) => vecs(
             &["tango", "branches", "faerie_fire", "circlet", "mantle"],
             &["bottle", "power_treads", "magic_wand", "null_talisman"],
-            &["witch_blade", "kaya_and_sange", "black_king_bar", "orchid"],
-            &["devastator", "ultimate_scepter", "shivas_guard", "sheepstick", "aghanims_shard"],
+            &["witch_blade", "kaya_and_sange", "orchid", "black_king_bar"],
+            &["devastator", "ultimate_scepter", "sheepstick", "shivas_guard", "aghanims_shard"],
         ),
         ("ember_spirit", Role::Mid) => vecs(
             &["quelling_blade", "tango", "branches", "faerie_fire", "magic_stick"],
             &["bottle", "phase_boots", "magic_wand", "orb_of_corrosion"],
-            &["mage_slayer", "maelstrom", "black_king_bar", "kaya_and_sange"],
+            &["mage_slayer", "maelstrom", "kaya_and_sange", "black_king_bar"],
             &["shivas_guard", "ultimate_scepter", "mjollnir", "octarine_core", "aghanims_shard"],
         ),
         ("void_spirit", Role::Mid) => vecs(
             &["quelling_blade", "tango", "branches", "faerie_fire", "magic_stick"],
             &["bottle", "power_treads", "magic_wand"],
-            &["echo_sabre", "harpoon", "black_king_bar", "ultimate_scepter"],
-            &["manta", "kaya_and_sange", "sheepstick", "octarine_core", "aghanims_shard"],
+            &["echo_sabre", "manta", "ultimate_scepter", "black_king_bar"],
+            &["harpoon", "kaya_and_sange", "sheepstick", "octarine_core", "aghanims_shard"],
         ),
         ("puck", Role::Mid) => vecs(
             &["tango", "branches", "faerie_fire", "circlet", "mantle"],
@@ -1917,14 +2024,14 @@ fn hero_role_signature(
         ("queenofpain", Role::Mid) => vecs(
             &["tango", "branches", "faerie_fire", "circlet", "mantle"],
             &["bottle", "power_treads", "magic_wand", "null_talisman"],
-            &["witch_blade", "kaya_and_sange", "black_king_bar", "orchid"],
-            &["devastator", "ultimate_scepter", "shivas_guard", "octarine_core", "aghanims_shard"],
+            &["witch_blade", "kaya_and_sange", "ultimate_scepter", "black_king_bar"],
+            &["devastator", "shivas_guard", "sheepstick", "octarine_core", "aghanims_shard"],
         ),
         ("nevermore", Role::Mid) | ("nevermore", Role::Carry) => vecs(
             &["tango", "branches", "faerie_fire", "circlet", "magic_stick"],
             &["bottle", "power_treads", "magic_wand"],
-            &["yasha_and_kaya", "blink", "black_king_bar", "manta"],
-            &["ultimate_scepter", "arcane_blink", "hurricane_pike", "greater_crit", "aghanims_shard"],
+            &["dragon_lance", "manta", "blink", "black_king_bar"],
+            &["hurricane_pike", "butterfly", "satanic", "greater_crit", "aghanims_shard"],
         ),
         ("zuus", Role::Mid) => vecs(
             &["tango", "branches", "clarity", "circlet", "magic_stick"],
@@ -1941,8 +2048,8 @@ fn hero_role_signature(
         ("lina", Role::Carry) => vecs(
             &["tango", "branches", "faerie_fire", "circlet", "magic_stick"],
             &["power_treads", "magic_wand", "falcon_blade"],
-            &["maelstrom", "dragon_lance", "black_king_bar", "gungir"],
-            &["greater_crit", "satanic", "hurricane_pike", "monkey_king_bar", "aghanims_shard"],
+            &["maelstrom", "dragon_lance", "black_king_bar", "greater_crit"],
+            &["gungir", "satanic", "hurricane_pike", "monkey_king_bar", "aghanims_shard"],
         ),
         ("lina", Role::Support4) => vecs(
             &["tango", "blood_grenade", "ward_dispenser", "branches", "magic_stick"],
@@ -1953,8 +2060,8 @@ fn hero_role_signature(
         ("windrunner", Role::Carry) | ("windrunner", Role::Mid) => vecs(
             &["tango", "branches", "faerie_fire", "circlet", "magic_stick"],
             &["power_treads", "magic_wand", "bracer"],
-            &["maelstrom", "black_king_bar", "gungir", "ultimate_scepter"],
-            &["greater_crit", "monkey_king_bar", "hurricane_pike", "nullifier", "aghanims_shard"],
+            &["maelstrom", "blink", "black_king_bar", "ultimate_scepter"],
+            &["gungir", "greater_crit", "monkey_king_bar", "nullifier", "aghanims_shard"],
         ),
         ("windrunner", Role::Support4) => vecs(
             &["tango", "blood_grenade", "ward_dispenser", "branches", "magic_stick"],
@@ -1965,8 +2072,8 @@ fn hero_role_signature(
         ("viper", Role::Mid) | ("viper", Role::Offlane) => vecs(
             &["tango", "branches", "circlet", "slippers", "magic_stick"],
             &["power_treads", "magic_wand", "wraith_band"],
-            &["dragon_lance", "black_king_bar", "hurricane_pike", "mage_slayer"],
-            &["ultimate_scepter", "skadi", "manta", "bloodthorn", "aghanims_shard"],
+            &["dragon_lance", "mage_slayer", "black_king_bar", "manta"],
+            &["hurricane_pike", "ultimate_scepter", "skadi", "bloodthorn", "aghanims_shard"],
         ),
         ("huskar", Role::Mid) | ("huskar", Role::Offlane) => vecs(
             &["tango", "branches", "gauntlets", "circlet", "faerie_fire"],
@@ -2031,8 +2138,8 @@ fn hero_role_signature(
         ("omniknight", Role::Offlane) => vecs(
             &["quelling_blade", "tango", "branches", "gauntlets", "magic_stick"],
             &["phase_boots", "magic_wand", "soul_ring"],
-            &["echo_sabre", "harpoon", "blink", "black_king_bar"],
-            &["ultimate_scepter", "lotus_orb", "shivas_guard", "octarine_core", "aghanims_shard"],
+            &["echo_sabre", "blink", "black_king_bar", "ultimate_scepter"],
+            &["harpoon", "lotus_orb", "shivas_guard", "octarine_core", "aghanims_shard"],
         ),
         ("omniknight", Role::Support5) | ("omniknight", Role::Support4) => vecs(
             &["tango", "blood_grenade", "ward_dispenser", "branches", "magic_stick"],
@@ -2079,8 +2186,8 @@ fn hero_role_signature(
         ("hoodwink", Role::Support4) | ("hoodwink", Role::Support5) => vecs(
             &["tango", "blood_grenade", "ward_dispenser", "branches", "magic_stick"],
             &["arcane_boots", "magic_wand"],
-            &["rod_of_atos", "aether_lens", "force_staff", "gungir"],
-            &["ultimate_scepter", "cyclone", "octarine_core", "aeon_disk", "aghanims_shard"],
+            &["rod_of_atos", "aether_lens", "force_staff", "glimmer_cape"],
+            &["gungir", "ultimate_scepter", "cyclone", "octarine_core", "aghanims_shard"],
         ),
         ("lion", Role::Support5) | ("lion", Role::Support4) => vecs(
             &["tango", "blood_grenade", "ward_dispenser", "branches", "magic_stick"],
@@ -2241,8 +2348,8 @@ fn hero_role_signature(
         ("arc_warden", Role::Mid) | ("arc_warden", Role::Carry) => vecs(
             &["tango", "branches", "circlet", "slippers", "faerie_fire"],
             &["power_treads", "magic_wand", "hand_of_midas"],
-            &["maelstrom", "manta", "gungir", "blink"],
-            &["bloodthorn", "butterfly", "sheepstick", "greater_crit", "aghanims_shard"],
+            &["maelstrom", "manta", "blink", "black_king_bar"],
+            &["gungir", "bloodthorn", "butterfly", "sheepstick", "aghanims_shard"],
         ),
         ("broodmother", Role::Mid) | ("broodmother", Role::Offlane) | ("broodmother", Role::Carry) => vecs(
             &["quelling_blade", "tango", "branches", "soul_ring"],
@@ -2283,8 +2390,8 @@ fn hero_role_signature(
         ("sniper", Role::Mid) | ("sniper", Role::Carry) => vecs(
             &["tango", "branches", "slippers", "circlet", "faerie_fire"],
             &["power_treads", "magic_wand", "wraith_band"],
-            &["dragon_lance", "maelstrom", "hurricane_pike", "black_king_bar"],
-            &["mjollnir", "greater_crit", "satanic", "silver_edge", "aghanims_shard"],
+            &["dragon_lance", "maelstrom", "black_king_bar", "silver_edge"],
+            &["hurricane_pike", "mjollnir", "greater_crit", "satanic", "aghanims_shard"],
         ),
         ("enigma", Role::Offlane) | ("enigma", Role::Support4) => vecs(
             &["tango", "branches", "clarity", "magic_stick", "ring_of_protection"],
@@ -2465,6 +2572,66 @@ fn hero_role_signature(
             &["arcane_boots", "magic_wand"],
             &["force_staff", "glimmer_cape", "witch_blade", "hurricane_pike"],
             &["refresher", "sheepstick", "aeon_disk", "ultimate_scepter", "aghanims_shard"],
+        ),
+        ("tusk", Role::Support4) | ("tusk", Role::Support5) | ("tusk", Role::Offlane) => vecs(
+            &["tango", "blood_grenade", "ward_dispenser", "branches", "magic_stick"],
+            &["phase_boots", "magic_wand", "wind_lace"],
+            &["blink", "solar_crest", "force_staff", "boots_of_bearing"],
+            &["ultimate_scepter", "aeon_disk", "lotus_orb", "octarine_core", "aghanims_shard"],
+        ),
+        ("earth_spirit", Role::Support4) | ("earth_spirit", Role::Mid) | ("earth_spirit", Role::Offlane) => vecs(
+            &["tango", "blood_grenade", "branches", "magic_stick", "urn_of_shadows"],
+            &["power_treads", "magic_wand", "spirit_vessel"],
+            &["blade_mail", "black_king_bar", "cyclone", "blink"],
+            &["shivas_guard", "ultimate_scepter", "octarine_core", "wind_waker", "aghanims_shard"],
+        ),
+        ("mirana", Role::Support4) | ("mirana", Role::Support5) => vecs(
+            &["tango", "blood_grenade", "ward_dispenser", "branches", "magic_stick"],
+            &["arcane_boots", "magic_wand", "urn_of_shadows"],
+            &["spirit_vessel", "rod_of_atos", "force_staff", "glimmer_cape"],
+            &["gungir", "boots_of_bearing", "aeon_disk", "sheepstick", "aghanims_shard"],
+        ),
+        ("skywrath_mage", Role::Support4) | ("skywrath_mage", Role::Support5) | ("skywrath_mage", Role::Mid) => vecs(
+            &["tango", "blood_grenade", "ward_dispenser", "branches", "clarity"],
+            &["arcane_boots", "magic_wand", "null_talisman"],
+            &["rod_of_atos", "phylactery", "force_staff", "glimmer_cape"],
+            &["ultimate_scepter", "sheepstick", "ethereal_blade", "octarine_core", "aghanims_shard"],
+        ),
+        ("ancient_apparition", Role::Support5) | ("ancient_apparition", Role::Support4) => vecs(
+            &["tango", "blood_grenade", "ward_dispenser", "branches", "clarity"],
+            &["arcane_boots", "magic_wand"],
+            &["glimmer_cape", "force_staff", "aether_lens", "cyclone"],
+            &["ultimate_scepter", "aeon_disk", "octarine_core", "sheepstick", "aghanims_shard"],
+        ),
+        ("shadow_demon", Role::Support5) | ("shadow_demon", Role::Support4) => vecs(
+            &["tango", "blood_grenade", "ward_dispenser", "branches", "magic_stick"],
+            &["arcane_boots", "magic_wand"],
+            &["aether_lens", "glimmer_cape", "force_staff", "blink"],
+            &["ultimate_scepter", "aeon_disk", "octarine_core", "sheepstick", "aghanims_shard"],
+        ),
+        ("pugna", Role::Support5) | ("pugna", Role::Support4) | ("pugna", Role::Mid) => vecs(
+            &["tango", "blood_grenade", "branches", "magic_stick", "clarity"],
+            &["arcane_boots", "magic_wand"],
+            &["aether_lens", "glimmer_cape", "force_staff", "blink"],
+            &["ultimate_scepter", "octarine_core", "aeon_disk", "sheepstick", "aghanims_shard"],
+        ),
+        ("wisp", Role::Support5) | ("wisp", Role::Support4) => vecs(
+            &["tango", "branches", "magic_stick", "ward_dispenser", "blood_grenade"],
+            &["magic_wand", "urn_of_shadows", "tranquil_boots"],
+            &["holy_locket", "mekansm", "glimmer_cape", "force_staff"],
+            &["guardian_greaves", "heart", "lotus_orb", "ultimate_scepter", "aghanims_shard"],
+        ),
+        ("dark_willow", Role::Support4) | ("dark_willow", Role::Support5) => vecs(
+            &["tango", "blood_grenade", "ward_dispenser", "branches", "magic_stick"],
+            &["arcane_boots", "magic_wand"],
+            &["cyclone", "blink", "glimmer_cape", "force_staff"],
+            &["ultimate_scepter", "octarine_core", "wind_waker", "aeon_disk", "aghanims_shard"],
+        ),
+        ("snapfire", Role::Support4) | ("snapfire", Role::Support5) => vecs(
+            &["tango", "blood_grenade", "ward_dispenser", "branches", "magic_stick"],
+            &["arcane_boots", "magic_wand"],
+            &["force_staff", "solar_crest", "glimmer_cape", "blink"],
+            &["ultimate_scepter", "boots_of_bearing", "aeon_disk", "sheepstick", "aghanims_shard"],
         ),
         _ => return None,
     })
@@ -3126,5 +3293,102 @@ mod tests {
             "fountain spawn still showed starting consumables: {:?}",
             main_plan.core_path.iter().map(|i| &i.key).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn storm_spirit_recommends_witch_blade_and_kaya_before_bkb() {
+        let mut db = MetaDatabase::default();
+        crate::meta::populate_items(
+            &mut db,
+            r#"{
+                "bottle": {"id": 41, "dname": "Bottle", "cost": 675, "created": false},
+                "power_treads": {"id": 63, "dname": "Power Treads", "cost": 1400, "created": true},
+                "magic_wand": {"id": 36, "dname": "Magic Wand", "cost": 450, "created": true},
+                "witch_blade": {"id": 534, "dname": "Witch Blade", "cost": 2775, "created": true},
+                "kaya_and_sange": {"id": 273, "dname": "Kaya and Sange", "cost": 4200, "created": true},
+                "orchid": {"id": 98, "dname": "Orchid Malevolence", "cost": 3275, "created": true},
+                "black_king_bar": {"id": 116, "dname": "Black King Bar", "cost": 4050, "created": true}
+            }"#,
+        );
+        db.raw_hero_builds.insert(
+            17,
+            RawItemPopularity {
+                early_game_items: BTreeMap::from([("41".into(), 900), ("63".into(), 850), ("36".into(), 700)]),
+                mid_game_items: BTreeMap::from([("116".into(), 2000), ("534".into(), 1200), ("273".into(), 1100), ("98".into(), 950)]),
+                ..Default::default()
+            },
+        );
+        let st = NormalizedGameState {
+            map: GsiMap {
+                clock_time: 540,
+                game_state: "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string(),
+                ..Default::default()
+            },
+            hero: GsiHero {
+                id: 17,
+                name: "npc_dota_hero_storm_spirit".to_string(),
+                level: 9,
+                alive: true,
+                ..Default::default()
+            },
+            main_items: vec![
+                ("slot0".into(), GsiItem { name: "item_bottle".into(), ..Default::default() }),
+                ("slot1".into(), GsiItem { name: "item_power_treads".into(), ..Default::default() }),
+                ("slot2".into(), GsiItem { name: "item_magic_wand".into(), ..Default::default() }),
+            ],
+            ..Default::default()
+        };
+        let enemies = vec!["npc_dota_hero_zeus".to_string(), "npc_dota_hero_lion".to_string()];
+        let plan = analyze_live_build(&st, Role::Mid, &[], &enemies, &db);
+        let keys: Vec<&str> = plan.core_path.iter().map(|i| i.key.as_str()).collect();
+        let wb_pos = keys.iter().position(|&k| k == "witch_blade").expect("witch_blade in storm build");
+        let ks_pos = keys.iter().position(|&k| k == "kaya_and_sange").expect("kaya_and_sange in storm build");
+        if let Some(bkb_pos) = keys.iter().position(|&k| k == "black_king_bar") {
+            assert!(wb_pos < bkb_pos && ks_pos < bkb_pos, "BKB jumped ahead of Storm tempo cores: {keys:?}");
+        }
+    }
+
+    #[test]
+    fn void_spirit_recommends_echo_sabre_before_harpoon() {
+        let mut db = MetaDatabase::default();
+        crate::meta::populate_items(
+            &mut db,
+            r#"{
+                "bottle": {"id": 41, "dname": "Bottle", "cost": 675, "created": false},
+                "power_treads": {"id": 63, "dname": "Power Treads", "cost": 1400, "created": true},
+                "magic_wand": {"id": 36, "dname": "Magic Wand", "cost": 450, "created": true},
+                "echo_sabre": {"id": 252, "dname": "Echo Sabre", "cost": 2700, "created": true},
+                "manta": {"id": 147, "dname": "Manta Style", "cost": 4650, "created": true},
+                "ultimate_scepter": {"id": 108, "dname": "Aghanim's Scepter", "cost": 4200, "created": true},
+                "black_king_bar": {"id": 116, "dname": "Black King Bar", "cost": 4050, "created": true},
+                "harpoon": {"id": 931, "dname": "Harpoon", "cost": 4700, "created": true}
+            }"#,
+        );
+        let st = NormalizedGameState {
+            map: GsiMap {
+                clock_time: 540,
+                game_state: "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string(),
+                ..Default::default()
+            },
+            hero: GsiHero {
+                id: 126,
+                name: "npc_dota_hero_void_spirit".to_string(),
+                level: 8,
+                alive: true,
+                ..Default::default()
+            },
+            main_items: vec![
+                ("slot0".into(), GsiItem { name: "item_bottle".into(), ..Default::default() }),
+                ("slot1".into(), GsiItem { name: "item_power_treads".into(), ..Default::default() }),
+                ("slot2".into(), GsiItem { name: "item_magic_wand".into(), ..Default::default() }),
+            ],
+            ..Default::default()
+        };
+        let plan = analyze_live_build(&st, Role::Mid, &[], &[], &db);
+        let keys: Vec<&str> = plan.core_path.iter().map(|i| i.key.as_str()).collect();
+        let echo_pos = keys.iter().position(|&k| k == "echo_sabre").expect("echo_sabre should not be suppressed by harpoon");
+        if let Some(harpoon_pos) = keys.iter().position(|&k| k == "harpoon") {
+            assert!(echo_pos < harpoon_pos, "Harpoon jumped ahead of Echo Sabre: {keys:?}");
+        }
     }
 }
