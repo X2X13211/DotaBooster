@@ -4,10 +4,13 @@ pub mod heroes;
 pub mod wards;
 
 use crate::audio::CueTone;
+use crate::coach::heroes::find_catalog_hero;
 use crate::gsi::types::{
     format_ability_name, format_hero_name, GsiAbility, GsiHero, GsiItem, GsiMap, GsiPlayer,
     MatchPhase, NormalizedDraft, NormalizedGameState,
 };
+use crate::meta::normalize_hero_key;
+use crate::vision::TrackedEnemySnapshot;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -237,11 +240,19 @@ pub struct OutgoingAlert {
 pub struct NotificationDispatch {
     last_match_id: String,
     fired_cycles: HashMap<String, i32>,
+    low_hp_warned: bool,
+    press_bkb_warned: bool,
+    low_mana_warned: bool,
+    last_low_mana_clock: i32,
 }
 
 impl NotificationDispatch {
     pub fn reset(&mut self) {
         self.fired_cycles.clear();
+        self.low_hp_warned = false;
+        self.press_bkb_warned = false;
+        self.low_mana_warned = false;
+        self.last_low_mana_clock = 0;
     }
 
     fn try_fire(&mut self, key: &str, cycle: i32) -> bool {
@@ -262,7 +273,7 @@ impl NotificationDispatch {
     ) -> Vec<OutgoingAlert> {
         if !state.map.matchid.is_empty() && state.map.matchid != self.last_match_id {
             self.last_match_id = state.map.matchid.clone();
-            self.fired_cycles.clear();
+            self.reset();
         }
 
         let mut alerts = Vec::new();
@@ -270,32 +281,20 @@ impl NotificationDispatch {
         let clock = state.map.clock_time;
         let policy = RoleAlertPolicy::for_role(role);
 
-        // Draft stage notifications
+        // Draft stage notifications (only once player actually picked a hero)
         if phase == MatchPhase::Drafting && prefs.draft_alerts {
-            if !state.hero.name.is_empty() {
-                if self.try_fire("draft_hero_picked", 1) {
-                    let hero_title = format_hero_name(&state.hero.name);
-                    let tip = draft::find_profile(&state.hero.name)
-                        .map(|p| p.starter_tip)
-                        .unwrap_or("Купи достаточно регена и проверь обзор до выхода на 0:00.");
-                    alerts.push(OutgoingAlert {
-                        category: AlertCategory::Draft,
-                        title: format!("Пик: {hero_title}"),
-                        detail: tip.to_string(),
-                        severity: TipSeverity::Timing,
-                        tone: CueTone::Info,
-                        duration: Duration::from_secs(6),
-                    });
-                }
-            } else if self.try_fire("draft_started", 1) {
+            if !state.hero.name.is_empty() && self.try_fire("draft_hero_picked", 1) {
+                let hero_title = format_hero_name(&state.hero.name);
+                let tip = draft::find_profile(&state.hero.name)
+                    .map(|p| p.starter_tip)
+                    .unwrap_or("Купи достаточно регена и проверь обзор до выхода на 0:00.");
                 alerts.push(OutgoingAlert {
                     category: AlertCategory::Draft,
-                    title: format!("Драфт · {}", role.label()),
-                    detail: "Выбери вражеских героев в окне DotaBooster для точного контрпика."
-                        .to_string(),
-                    severity: TipSeverity::Neutral,
+                    title: format!("Пик: {hero_title}"),
+                    detail: tip.to_string(),
+                    severity: TipSeverity::Timing,
                     tone: CueTone::Info,
-                    duration: Duration::from_secs(5),
+                    duration: Duration::from_secs(6),
                 });
             }
             return alerts;
@@ -324,25 +323,53 @@ impl NotificationDispatch {
             return alerts;
         }
 
+        let hero_key_norm = crate::meta::normalize_hero_key(&state.hero.name);
+        let uses_bottle =
+            build::hero_uses_bottle(&hero_key_norm, state.hero.id, role, Some(state));
+
         // 1. Runes: Water (2:00, 4:00) & Power (6:00+ every 2m) — Mid only; Bounty suppressed for Carry/Support
         if prefs.runes {
             if clock < 250 && policy.water_runes {
                 let target = if clock <= 125 { 120 } else { 240 };
                 let left = target - clock;
-                if (1..=22).contains(&left) && self.try_fire("water_soon", target) {
+                if (14..=22).contains(&left) && self.try_fire("water_soon", target) {
+                    let (title, detail) = if uses_bottle {
+                        (
+                            format!("Руны воды (под Bottle) через {}", format_seconds_ru(left)),
+                            "Толкни пачку в миде, забери руну воды и наполни Bottle.".to_string(),
+                        )
+                    } else {
+                        (
+                            format!("Руны воды через {}", format_seconds_ru(left)),
+                            "Толкни пачку в миде и забери руну воды, чтобы не отдать врагу."
+                                .to_string(),
+                        )
+                    };
                     alerts.push(OutgoingAlert {
                         category: AlertCategory::Rune,
-                        title: format!("Руны воды через {}", format_seconds_ru(left)),
-                        detail: "Толкни пачку в миде, забери руну воды и наполни Bottle.".to_string(),
+                        title,
+                        detail,
                         severity: TipSeverity::Timing,
                         tone: CueTone::Timing,
                         duration: Duration::from_secs(5),
                     });
                 } else if (0..=2).contains(&(-left)) && self.try_fire("water_spawn", target) {
+                    let (title, detail) = if uses_bottle {
+                        (
+                            "Руны воды — наполни Bottle!".to_string(),
+                            "Обе речные руны на миду появились — забирай Bottle.".to_string(),
+                        )
+                    } else {
+                        (
+                            "Руны воды на реке!".to_string(),
+                            "Обе речные руны на миду появились — забери, чтобы не отдать врагу."
+                                .to_string(),
+                        )
+                    };
                     alerts.push(OutgoingAlert {
                         category: AlertCategory::Rune,
-                        title: "Руны воды на реке!".to_string(),
-                        detail: "Обе речные руны на миду появились — забирай Bottle.".to_string(),
+                        title,
+                        detail,
                         severity: TipSeverity::Timing,
                         tone: CueTone::Timing,
                         duration: Duration::from_secs(5),
@@ -351,7 +378,7 @@ impl NotificationDispatch {
             } else if clock >= 250 && policy.power_runes {
                 let next_power = next_event_timestamp(clock, 360, 120);
                 let left = next_power - clock;
-                if (1..=22).contains(&left) && self.try_fire("power_soon", next_power) {
+                if (14..=22).contains(&left) && self.try_fire("power_soon", next_power) {
                     alerts.push(OutgoingAlert {
                         category: AlertCategory::Rune,
                         title: format!("Руна усиления через {}", format_seconds_ru(left)),
@@ -379,7 +406,7 @@ impl NotificationDispatch {
             if policy.bounty_runes {
                 let next_bounty = next_event_timestamp(clock, 240, 240);
                 let bounty_left = next_bounty - clock;
-                if (1..=22).contains(&bounty_left) && self.try_fire("bounty_soon", next_bounty) {
+                if (14..=22).contains(&bounty_left) && self.try_fire("bounty_soon", next_bounty) {
                     alerts.push(OutgoingAlert {
                         category: AlertCategory::Rune,
                         title: format!("Руны богатства через {}", format_seconds_ru(bounty_left)),
@@ -396,7 +423,7 @@ impl NotificationDispatch {
         if prefs.lotus && policy.lotus {
             let next_lotus = next_event_timestamp(clock, 180, 180);
             let lotus_left = next_lotus - clock;
-            if (1..=22).contains(&lotus_left) && self.try_fire("lotus_soon", next_lotus) {
+            if (14..=22).contains(&lotus_left) && self.try_fire("lotus_soon", next_lotus) {
                 alerts.push(OutgoingAlert {
                     category: AlertCategory::Lotus,
                     title: format!("Лотосы созреют через {}", format_seconds_ru(lotus_left)),
@@ -425,7 +452,7 @@ impl NotificationDispatch {
         if prefs.wisdom {
             let next_wisdom = next_event_timestamp(clock, 420, 420);
             let wisdom_left = next_wisdom - clock;
-            if (1..=28).contains(&wisdom_left) && self.try_fire("wisdom_soon", next_wisdom) {
+            if (14..=28).contains(&wisdom_left) && self.try_fire("wisdom_soon", next_wisdom) {
                 alerts.push(OutgoingAlert {
                     category: AlertCategory::Wisdom,
                     title: format!("Руна мудрости через {}", format_seconds_ru(wisdom_left)),
@@ -452,7 +479,7 @@ impl NotificationDispatch {
         // 4. Tormentor (15:00 -> 900s)
         if prefs.tormentor {
             let left = 900 - clock;
-            if (1..=30).contains(&left) && self.try_fire("tormentor_soon", 900) {
+            if (14..=30).contains(&left) && self.try_fire("tormentor_soon", 900) {
                 alerts.push(OutgoingAlert {
                     category: AlertCategory::Tormentor,
                     title: format!("Терзатель через {}", format_seconds_ru(left)),
@@ -543,16 +570,22 @@ impl NotificationDispatch {
             }
         }
 
-        // 7. Hero survival / items / wards
+        // 7. Hero survival / mana sustain / items / wards
         if prefs.hero_alerts {
+            // Single-shot low HP warning (no repeated spam while staying low HP; resets only on heal >= 65% or death/respawn)
+            if !state.hero.alive || state.hero.health_percent >= 65 {
+                self.low_hp_warned = false;
+                self.press_bkb_warned = false;
+            }
             if state.hero.alive && state.hero.health_percent > 0 && state.hero.health_percent <= 35
             {
                 if let Some(bkb) = state.find_item_containing("black_king_bar") {
                     if bkb.cooldown == 0
                         && bkb.can_cast
                         && !state.hero.magicimmune
-                        && self.try_fire("press_bkb", clock / 20)
+                        && !self.press_bkb_warned
                     {
+                        self.press_bkb_warned = true;
                         alerts.push(OutgoingAlert {
                             category: AlertCategory::Hero,
                             title: "Прожми BKB или выходи!".to_string(),
@@ -562,7 +595,8 @@ impl NotificationDispatch {
                             duration: Duration::from_secs(5),
                         });
                     }
-                } else if self.try_fire("low_hp", clock / 25) {
+                } else if !self.low_hp_warned {
+                    self.low_hp_warned = true;
                     alerts.push(OutgoingAlert {
                         category: AlertCategory::Hero,
                         title: "Критически мало HP!".to_string(),
@@ -574,6 +608,59 @@ impl NotificationDispatch {
                         tone: CueTone::Warning,
                         duration: Duration::from_secs(5),
                     });
+                }
+            }
+
+            // Mana-hungry Carry / Mid warning + Q casts calculation (e.g. Viper Poison Attack)
+            if matches!(role, Role::Carry | Role::Mid) && state.phase() == MatchPhase::InProgress {
+                if !state.hero.alive || state.hero.mana_percent >= 62 {
+                    self.low_mana_warned = false;
+                }
+                if state.hero.alive && state.hero.max_mana > 0 && clock >= 45 {
+                    if let Some(ms) = evaluate_hero_mana_status(state, role) {
+                        let few_casts = ms.q_casts_left.map(|c| c <= 5).unwrap_or(false);
+                        let low_trigger = ms.mana_hungry
+                            && !ms.has_regen_item
+                            && (state.hero.mana_percent <= 35
+                                || (few_casts && state.hero.mana_percent <= 48));
+                        if low_trigger
+                            && !self.low_mana_warned
+                            && (self.last_low_mana_clock == 0
+                                || clock - self.last_low_mana_clock >= 90)
+                        {
+                            self.low_mana_warned = true;
+                            self.last_low_mana_clock = clock;
+                            let norm_key = normalize_hero_key(&state.hero.name);
+                            let msg = if norm_key == "viper" {
+                                match ms.q_casts_left {
+                                    Some(0) => "Мана на нуле! Первый скилл Вайпера не стреляет — срочно докупи мана-реген!".to_string(),
+                                    Some(c) => format!(
+                                        "Мало маны! Вайпер, на первый скилл осталось {c} {} — докупи мана-реген!",
+                                        plural_shot_ru(c)
+                                    ),
+                                    None => "Мана заканчивается — Вайпер, докупи мана-реген!".to_string(),
+                                }
+                            } else if let Some(c) = ms.q_casts_left.filter(|&c| c <= 6) {
+                                format!(
+                                    "Заканчивается мана — на первый скилл осталось {c} {}, докупи мана-реген!",
+                                    plural_cast_ru(c)
+                                )
+                            } else {
+                                "Герой тратит много маны — докупи кларити или мана-реген!".to_string()
+                            };
+                            alerts.push(OutgoingAlert {
+                                category: AlertCategory::Hero,
+                                title: msg,
+                                detail: format!(
+                                    "Остаток маны {} / {} ({}%).",
+                                    state.hero.mana, state.hero.max_mana, state.hero.mana_percent
+                                ),
+                                severity: TipSeverity::Warning,
+                                tone: CueTone::Timing,
+                                duration: Duration::from_secs(6),
+                            });
+                        }
+                    }
                 }
             }
 
@@ -610,6 +697,448 @@ impl NotificationDispatch {
 
         alerts
     }
+
+    /// Evaluates vision-driven tactical voice alerts:
+    /// 1) Mid warning at 5:00-6:00 when enemy support is MIA > 30s
+    /// 2) Enemy support spotted inside our Triangle or Main Jungle (possible ward)
+    /// 3) Support smoke-gank callout when 3+ enemies show on one lane and an enemy core is exposed
+    pub fn collect_tactical_vision_alerts(
+        &mut self,
+        state: &NormalizedGameState,
+        role: Role,
+        prefs: &AlertPrefs,
+        tracked_enemies: &[TrackedEnemySnapshot],
+        cluster_uvs: &[(Option<String>, f32, f32)],
+    ) -> Vec<OutgoingAlert> {
+        let mut alerts = Vec::new();
+        if !prefs.hero_alerts
+            || state.phase() != MatchPhase::InProgress
+            || !state.hero.alive
+            || state.hero.name.is_empty()
+        {
+            return alerts;
+        }
+        let clock = state.map.clock_time;
+
+        // 1. Mid role BEFORE 6:00 (strictly clock < 360): enemy missing >= 30s on Enemy Strip Panel -> warn about mid rune gank.
+        // Never fires at or after 6:00 (`clock >= 360`).
+        if role == Role::Mid && (285..360).contains(&clock) {
+            let named_sup = tracked_enemies
+                .iter()
+                .filter(|e| {
+                    !e.hero_key.starts_with("__mm_")
+                        && !e.is_dead
+                        && !e.is_visible
+                        && e.missing_secs >= 30
+                        && is_enemy_support_key(&e.hero_key)
+                })
+                .max_by_key(|e| e.missing_secs);
+            let named_sup_count = tracked_enemies
+                .iter()
+                .filter(|e| !e.hero_key.starts_with("__mm_") && is_enemy_support_key(&e.hero_key))
+                .count();
+            let side_lane_fallback = if named_sup.is_none() && named_sup_count < 2 {
+                tracked_enemies
+                    .iter()
+                    .filter(|e| {
+                        e.hero_key.starts_with("__mm_")
+                            && !e.is_dead
+                            && !e.is_visible
+                            && e.missing_secs >= 30
+                            && !e.hero_name.contains("Мид")
+                            && ((e.u + e.v) - 1.0).abs() >= 0.14
+                    })
+                    .max_by_key(|e| e.missing_secs)
+            } else {
+                None
+            };
+
+            if let Some(sup) = named_sup.or(side_lane_fallback) {
+                let fire_key = format!("mid_sup_mia_{}", sup.hero_key);
+                if self.try_fire(&fire_key, 1) {
+                    alerts.push(OutgoingAlert {
+                        category: AlertCategory::Hero,
+                        title: format!(
+                            "Аккуратно! {} пропал на {}с — возможно, уже идёт на мид под руну!",
+                            sup.hero_name, sup.missing_secs
+                        ),
+                        detail: "Данные взяты с панельки вражеских героев — присмотри за подходами до 6:00.".to_string(),
+                        severity: TipSeverity::Warning,
+                        tone: CueTone::Warning,
+                        duration: Duration::from_secs(7),
+                    });
+                }
+            }
+        }
+
+        // 2. Enemy support entered our Triangle ("тройка") or Main Jungle ("лес") -> possible ward
+        if clock >= 75 {
+            let team_is_radiant = if state.player.team_name.eq_ignore_ascii_case("radiant") {
+                true
+            } else if state.player.team_name.eq_ignore_ascii_case("dire") {
+                false
+            } else {
+                state.hero.xpos <= 0 || state.hero.ypos <= 0
+            };
+            for sup in tracked_enemies
+                .iter()
+                .filter(|e| e.is_visible && !e.is_dead && is_enemy_support_key(&e.hero_key))
+            {
+                if let Some(zone) = classify_our_jungle_or_triangle(team_is_radiant, sup.u, sup.v) {
+                    let fire_key = format!("sup_ward_zone_{}", sup.hero_key);
+                    if self.try_fire(&fire_key, clock / 80) {
+                        alerts.push(OutgoingAlert {
+                            category: AlertCategory::Hero,
+                            title: format!(
+                                "Внимание! {} зашёл в {zone} — возможно, поставил вард!",
+                                sup.hero_name
+                            ),
+                            detail: "Запомни точку и проверь сентрём при возможности.".to_string(),
+                            severity: TipSeverity::Warning,
+                            tone: CueTone::Warning,
+                            duration: Duration::from_secs(7),
+                        });
+                    }
+                }
+            }
+        }
+
+        // 3. Support Smoke-Gank timing: enemies grouped far away + isolated enemy Carry/Mid target
+        if role.is_support() && clock >= 240 && !cluster_uvs.is_empty() {
+            let mut top_pts = Vec::new();
+            let mut mid_pts = Vec::new();
+            let mut bot_pts = Vec::new();
+            for &(ref opt_k, u, v) in cluster_uvs {
+                if (u < 0.24 && v < 0.72) || (v < 0.22 && u < 0.74) {
+                    top_pts.push((opt_k.as_deref(), u, v));
+                } else if (u > 0.76 && v > 0.28) || (v > 0.78 && u > 0.26) {
+                    bot_pts.push((opt_k.as_deref(), u, v));
+                } else if ((u + v) - 1.0).abs() < 0.14 {
+                    mid_pts.push((opt_k.as_deref(), u, v));
+                }
+            }
+
+            let lanes = [
+                ("топе", &top_pts),
+                ("миде", &mid_pts),
+                ("боте", &bot_pts),
+            ];
+            if let Some(&(best_lane, best_list)) = lanes.iter().max_by_key(|(_, l)| l.len()) {
+                if best_list.len() >= 2 {
+                    let cx = best_list.iter().map(|p| p.1).sum::<f32>() / best_list.len() as f32;
+                    let cy = best_list.iter().map(|p| p.2).sum::<f32>() / best_list.len() as f32;
+
+                    let target = tracked_enemies
+                        .iter()
+                        .filter(|e| {
+                            !e.hero_key.starts_with("__mm_")
+                                && !e.is_dead
+                                && !is_enemy_support_key(&e.hero_key)
+                        })
+                        .map(|e| {
+                            let dist_cluster = (e.u - cx).hypot(e.v - cy);
+                            let in_cluster = best_list
+                                .iter()
+                                .any(|(k, _, _)| *k == Some(e.hero_key.as_str()));
+                            let nearby_enemies = cluster_uvs
+                                .iter()
+                                .filter(|(k, ou, ov)| {
+                                    k.as_deref() != Some(e.hero_key.as_str())
+                                        && (ou - e.u).hypot(ov - e.v) < 0.24
+                                })
+                                .count();
+                            let core_bonus = if is_enemy_carry_or_mid(&e.hero_key) { 30 } else { 10 };
+                            let iso_score = if in_cluster {
+                                -100
+                            } else if e.is_visible && dist_cluster >= 0.34 && nearby_enemies == 0 {
+                                60 + core_bonus
+                            } else if e.last_seen_secs_ago <= 45 && dist_cluster >= 0.36 {
+                                40 + core_bonus
+                            } else if best_list.len() >= 3 && !e.is_visible {
+                                25 + core_bonus
+                            } else {
+                                -50
+                            };
+                            (e, iso_score)
+                        })
+                        .filter(|(_, sc)| *sc > 0)
+                        .max_by_key(|(_, sc)| *sc);
+
+                    if let Some((best_target, sc)) = target {
+                        // Only fire on clear numbers advantage: >=3 heroes shown in one lane, OR isolated core visible while >=2 show far away
+                        if best_list.len() >= 3 || sc >= 70 {
+                            if self.try_fire("smoke_gank_window", clock / 120) {
+                                alerts.push(OutgoingAlert {
+                                    category: AlertCategory::Hero,
+                                    title: format!(
+                                        "Собери команду, разбей смок и выйди на {} — {} врагов на {best_lane}!",
+                                        best_target.hero_name,
+                                        best_list.len()
+                                    ),
+                                    detail: "Удачный момент для ганга в большинстве по изолированному кору.".to_string(),
+                                    severity: TipSeverity::Timing,
+                                    tone: CueTone::Timing,
+                                    duration: Duration::from_secs(7),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        alerts
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct HeroManaStatus {
+    pub q_casts_left: Option<i32>,
+    pub mana_hungry: bool,
+    pub has_regen_item: bool,
+}
+
+fn q_ability_mana_cost(hero_key: &str, q_level: i32) -> i32 {
+    if q_level <= 0 {
+        return 0;
+    }
+    let idx = (q_level.clamp(1, 4) - 1) as usize;
+    match hero_key {
+        "viper" => [18, 20, 22, 24][idx],
+        "drow_ranger" => [9, 10, 11, 12][idx],
+        "silencer" => 15,
+        "clinkz" => [45, 50, 55, 60][idx],
+        "storm_spirit" => [70, 80, 90, 100][idx],
+        "zuus" => [65, 70, 75, 80][idx],
+        "leshrac" => [80, 100, 120, 140][idx],
+        "lina" => [100, 115, 130, 145][idx],
+        "queenofpain" => [125, 135, 145, 155][idx],
+        "puck" => [90, 100, 110, 120][idx],
+        "skywrath_mage" => 95,
+        "medusa" => [80, 100, 120, 140][idx],
+        "morphling" => [115, 120, 125, 130][idx],
+        "razor" => 125,
+        "ember_spirit" => [80, 90, 100, 110][idx],
+        "void_spirit" => [75, 80, 85, 90][idx],
+        "tinker" => [95, 110, 125, 140][idx],
+        "pugna" => [105, 125, 145, 165][idx],
+        "necrolyte" => [100, 115, 130, 145][idx],
+        "death_prophet" => [85, 100, 115, 130][idx],
+        "phantom_assassin" => 30,
+        "luna" => [90, 100, 110, 120][idx],
+        "weaver" => 65,
+        "arc_warden" => 75,
+        "gyrocopter" => [105, 110, 115, 120][idx],
+        _ => 0,
+    }
+}
+
+/// Evaluates whether a Carry or Mid hero is heavily mana-reliant and computes how many Q casts remain.
+pub fn evaluate_hero_mana_status(state: &NormalizedGameState, role: Role) -> Option<HeroManaStatus> {
+    if !matches!(role, Role::Carry | Role::Mid) || state.hero.name.is_empty() {
+        return None;
+    }
+    let hero_key = normalize_hero_key(&state.hero.name);
+    let q_lvl = state
+        .abilities
+        .iter()
+        .find(|a| a.slot_index == 0)
+        .map(|a| a.level)
+        .unwrap_or(if state.hero.level > 0 { 1 } else { 0 });
+    let q_cost = q_ability_mana_cost(&hero_key, q_lvl);
+    let q_casts_left = if q_cost > 0 {
+        Some((state.hero.mana.max(0)) / q_cost)
+    } else {
+        None
+    };
+
+    let mana_hungry = q_cost > 0
+        || matches!(
+            hero_key.as_str(),
+            "viper"
+                | "storm_spirit"
+                | "leshrac"
+                | "zuus"
+                | "tinker"
+                | "skywrath_mage"
+                | "lina"
+                | "puck"
+                | "queenofpain"
+                | "pugna"
+                | "death_prophet"
+                | "obsidian_destroyer"
+                | "invoker"
+                | "ember_spirit"
+                | "void_spirit"
+                | "morphling"
+                | "medusa"
+                | "clinkz"
+                | "weaver"
+                | "razor"
+                | "windrunner"
+                | "necrolyte"
+                | "arc_warden"
+                | "luna"
+                | "gyrocopter"
+                | "drow_ranger"
+                | "silencer"
+        );
+
+    let has_bottle_charges = state
+        .main_items
+        .iter()
+        .any(|(_, it)| it.name.contains("bottle") && it.charges > 0);
+    let has_regen_item = has_bottle_charges
+        || state.has_item_containing("clarity")
+        || state.has_item_containing("enchanted_mango")
+        || state.has_item_containing("arcane_boots")
+        || state.has_item_containing("soul_ring")
+        || state.has_item_containing("falcon_blade")
+        || state.has_item_containing("kaya")
+        || state.has_item_containing("orchid")
+        || state.has_item_containing("bloodthorn")
+        || state.has_item_containing("cyclone")
+        || state.has_item_containing("witch_blade")
+        || state.has_item_containing("devastator")
+        || state.has_item_containing("octarine_core")
+        || state.has_item_containing("void_stone")
+        || state.has_item_containing("cornucopia")
+        || state.has_item_containing("phylactery");
+
+    Some(HeroManaStatus {
+        q_casts_left,
+        mana_hungry,
+        has_regen_item,
+    })
+}
+
+fn plural_shot_ru(n: i32) -> &'static str {
+    let m100 = n.abs() % 100;
+    let m10 = m100 % 10;
+    if (11..=14).contains(&m100) {
+        "выстрелов"
+    } else if m10 == 1 {
+        "выстрел"
+    } else if (2..=4).contains(&m10) {
+        "выстрела"
+    } else {
+        "выстрелов"
+    }
+}
+
+fn plural_cast_ru(n: i32) -> &'static str {
+    let m100 = n.abs() % 100;
+    let m10 = m100 % 10;
+    if (11..=14).contains(&m100) {
+        "кастов"
+    } else if m10 == 1 {
+        "каст"
+    } else if (2..=4).contains(&m10) {
+        "каста"
+    } else {
+        "кастов"
+    }
+}
+
+fn is_enemy_support_key(hero_key: &str) -> bool {
+    let norm = normalize_hero_key(hero_key);
+    if matches!(
+        norm.as_str(),
+        "pudge"
+            | "earthshaker"
+            | "tiny"
+            | "spirit_breaker"
+            | "bounty_hunter"
+            | "nyx_assassin"
+            | "tusk"
+            | "earth_spirit"
+            | "mirana"
+            | "hoodwink"
+            | "rattletrap"
+            | "vengefulspirit"
+            | "marci"
+            | "elder_titan"
+    ) {
+        return true;
+    }
+    if let Some(cat) = find_catalog_hero(&norm) {
+        return cat.primary_role().is_support()
+            || (cat.roles.contains(&Role::Support4) && cat.roles[0] == Role::Support4)
+            || (cat.roles.contains(&Role::Support5) && cat.roles[0] == Role::Support5);
+    }
+    matches!(
+        norm.as_str(),
+        "lion"
+            | "crystal_maiden"
+            | "shadow_shaman"
+            | "oracle"
+            | "dazzle"
+            | "lich"
+            | "witch_doctor"
+            | "jakiro"
+            | "disruptor"
+            | "warlock"
+            | "bane"
+            | "treant"
+            | "rubick"
+            | "hoodwink"
+            | "nyx_assassin"
+            | "spirit_breaker"
+            | "bounty_hunter"
+            | "tusk"
+            | "earth_spirit"
+            | "mirana"
+            | "ancient_apparition"
+            | "shadow_demon"
+            | "skywrath_mage"
+            | "dark_willow"
+            | "grimstroke"
+            | "undying"
+            | "snapfire"
+            | "wisp"
+            | "phoenix"
+            | "ringmaster"
+            | "rattletrap"
+            | "vengefulspirit"
+            | "elder_titan"
+            | "chen"
+    )
+}
+
+fn is_enemy_carry_or_mid(hero_key: &str) -> bool {
+    let norm = normalize_hero_key(hero_key);
+    if let Some(cat) = find_catalog_hero(&norm) {
+        return matches!(cat.primary_role(), Role::Carry | Role::Mid);
+    }
+    false
+}
+
+/// Classifies normalized minimap coordinates `(u, v)` into our side's Triangle ("нашу тройку")
+/// or Main Jungle ("наш лес"), excluding Mid/Top/Bot lane paths.
+fn classify_our_jungle_or_triangle(team_is_radiant: bool, u: f32, v: f32) -> Option<&'static str> {
+    if ((u + v) - 1.0).abs() < 0.08 {
+        return None;
+    }
+    if team_is_radiant {
+        // Radiant Triangle (top-left above river/mid)
+        if (0.16..=0.39).contains(&u) && (0.36..=0.56).contains(&v) {
+            return Some("нашу тройку");
+        }
+        // Radiant Main Jungle (south of mid, west of bot river)
+        if (0.37..=0.73).contains(&u) && (0.56..=0.81).contains(&v) {
+            return Some("наш лес");
+        }
+    } else {
+        // Dire Triangle (right side above bot lane)
+        if (0.61..=0.84).contains(&u) && (0.44..=0.64).contains(&v) {
+            return Some("нашу тройку");
+        }
+        // Dire Main Jungle (north of mid, south of top lane)
+        if (0.27..=0.63).contains(&u) && (0.19..=0.44).contains(&v) {
+            return Some("наш лес");
+        }
+    }
+    None
 }
 
 fn next_event_timestamp(clock: i32, first: i32, period: i32) -> i32 {
@@ -1403,7 +1932,16 @@ fn pick_primary_tip(
             ),
             "Руны воды" => (
                 AlertCategory::Rune,
-                "Забери руну воды на реке и наполни Bottle.",
+                if build::hero_uses_bottle(
+                    &crate::meta::normalize_hero_key(&state.hero.name),
+                    state.hero.id,
+                    role,
+                    Some(state),
+                ) {
+                    "Забери руну воды на реке и наполни Bottle."
+                } else {
+                    "Толкни пачку и забери руну воды на реке, чтобы не отдать врагу."
+                },
             ),
             "Руна усиления" => (
                 AlertCategory::Rune,
@@ -1694,6 +2232,7 @@ impl MatchSimulator {
         NormalizedGameState {
             is_simulated: true,
             last_packet_unix: 0,
+            received_at: None,
             provider_timestamp: 0,
             packets_received: 1,
             is_spectating: false,
@@ -1753,6 +2292,7 @@ impl MatchSimulator {
             },
             main_items,
             backpack_items: Vec::new(),
+            stash_items: Vec::new(),
             tp_scroll: has_tp.then(|| GsiItem {
                 name: "item_tpscroll".to_string(),
                 charges: 1,
@@ -1838,6 +2378,16 @@ mod tests {
         // Same cycle shouldn't fire twice
         let a1_dup = disp.collect_alerts(&st1, Role::Carry, &rosh, &prefs);
         assert!(a1_dup.is_empty());
+
+        // Jump to 01:57 (3s before 2:00) -> must NOT falsely fire "через 20 секунд" pre-warning
+        let mut sim_late = MatchSimulator::default();
+        sim_late.start_match(117);
+        let st_late = sim_late.build_state(Role::Mid);
+        let a_late = disp.collect_alerts(&st_late, Role::Mid, &rosh, &prefs);
+        assert!(
+            !a_late.iter().any(|a| a.title.contains("через")),
+            "must not announce 20s pre-warning when only 3s remain"
+        );
 
         // Jump to 03:40 -> 20s before Water runes on Mid
         sim.start_match(220);
@@ -2001,5 +2551,209 @@ mod tests {
             assert!(!timers.iter().any(|t| t.label.contains("Руны") || t.label.contains("Руна")));
             assert!(timers.iter().any(|t| t.label == "Лотосы"));
         }
+    }
+
+    #[test]
+    fn low_hp_warns_only_once_and_viper_counts_q_shots() {
+        let mut disp = NotificationDispatch::default();
+        let prefs = AlertPrefs::default();
+        let rosh = RoshanTracker::default();
+
+        let mut st = NormalizedGameState {
+            map: GsiMap {
+                clock_time: 180,
+                game_state: "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string(),
+                ..Default::default()
+            },
+            hero: GsiHero {
+                id: 47,
+                name: "npc_dota_hero_viper".to_string(),
+                level: 4,
+                alive: true,
+                health: 200,
+                max_health: 800,
+                health_percent: 25,
+                mana: 72,
+                max_mana: 400,
+                mana_percent: 18,
+                ..Default::default()
+            },
+            abilities: vec![GsiAbility {
+                slot_index: 0,
+                name: "viper_poison_attack".to_string(),
+                level: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let a1 = disp.collect_alerts(&st, Role::Mid, &rosh, &prefs);
+        assert!(a1.iter().any(|a| a.title.contains("мало HP")));
+        let mana_alert = a1
+            .iter()
+            .find(|a| a.title.contains("мана-реген"))
+            .expect("Viper should get mana regen alert");
+        assert!(
+            mana_alert.title.contains("4 выстрела"),
+            "Expected 72 / 18 = 4 shots in `{}`",
+            mana_alert.title
+        );
+
+        // Next tick with still-low HP must NOT spam again
+        st.map.clock_time = 215;
+        let a2 = disp.collect_alerts(&st, Role::Mid, &rosh, &prefs);
+        assert!(
+            !a2.iter().any(|a| a.title.contains("мало HP")),
+            "low HP alert spammed again while HP remained low!"
+        );
+
+        // After healing above 65%, another drop may trigger once
+        st.hero.health_percent = 80;
+        st.hero.mana_percent = 80;
+        st.map.clock_time = 240;
+        let _ = disp.collect_alerts(&st, Role::Mid, &rosh, &prefs);
+        st.hero.health_percent = 20;
+        st.map.clock_time = 250;
+        let a3 = disp.collect_alerts(&st, Role::Mid, &rosh, &prefs);
+        assert!(a3.iter().any(|a| a.title.contains("мало HP")));
+    }
+
+    #[test]
+    fn tactical_vision_alerts_fire_for_mid_mia_jungle_ward_and_support_smoke() {
+        let mut disp = NotificationDispatch::default();
+        let prefs = AlertPrefs::default();
+
+        // 1. Mid role at 5:30 with enemy Lion missing >= 30s
+        let mid_state = NormalizedGameState {
+            map: GsiMap {
+                clock_time: 330,
+                game_state: "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string(),
+                ..Default::default()
+            },
+            player: GsiPlayer {
+                team_name: "radiant".to_string(),
+                ..Default::default()
+            },
+            hero: GsiHero {
+                name: "npc_dota_hero_storm_spirit".to_string(),
+                alive: true,
+                health_percent: 100,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let snapshots_mia = vec![TrackedEnemySnapshot {
+            hero_key: "lion".to_string(),
+            hero_name: "Lion".to_string(),
+            is_visible: false,
+            missing_secs: 34,
+            last_seen_secs_ago: 34,
+            u: 0.72,
+            v: 0.78,
+            is_dead: false,
+        }];
+        let mid_alerts = disp.collect_tactical_vision_alerts(
+            &mid_state,
+            Role::Mid,
+            &prefs,
+            &snapshots_mia,
+            &[],
+        );
+        assert!(
+            mid_alerts.iter().any(|a| a.title.contains("Lion") && a.title.contains("под руну")),
+            "Missing mid rune callout before 6:00: {mid_alerts:?}"
+        );
+
+        // Must NOT fire at or after 6:00 (clock >= 360)
+        let mut post_six = mid_state.clone();
+        post_six.map.clock_time = 360;
+        let rubick_mia = vec![TrackedEnemySnapshot {
+            hero_key: "rubick".to_string(),
+            hero_name: "Rubick".to_string(),
+            is_visible: false,
+            missing_secs: 35,
+            last_seen_secs_ago: 35,
+            u: 0.25,
+            v: 0.25,
+            is_dead: false,
+        }];
+        let after_six_alerts = disp.collect_tactical_vision_alerts(
+            &post_six,
+            Role::Mid,
+            &prefs,
+            &rubick_mia,
+            &[],
+        );
+        assert!(
+            !after_six_alerts.iter().any(|a| a.title.contains("под руну")),
+            "Mid rune MIA alert wrongly fired at/after 6:00: {after_six_alerts:?}"
+        );
+
+        // 2. Enemy support spotted in Radiant Main Jungle -> ward warning
+        let sup_in_jungle = vec![TrackedEnemySnapshot {
+            hero_key: "crystal_maiden".to_string(),
+            hero_name: "Crystal Maiden".to_string(),
+            is_visible: true,
+            missing_secs: 0,
+            last_seen_secs_ago: 0,
+            u: 0.52,
+            v: 0.68,
+            is_dead: false,
+        }];
+        let jungle_alerts = disp.collect_tactical_vision_alerts(
+            &mid_state,
+            Role::Mid,
+            &prefs,
+            &sup_in_jungle,
+            &[],
+        );
+        assert!(
+            jungle_alerts
+                .iter()
+                .any(|a| a.title.contains("Crystal Maiden") && a.title.contains("наш лес") && a.title.contains("вард")),
+            "Missing jungle ward warning: {jungle_alerts:?}"
+        );
+
+        // 3. Support role sees 3 enemies Top while enemy Anti-Mage farms solo Bot -> Smoke callout
+        let sup_state = NormalizedGameState {
+            hero: GsiHero {
+                name: "npc_dota_hero_lion".to_string(),
+                alive: true,
+                health_percent: 100,
+                ..Default::default()
+            },
+            ..mid_state
+        };
+        let smoke_snaps = vec![
+            TrackedEnemySnapshot {
+                hero_key: "antimage".to_string(),
+                hero_name: "Anti-Mage".to_string(),
+                is_visible: true,
+                missing_secs: 0,
+                last_seen_secs_ago: 0,
+                u: 0.85,
+                v: 0.88,
+                is_dead: false,
+            },
+        ];
+        let clusters = vec![
+            (Some("axe".to_string()), 0.14, 0.22),
+            (Some("lion".to_string()), 0.16, 0.20),
+            (Some("zeus".to_string()), 0.13, 0.25),
+            (Some("antimage".to_string()), 0.85, 0.88),
+        ];
+        let smoke_alerts = disp.collect_tactical_vision_alerts(
+            &sup_state,
+            Role::Support4,
+            &prefs,
+            &smoke_snaps,
+            &clusters,
+        );
+        assert!(
+            smoke_alerts
+                .iter()
+                .any(|a| a.title.contains("смок") && a.title.contains("Anti-Mage")),
+            "Missing support smoke callout: {smoke_alerts:?}"
+        );
     }
 }

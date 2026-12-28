@@ -3401,21 +3401,21 @@ pub fn draw_toast_preview_card(ui: &mut egui::Ui, scale_pct: i32, opacity_pct: i
     p.rect_filled(
         rect,
         CornerRadius::same(rad),
-        alpha_c(Color32::from_rgb(25, 20, 17), 248),
+        alpha_c(palette::card_hero(), 248),
     );
     p.rect_stroke(
         rect,
         CornerRadius::same(rad),
-        Stroke::new(1.0_f32, alpha_c(Color32::from_rgb(176, 128, 52), 255)),
+        Stroke::new(1.1_f32, alpha_c(palette::border_crimson(), 255)),
         egui::StrokeKind::Inside,
     );
 
-    // Glowing Rune crystal icon on the left
+    // Glowing icon crystal on the left matched with active app theme accent
     let ic = Pos2::new(rect.left() + 26.0 * s, rect.center().y);
     p.circle_filled(
         ic,
         14.0 * s,
-        alpha_c(Color32::from_rgb(238, 178, 74), 38),
+        alpha_c(palette::crimson(), 42),
     );
     p.add(egui::Shape::convex_polygon(
         vec![
@@ -3424,8 +3424,8 @@ pub fn draw_toast_preview_card(ui: &mut egui::Ui, scale_pct: i32, opacity_pct: i
             Pos2::new(ic.x, ic.y + 9.5 * s),
             Pos2::new(ic.x - 7.4 * s, ic.y),
         ],
-        alpha_c(Color32::from_rgb(240, 184, 78), 255),
-        Stroke::new(1.0_f32, alpha_c(Color32::from_rgb(255, 232, 168), 255)),
+        alpha_c(palette::crimson(), 255),
+        Stroke::new(1.0_f32, alpha_c(palette::accent_hover(), 255)),
     ));
     p.add(egui::Shape::convex_polygon(
         vec![
@@ -3434,7 +3434,7 @@ pub fn draw_toast_preview_card(ui: &mut egui::Ui, scale_pct: i32, opacity_pct: i
             Pos2::new(ic.x, ic.y + 4.8 * s),
             Pos2::new(ic.x - 3.5 * s, ic.y),
         ],
-        alpha_c(Color32::from_rgb(255, 242, 198), 255),
+        alpha_c(palette::text(), 235),
         Stroke::NONE,
     ));
 
@@ -3446,7 +3446,7 @@ pub fn draw_toast_preview_card(ui: &mut egui::Ui, scale_pct: i32, opacity_pct: i
         egui::Align2::LEFT_CENTER,
         "Руна усиления через 20 секунд",
         FontId::new((12.4 * s).clamp(8.5, 19.0), egui::FontFamily::Name("heading".into())),
-        alpha_c(Color32::from_rgb(242, 240, 245), 255),
+        alpha_c(palette::text(), 255),
     );
 
     // Lifetime progress bar at bottom
@@ -3456,7 +3456,7 @@ pub fn draw_toast_preview_card(ui: &mut egui::Ui, scale_pct: i32, opacity_pct: i
             Vec2::new((rect.width() - 28.0 * s).max(16.0) * 0.68, (2.2 * s).max(1.5)),
         ),
         CornerRadius::same(2),
-        alpha_c(palette::gold(), 255),
+        alpha_c(palette::crimson(), 255),
     );
 }
 

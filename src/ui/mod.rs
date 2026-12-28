@@ -1,4 +1,4 @@
-mod visuals;
+pub(crate) mod visuals;
 
 use crate::audio::{
     load_voice_prefs, save_voice_prefs, AudioEngine, AudioMode, CueTone, VoiceNarrator,
@@ -16,14 +16,16 @@ use crate::coach::build::{
     MatchBuildStage,
 };
 use crate::coach::draft::{
-    build_live_draft_advice_with_prefs, role_pool_heroes, HeroPoolPrefs, HeroProfile,
+    build_live_draft_advice_with_prefs, recommend_draft_overlay_picks, role_pool_heroes,
+    HeroPoolPrefs, HeroProfile,
 };
 use crate::coach::heroes::{hero_matches_search, primary_role_for_hero, ALL_HEROES};
 use crate::coach::wards::WardAdvisor;
 use crate::coach::{
-    current_neutral_tier, evaluate_match, format_clock, format_seconds_ru, hero_default_skill,
-    pace_rating_label, AlertCategory, AlertPrefs, CoachSnapshot, MatchSimulator,
-    NotificationDispatch, Role, RoleAlertPolicy, RoshanTracker, SkillAdvisor, TipSeverity,
+    current_neutral_tier, evaluate_hero_mana_status, evaluate_match, format_clock,
+    format_seconds_ru, hero_default_skill, pace_rating_label, AlertCategory, AlertPrefs,
+    CoachSnapshot, MatchSimulator, NotificationDispatch, Role, RoleAlertPolicy, RoshanTracker,
+    SkillAdvisor, TipSeverity,
 };
 use crate::gsi::server::{SharedGsiState, DEFAULT_GSI_PORT, GSI_AUTH_TOKEN};
 use crate::gsi::types::{format_hero_name, format_item_name, MatchPhase, NormalizedGameState};
@@ -33,9 +35,10 @@ use crate::meta::{
 };
 use crate::overlay::{
     BoardBuildItem, BoardThreatItem, BuildCounterPin, BuildWindowData, BuildWindowItem,
-    CoachBoardData, EnemyPresenceStatusKind, HotkeyEvent, MenuOverlayData, MinimapEnemyStripPin,
-    MinimapEnemyWardPin, MinimapMissingHeroPin, MinimapOverlayData, MinimapWardPin,
-    OverlayController, OverlayHotkey, OverlayHudSnapshot, OverlayPosition, OverlayToast,
+    CoachBoardData, DraftOverlayData, DraftOverlayHero, EnemyPresenceStatusKind, HotkeyEvent,
+    MenuOverlayData, MinimapEnemyStripPin, MinimapEnemyWardPin, MinimapMissingHeroPin,
+    MinimapOverlayData, MinimapWardPin, OverlayController, OverlayHotkey, OverlayHudSnapshot,
+    OverlayPosition, OverlayToast,
 };
 use crate::vision::{EnemyPresenceStatus, VisionTracker};
 use crate::steam::{
@@ -181,16 +184,22 @@ struct LiveCoachCore {
     latest_build: Option<LiveBuildPlan>,
     pending_ui_role: Option<Role>,
     pending_open_app: bool,
+    hero_pool_prefs: HeroPoolPrefs,
+    latest_draft_overlay_keys: Vec<String>,
+    pending_toggle_favs: Vec<(Role, String)>,
+    draft_matchups_warmed: Option<(String, Role)>,
 }
 
 impl LiveCoachCore {
     fn new(shared_gsi: Arc<SharedGsiState>, meta: Arc<MetaService>) -> Self {
+        let init_voice = load_voice_prefs();
+        let init_audio_mode = init_voice.resolved_mode();
         let audio = AudioEngine::new();
         let overlay = OverlayController::new(audio.clone());
         overlay.set_position(OverlayPosition::TopCenter);
         overlay.set_toasts_enabled(true);
         overlay.set_hud_enabled(true);
-        overlay.set_audio_mode(AudioMode::Chime);
+        overlay.set_audio_mode(init_audio_mode);
         overlay.set_minimap_config(true, false, true);
 
         Self {
@@ -199,7 +208,7 @@ impl LiveCoachCore {
             audio,
             overlay,
             role: Role::Carry,
-            audio_mode: AudioMode::Chime,
+            audio_mode: init_audio_mode,
             overlay_toasts: true,
             overlay_hud: true,
             board_visible: false,
@@ -228,6 +237,10 @@ impl LiveCoachCore {
             latest_build: None,
             pending_ui_role: None,
             pending_open_app: false,
+            hero_pool_prefs: HeroPoolPrefs::load_from_disk(),
+            latest_draft_overlay_keys: Vec::new(),
+            pending_toggle_favs: Vec::new(),
+            draft_matchups_warmed: None,
         }
     }
 
@@ -239,7 +252,8 @@ impl LiveCoachCore {
             .ok()
             .and_then(|guard| guard.clone());
 
-        if let Some(real) = real_state {
+        if let Some(mut real) = real_state {
+            self.shared_gsi.synced_clock_now(&mut real);
             if real.is_in_match() {
                 if self.simulator.active {
                     self.simulator.stop();
@@ -347,10 +361,18 @@ impl LiveCoachCore {
                     self.meta.request_item_icon("tpscroll")
                 } else if title.contains("BKB") || title.contains("выжива") {
                     self.meta.request_item_icon("black_king_bar")
+                } else if title.contains("смок") {
+                    self.meta.request_item_icon("smoke_of_deceit")
+                } else if title.contains("мана-реген") || title.contains("кларити") {
+                    self.meta.request_item_icon("clarity")
+                } else if title.contains("под руну") {
+                    Some(self.meta.request_rune_icon(RuneIconKind::Power))
                 } else if title.contains("обзор") || title.contains("вард") {
                     self.meta.request_item_icon("ward_observer")
                 } else {
-                    None
+                    hero_fallback
+                        .filter(|s| !s.is_empty())
+                        .and_then(|k| self.meta.request_hero_icon(k))
                 }
             }
         }
@@ -397,9 +419,23 @@ impl LiveCoachCore {
             }
         }
 
-        let ward_alert = self
-            .ward_advisor
-            .evaluate(state, self.role, self.map_wards_enabled);
+        let (extra_enemies, dead_enemies, dead_enemy_keys) =
+            self.collect_enemy_context(Some(state));
+        let tracked_enemies = self.vision.tracked_enemy_snapshots_from_strip(
+            &extra_enemies,
+            &dead_enemies,
+            state.map.clock_time,
+            &self.meta,
+        );
+        let cluster_uvs = self.vision.visible_enemy_cluster_uvs(&dead_enemy_keys);
+
+        let ward_alert = self.ward_advisor.evaluate_with_smart_context(
+            state,
+            self.role,
+            self.map_wards_enabled,
+            enemies_5v5,
+            &tracked_enemies,
+        );
         if let Some(wa) = ward_alert {
             let tag = wa.category.badge();
             let icon = self.resolve_toast_icon(tag, &wa.title, None);
@@ -414,12 +450,20 @@ impl LiveCoachCore {
             });
         }
 
-        let alerts = self.alert_dispatch.collect_alerts(
+        let mut alerts = self.alert_dispatch.collect_alerts(
             state,
             self.role,
             &self.roshan,
             &self.alert_prefs,
         );
+        let tactical = self.alert_dispatch.collect_tactical_vision_alerts(
+            state,
+            self.role,
+            &self.alert_prefs,
+            &tracked_enemies,
+            &cluster_uvs,
+        );
+        alerts.extend(tactical);
         let hero_fallback = if !state.hero.name.is_empty() {
             state.hero.name.as_str()
         } else {
@@ -460,7 +504,12 @@ impl LiveCoachCore {
         }
     }
 
-    fn sync_in_game_hud(&self, state: Option<&NormalizedGameState>, snap: Option<&CoachSnapshot>) {
+    fn sync_in_game_hud(
+        &self,
+        state: Option<&NormalizedGameState>,
+        snap: Option<&CoachSnapshot>,
+        build: Option<&LiveBuildPlan>,
+    ) {
         let Some((st, s)) = state.zip(snap) else {
             self.overlay.update_hud(OverlayHudSnapshot {
                 visible: false,
@@ -502,9 +551,30 @@ impl LiveCoachCore {
             (format!("Золото {} з.", st.player.gold), TipSeverity::Neutral)
         };
 
+        let hero_key = normalize_hero_key(&st.hero.name);
+        let hero_icon = if !st.hero.name.is_empty() {
+            self.meta.request_hero_icon(&st.hero.name)
+        } else {
+            None
+        };
+        let mana_casts_badge = evaluate_hero_mana_status(st, self.role)
+            .and_then(|ms| ms.q_casts_left.map(|c| format!("Q ×{c}")))
+            .unwrap_or_default();
+        let next_item_badge = build
+            .and_then(|b| b.next_item.as_ref())
+            .map(|it| format!("{} {}", it.name, it.target_time_label))
+            .unwrap_or_default();
+
         self.overlay.update_hud(OverlayHudSnapshot {
             visible: true,
             in_match: true,
+            hero_key,
+            hero_level: st.hero.level,
+            role_label: self.role.label().to_string(),
+            hp_pct: st.hero.health_percent.clamp(0, 100) as u8,
+            mana_pct: st.hero.mana_percent.clamp(0, 100) as u8,
+            mana_casts_badge,
+            next_item_badge,
             clock_label: format_clock(st.map.clock_time),
             timer1_label: t1
                 .map(|t| format!("{} {}", t.label, format_clock(t.seconds_left)))
@@ -520,6 +590,7 @@ impl LiveCoachCore {
             cs_label,
             farm_badge,
             farm_severity,
+            hero_icon,
         });
     }
 
@@ -875,50 +946,27 @@ impl LiveCoachCore {
             .or_else(|| self.meta.request_hero_icon(found.key))
     }
 
-    fn sync_minimap_overlay(&self, state: Option<&NormalizedGameState>) {
-        let in_match = state
-            .map(|s| matches!(s.phase(), MatchPhase::PreGame | MatchPhase::InProgress))
-            .unwrap_or(false);
-        if !in_match {
-            self.overlay.update_minimap(MinimapOverlayData::default());
-            return;
-        }
-
-        let clock_time = state.map(|s| s.map.clock_time).unwrap_or(0);
-        let ward_spots = self
-            .ward_advisor
-            .active_spots
+    fn collect_enemy_context(
+        &self,
+        state: Option<&NormalizedGameState>,
+    ) -> (Vec<String>, Vec<String>, Vec<String>) {
+        let dead_enemies: Vec<String> = state
+            .map(|st| {
+                let my_team = st.my_team_id();
+                st.spectator_heroes
+                    .iter()
+                    .filter(|sh| {
+                        let is_enemy = my_team.map(|mt| sh.team != mt).unwrap_or(sh.team == 3);
+                        is_enemy && !sh.hero.alive && !sh.hero.name.is_empty()
+                    })
+                    .map(|sh| sh.hero.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let dead_enemy_keys: Vec<String> = dead_enemies
             .iter()
-            .map(|s| MinimapWardPin {
-                kind: s.kind,
-                u: s.u,
-                v: s.v,
-            })
-            .collect();
-
-        let missing_heroes = self
-            .vision
-            .confirmed_missing_markers(clock_time, &self.meta)
-            .into_iter()
-            .map(|m| MinimapMissingHeroPin {
-                hero_name: m.hero_name,
-                u: m.u,
-                v: m.v,
-                missing_secs: m.missing_secs,
-                icon: m.icon,
-            })
-            .collect();
-
-        let enemy_wards = self
-            .vision
-            .enemy_ward_markers()
-            .into_iter()
-            .map(|w| MinimapEnemyWardPin {
-                u: w.u,
-                v: w.v,
-                is_sentry: w.is_sentry,
-                remaining_secs: w.remaining_secs,
-            })
+            .map(|s| normalize_hero_key(s))
+            .filter(|k| !k.is_empty())
             .collect();
 
         let extra_enemies: Vec<String> = state
@@ -940,19 +988,37 @@ impl LiveCoachCore {
             })
             .unwrap_or_default();
 
-        let dead_enemies: Vec<String> = state
-            .map(|st| {
-                let my_team = st.my_team_id();
-                st.spectator_heroes
-                    .iter()
-                    .filter(|sh| {
-                        let is_enemy = my_team.map(|mt| sh.team != mt).unwrap_or(sh.team == 3);
-                        is_enemy && !sh.hero.alive && !sh.hero.name.is_empty()
-                    })
-                    .map(|sh| sh.hero.name.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
+        (extra_enemies, dead_enemies, dead_enemy_keys)
+    }
+
+    fn sync_minimap_overlay(&self, state: Option<&NormalizedGameState>) {
+        let in_match = state
+            .map(|s| matches!(s.phase(), MatchPhase::PreGame | MatchPhase::InProgress))
+            .unwrap_or(false);
+        if !in_match {
+            self.overlay.update_minimap(MinimapOverlayData::default());
+            return;
+        }
+
+        let clock_time = state.map(|s| s.map.clock_time).unwrap_or(0);
+        let ward_spots = if matches!(self.role, Role::Carry | Role::Offlane) {
+            Vec::new()
+        } else {
+            self.ward_advisor
+                .active_spots
+                .iter()
+                .filter(|s| {
+                    self.role != Role::Mid || crate::coach::wards::is_strict_mid_spot(s.u, s.v)
+                })
+                .map(|s| MinimapWardPin {
+                    kind: s.kind,
+                    u: s.u,
+                    v: s.v,
+                })
+                .collect()
+        };
+
+        let (extra_enemies, dead_enemies, dead_enemy_keys) = self.collect_enemy_context(state);
 
         let enemy_strip: Vec<MinimapEnemyStripPin> = self
             .vision
@@ -974,6 +1040,47 @@ impl LiveCoachCore {
             })
             .collect();
 
+        let full_strip_names: Vec<&str> = if enemy_strip.len() >= 5 {
+            enemy_strip.iter().map(|e| e.hero_name.as_str()).collect()
+        } else {
+            Vec::new()
+        };
+
+        let missing_heroes = self
+            .vision
+            .confirmed_missing_markers(clock_time, &self.meta)
+            .into_iter()
+            .filter(|m| {
+                let is_dead = dead_enemy_keys.iter().any(|dk| {
+                    crate::gsi::types::format_hero_name(dk).eq_ignore_ascii_case(&m.hero_name)
+                });
+                let in_full_strip = full_strip_names.is_empty()
+                    || full_strip_names
+                        .iter()
+                        .any(|n| n.eq_ignore_ascii_case(&m.hero_name));
+                !is_dead && in_full_strip
+            })
+            .map(|m| MinimapMissingHeroPin {
+                hero_name: m.hero_name,
+                u: m.u,
+                v: m.v,
+                missing_secs: m.missing_secs,
+                icon: m.icon,
+            })
+            .collect();
+
+        let enemy_wards = self
+            .vision
+            .enemy_ward_markers()
+            .into_iter()
+            .map(|w| MinimapEnemyWardPin {
+                u: w.u,
+                v: w.v,
+                is_sentry: w.is_sentry,
+                remaining_secs: w.remaining_secs,
+            })
+            .collect();
+
         self.overlay.update_minimap(MinimapOverlayData {
             in_match: true,
             ward_spots,
@@ -990,16 +1097,101 @@ impl LiveCoachCore {
         } else {
             [224, 70, 94, 255]
         };
+        let theme = crate::ui::visuals::active_app_theme();
+        self.overlay.set_theme(theme);
         self.overlay.update_menu(MenuOverlayData {
             visible: !in_match,
             role: self.role,
             live_dot,
+            theme,
+        });
+    }
+
+    fn sync_draft_overlay(
+        &mut self,
+        state: Option<&NormalizedGameState>,
+        allies_5v5: &[String],
+        enemies_5v5: &[String],
+    ) {
+        let Some(st) = state else {
+            self.latest_draft_overlay_keys.clear();
+            self.overlay.update_draft(DraftOverlayData::default());
+            return;
+        };
+        if st.phase() != MatchPhase::Drafting || !st.hero.name.is_empty() || self.simulator.active
+        {
+            self.latest_draft_overlay_keys.clear();
+            self.overlay.update_draft(DraftOverlayData::default());
+            return;
+        }
+
+        // Prewarm OpenDota hero matchup details once per (match_id, role) for live counter scoring
+        let warm_key = (st.map.matchid.clone(), self.role);
+        if self.draft_matchups_warmed.as_ref() != Some(&warm_key) {
+            self.draft_matchups_warmed = Some(warm_key);
+            let role_pool = role_pool_heroes(self.role);
+            let ids: Vec<u32> = self
+                .meta
+                .db
+                .lock()
+                .ok()
+                .map(|db| {
+                    role_pool
+                        .iter()
+                        .filter_map(|p| db.find_hero(p.id).map(|h| h.id))
+                        .collect()
+                })
+                .unwrap_or_default();
+            for id in ids {
+                self.meta.ensure_hero_details(id);
+            }
+        }
+
+        let advice = {
+            let db_guard = self.meta.db.lock().ok();
+            recommend_draft_overlay_picks(
+                self.role,
+                &st.hero.name,
+                allies_5v5,
+                enemies_5v5,
+                &st.draft.banned_heroes,
+                db_guard.as_deref(),
+                Some(&self.hero_pool_prefs),
+            )
+        };
+
+        let mut keys = Vec::with_capacity(5);
+        let mut heroes = Vec::with_capacity(5);
+        for rec in advice.recommendations.into_iter().take(5) {
+            let key = normalize_hero_key(&rec.hero.id);
+            let icon = self.meta.request_hero_icon(&key);
+            keys.push(key.clone());
+            heroes.push(DraftOverlayHero {
+                key,
+                name: rec.hero.name,
+                fit_pct: rec.fit_pct,
+                reason: rec.reason,
+                is_favorite: rec.is_favorite,
+                icon,
+            });
+        }
+        self.latest_draft_overlay_keys = keys;
+
+        let theme = crate::ui::visuals::active_app_theme();
+        self.overlay.update_draft(DraftOverlayData {
+            visible: true,
+            role: self.role,
+            enemies_count: enemies_5v5.len(),
+            is_meta_fallback: enemies_5v5.is_empty(),
+            theme,
+            heroes,
         });
     }
 
     /// Evaluates live game state, fires in-game alerts/pills, and syncs overlays.
     /// Runs from a dedicated background thread so minimized/occluded windows never pause overlays.
     fn step(&mut self) {
+        self.overlay.set_theme(crate::ui::visuals::active_app_theme());
         let now = Instant::now();
         let dt = (now - self.last_tick).as_secs_f32().min(0.25);
         self.last_tick = now;
@@ -1024,7 +1216,7 @@ impl LiveCoachCore {
                 }
                 HotkeyEvent::CycleAudio => {
                     self.audio_mode = if self.audio_mode == AudioMode::Muted {
-                        AudioMode::Chime
+                        load_voice_prefs().resolved_mode()
                     } else {
                         AudioMode::Muted
                     };
@@ -1052,6 +1244,14 @@ impl LiveCoachCore {
                 HotkeyEvent::MenuToggleBoard => {
                     self.board_visible = !self.board_visible;
                     self.overlay.set_board_visible(self.board_visible);
+                }
+                HotkeyEvent::DraftToggleFavCard(idx) => {
+                    if let Some(key) = self.latest_draft_overlay_keys.get(idx).cloned() {
+                        let role = self.role;
+                        self.hero_pool_prefs.toggle_favorite(role, &key);
+                        self.hero_pool_prefs.save_to_disk();
+                        self.pending_toggle_favs.push((role, key));
+                    }
                 }
             }
         }
@@ -1121,7 +1321,11 @@ impl LiveCoachCore {
             }
         }
 
-        self.sync_in_game_hud(current_state.as_ref(), coach_snapshot.as_ref());
+        self.sync_in_game_hud(
+            current_state.as_ref(),
+            coach_snapshot.as_ref(),
+            live_build.as_ref(),
+        );
         self.sync_coach_board(
             current_state.as_ref(),
             coach_snapshot.as_ref(),
@@ -1130,6 +1334,7 @@ impl LiveCoachCore {
         self.sync_build_window(current_state.as_ref(), live_build.as_ref());
         self.sync_minimap_overlay(current_state.as_ref());
         self.sync_menu_overlay(current_state.as_ref());
+        self.sync_draft_overlay(current_state.as_ref(), &allies_5v5, &enemies_5v5);
 
         self.latest_state = current_state;
         self.latest_snapshot = coach_snapshot;
@@ -1216,7 +1421,7 @@ fn spawn_coach_worker(
                 ctx.request_repaint();
             }
 
-            shared_gsi.wait_for_packet_or_timeout(Duration::from_millis(200));
+            shared_gsi.wait_for_packet_or_timeout(Duration::from_millis(60));
         }
     });
 }
@@ -1578,6 +1783,7 @@ impl DotaBusterApp {
         }
         let prof_cfg = load_account_profile_cfg();
         let voice_prefs = load_voice_prefs();
+        let init_audio_mode = voice_prefs.resolved_mode();
         set_active_app_theme(prof_cfg.theme);
         apply_visual_style(ctx);
 
@@ -1637,7 +1843,7 @@ impl DotaBusterApp {
             wants_logout: false,
             tab: NavTab::Home,
             role: Role::Carry,
-            audio_mode: AudioMode::Chime,
+            audio_mode: init_audio_mode,
             always_on_top: false,
             mini_mode: false,
             overlay_toasts: true,
@@ -1838,6 +2044,7 @@ impl eframe::App for DotaBusterApp {
             prev_audio,
             menu_role,
             open_app,
+            overlay_favs,
         ) = if let Ok(mut core) = self.coach_core.lock() {
             self.board_visible = core.board_visible;
             self.overlay_hud = core.overlay_hud;
@@ -1849,6 +2056,7 @@ impl eframe::App for DotaBusterApp {
             let mr = core.pending_ui_role.take();
             let oa = core.pending_open_app;
             core.pending_open_app = false;
+            let favs = std::mem::take(&mut core.pending_toggle_favs);
             (
                 core.latest_state.clone(),
                 core.latest_snapshot.clone(),
@@ -1858,6 +2066,7 @@ impl eframe::App for DotaBusterApp {
                 core.audio_mode,
                 mr,
                 oa,
+                favs,
             )
         } else {
             (
@@ -1869,11 +2078,18 @@ impl eframe::App for DotaBusterApp {
                 self.audio_mode,
                 None,
                 false,
+                Vec::new(),
             )
         };
 
         if let Some(r) = menu_role {
             self.select_role(r);
+        }
+        if !overlay_favs.is_empty() {
+            for (r, k) in overlay_favs {
+                self.hero_pool_prefs.toggle_favorite(r, &k);
+            }
+            self.hero_pool_prefs.save_to_disk();
         }
         if open_app {
             self.tab = NavTab::Draft;
@@ -2127,6 +2343,9 @@ impl eframe::App for DotaBusterApp {
             core.alert_prefs = self.alert_prefs.clone();
             core.manual_allies = self.manual_allies.clone();
             core.manual_enemies = self.manual_enemies.clone();
+            if core.pending_toggle_favs.is_empty() {
+                core.hero_pool_prefs = self.hero_pool_prefs.clone();
+            }
             core.preview_hero_key = ui_preview_hero;
 
             core.overlay.set_toasts_enabled(self.overlay_toasts);
@@ -2152,12 +2371,18 @@ impl eframe::App for DotaBusterApp {
                 core.overlay.set_board_hotkey(self.board_hotkey);
             }
             let cur_vcfg = (self.voice_rate_pct, self.voice_volume_pct, self.voice_narrator);
-            if cur_vcfg != self.synced_voice_cfg {
+            let mode_changed = self.audio_mode != prev_audio;
+            if cur_vcfg != self.synced_voice_cfg || mode_changed {
                 self.synced_voice_cfg = cur_vcfg;
                 let prefs = VoicePrefsCfg {
                     narrator: self.voice_narrator,
                     rate_pct: self.voice_rate_pct,
                     volume_pct: self.voice_volume_pct,
+                    mode: Some(if self.audio_mode == AudioMode::Muted {
+                        AudioMode::Muted
+                    } else {
+                        self.audio_mode
+                    }),
                 };
                 save_voice_prefs(&prefs);
                 core.audio.update_voice_config(
@@ -2167,7 +2392,7 @@ impl eframe::App for DotaBusterApp {
                 );
             }
 
-            if self.audio_mode != prev_audio {
+            if mode_changed {
                 core.audio_mode = self.audio_mode;
                 core.overlay.set_audio_mode(self.audio_mode);
             }
@@ -2180,10 +2405,13 @@ impl eframe::App for DotaBusterApp {
                 core.overlay.set_board_visible(self.board_visible);
             }
 
+            let has_actions = !actions.is_empty();
             for act in actions {
                 core.apply_action(act);
             }
-            core.step();
+            if has_actions || mode_changed {
+                core.step();
+            }
         }
 
         if !self.mini_mode {
@@ -3933,9 +4161,9 @@ impl DotaBusterApp {
                                                                 egui::Align::Center,
                                                             ),
                                                             |ui| {
-                                                                let col = if rec.score >= 70 {
+                                                                let col = if rec.fit_pct >= 88 {
                                                                     palette::green()
-                                                                } else if rec.score >= 50 {
+                                                                } else if rec.fit_pct >= 78 {
                                                                     palette::text()
                                                                 } else {
                                                                     palette::crimson()
@@ -3943,7 +4171,7 @@ impl DotaBusterApp {
                                                                 ui.label(
                                                                     RichText::new(format!(
                                                                         "{}%",
-                                                                        rec.score.clamp(10, 99)
+                                                                        rec.fit_pct
                                                                     ))
                                                                     .font(heading_font(13.5))
                                                                     .color(col),
@@ -4929,6 +5157,8 @@ impl DotaBusterApp {
                         ],
                         &mut self.voice_narrator,
                     ) {
+                        self.audio_mode = AudioMode::Voice;
+                        self.sound_cues_enabled = true;
                         self.voice_preview_due = None;
                         self.pending_actions.push(CoachAction::PlayVoiceSample(
                             self.voice_narrator,
