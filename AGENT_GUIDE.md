@@ -27,7 +27,9 @@
 
 ```
 src/
-├── main.rs            # Точка входа, SingleInstanceGuard, иконка окна, шрифты Segoe UI, запуск GSI и eframe (1300x800)
+├── main.rs            # Точка входа, SingleInstanceGuard, иконка окна, шрифты Segoe UI, запуск GSI и eframe (DotaBoosterShell 1300x800)
+├── auth/
+│   └── mod.rs         # Авторизация/регистрация через WinHTTP (https://dotabooster.online), auth_session.json, подписка и автообновление GitHub Releases
 ├── gsi/
 │   ├── mod.rs         # Экспорт server и types
 │   ├── server.rs      # HTTP POST слушатель 127.0.0.1:47520, SharedGsiState, Condvar и дамп gsi_latest.json
@@ -51,8 +53,8 @@ src/
 ├── audio/
 │   └── mod.rs         # Офлайн-пакеты (Anime/Altushka, 36×2 WAV) + Verhelst-Roelands WSOLA + play_wav_async + System.Speech TTS (Грязнулька)
 └── ui/
-    ├── mod.rs         # DotaBusterApp, LiveCoachCore, воркер коуча, темы, Аккаунт, вкладки интерфейса и предпрослушивание ползунков
-    └── visuals.rs     # AppTheme (5 палитр), SidebarIcon, sdf_grid_mesh карточек героев, AvatarFrame, NickBadge, BannerBackground
+    ├── mod.rs         # DotaBoosterShell (экран входа/регистрации), DotaBusterApp, LiveCoachCore, Аккаунт, темы и предпрослушивание ползунков
+    └── visuals.rs     # AppTheme (5 палитр + slug), draw_eye_icon, SidebarIcon, sdf_grid_mesh карточек героев, AvatarFrame, NickBadge, BannerBackground
 assets/
 ├── db_avatar.png / .ico / app.rc  # Брендовая иконка окна, .exe и Win32-оверлеев
 ├── portraits_atlas.png            # Встроенный атлас из 183 портретов героев (база + Arcana/Persona)
@@ -147,6 +149,12 @@ assets/
 - Захват кадров через `Windows.Graphics.Capture` (`capture_dota_wgc_roi`, D3D11 + `CopySubresourceRegion` с `D3D11_BOX`) с откатом на `PrintWindow` / `BitBlt`.
 - Встроенный атлас `assets/portraits_atlas.png` (`183` слота база + Arcana/Persona), калиброванная геометрия `1920×1080` топбара, фильтр обесцвеченных мёртвых портретов по верхней 60% полосе, глобальная 10-слотовая уникальность, фоновый Tab OCR (`Windows.Media.Ocr`) и разбор `console.log`.
 
+### 4.7. Авторизация, подписки и автообновление (`src/auth/mod.rs`)
+- Работает напрямую с `DEFAULT_AUTH_URL = "https://dotabooster.online"` (либо с локальным сервером через переменную среды `DOTABOOSTER_AUTH_URL`) по `WinHTTP`.
+- После входа токен сессии сохраняется в `%LOCALAPPDATA%\DotaBuster\auth_session.json` (`save_saved_auth_session` / `load_saved_auth_session`), благодаря чему повторный запуск автоматически проверяет `/api/session` без ввода пароля (при выходе вызывается `/api/logout` и файл удаляется).
+- Модель `SubscriptionInfo` определяет тариф `Базовый` vs `DotaBooster Pro` и число оставшихся дней (`days_left`), синхронизируя видимость кнопки `Купить подписку` в шапке и карточку подписки в «Аккаунте».
+- При старте фоном опрашивается `GITHUB_RELEASES_API` (`X2X13211/DotaBooster_Releases`); при выходе более новой версии (`is_newer_version`) в шапке появляется зелёная плашка `Обновить v...` для скачивания и перезапуска через `spawn_install_release_update`.
+
 ---
 
 ## 5. Проверка, тестирование и сборка
@@ -155,7 +163,7 @@ assets/
 # Проверка без предупреждений
 cargo check --offline --bin dotabuster
 
-# Запуск 47 юнит-тестов (1 живой сетевой тест OpenDota отмечен #[ignore])
+# Запуск 51 юнит-теста (1 живой сетевой тест OpenDota отмечен #[ignore])
 cargo test --offline --bin dotabuster
 
 # Повторный запуск включая сетевой дымовой тест OpenDota

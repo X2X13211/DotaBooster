@@ -86,16 +86,28 @@
   - `src/meta/mod.rs`, `src/coach/build.rs`, `src/coach/mod.rs`, `src/coach/heroes.rs`: загрузка `/api/scenarios/itemTimings` и `/api/live`, сортировка OpenDota по таймингам (`sort_od_items_by_timing`, `item_progression_order_rank`), исправление `sanitize_progression`, приоритеты кражи/морфа (`Rubick` / `Morphling`), выкуп (`До горна`, `Выкуп ОК · {cost}з`), алиас `Bex & Bogg` (с сохранением блока ситуативных предметов).
   - `src/overlay/mod.rs`, `src/ui/mod.rs`: позиционирование панели сборки над инвентарём (`compute_build_window_layout`), иконка вражеского героя на контр-слотах (`BuildCounterPin.hero_icon`), кроп портретов без искажения пропорций (`blit_icon_rounded_styled`), отступ верхнего HUD ниже баннера «До горна» (`68.0 * scale`) и показ меню выбора роли по живому GSI (`gsi_live`).
 
+### 11. Авторизация, автообновление, подписки и доработка UI (`src/auth/mod.rs`, `src/main.rs`, `src/ui/mod.rs`, `src/ui/visuals.rs`, `v0.3.2`)
+- **Экран входа и регистрации (`src/auth/mod.rs`, `src/main.rs`, `src/ui/mod.rs`)**:
+  - Стартовая оболочка переведена на `DotaBoosterShell` (`LOGIN_WIN_W = 1300.0`, `LOGIN_WIN_H = 800.0`) в `src/main.rs` (`mod auth`).
+  - Реализованы встроенный экран входа и регистрации без обводки карточки (`AuthScreenMode::{Login, Register}`, `LoginState`, `render_login_window`), верхнее уведомление об ошибках/статусе (`render_login_top_toast`), кнопка показа/скрытия пароля (`draw_eye_icon` в `src/ui/visuals.rs`) и плавные кнопки переключения (`← Назад` / `Регистрация`).
+  - Авторизация работает по HTTPS (`DEFAULT_AUTH_URL = "https://dotabooster.online"`, переопределяется `DOTABOOSTER_AUTH_URL`) через `WinHTTP`; токен сохраняется локально в `%LOCALAPPDATA%\DotaBuster\auth_session.json` (`save_saved_auth_session` / `load_saved_auth_session`) для автоматического входа без повторного ввода пароля.
+- **Подписки, автообновление и полировка вкладок (`src/ui/mod.rs`, `src/ui/visuals.rs`, `src/auth/mod.rs`)**:
+  - В шапке добавлены кнопка `Купить подписку` (`header_buy_sub_button`, скрывается при активной Pro-подписке) и плашка автообновления из `X2X13211/DotaBooster_Releases` (`spawn_install_release_update`); добавлен `AppTheme::slug()` для синхронизации темы с сайтом (`subscriptions_url_for_user`).
+  - На Главной карточке тарифного баннера текст `Покупай подписку и выигрывай!` дополнен кнопкой `Оформить Pro →` непосредственно рядом с `от 199 ₽ / мес`.
+  - Во вкладке «Аккаунт» добавлены кнопка `Выйти` без заливки справа от заголовка, карточка статуса `Подписка - Базовая` / `Подписка - Pro` с подсчётом оставшихся дней (`format_days_ru`), а блок `Оформление профиля` выровнен по высоте (`28.0` / `Margin::symmetric(18, 13)`) с карточкой подписки.
+
 ### Изменённые и добавленные файлы (текущий релиз)
 | Область | Файл / каталог | Назначение изменений |
 |---|---|---|
-| Дизайн / UI | `src/ui/mod.rs` | Темы, боковые кнопки `sidebar_nav_pill`, «Аккаунт», блок «Ситуативные предметы», связка WGC/OCR/миникарты/контр-иконок и авто-синхронизация `DotaUserSettings` |
-| Дизайн / Виджеты | `src/ui/visuals.rs` | `AppTheme` (5 палитр), `SidebarIcon`/`draw_sidebar_icon`, процедурные фоны `hero_card_backdrop_mesh`, `AvatarFrame`, `NickBadge`, `BannerBackground`, `HERO_POOL_TILE_H = 150.0` |
+| Авторизация и апдейтер | `src/auth/mod.rs` | `WinHTTP`-клиент сайта `dotabooster.online`, авто-сессия `auth_session.json`, регистрация, `SubscriptionInfo`, самообновление из GitHub Releases |
+| Дизайн / UI | `src/ui/mod.rs` | `DotaBoosterShell`, экран входа/регистрации, верхний тост `render_login_top_toast`, `Оформить Pro →` рядом с ценой, карточка подписки и выравнивание «Оформление профиля» в «Аккаунт», WGC/OCR/контр-слоты |
+| Дизайн / Виджеты | `src/ui/visuals.rs` | `AppTheme::slug()`, `draw_eye_icon`, `SidebarIcon`/`draw_sidebar_icon`, процедурные фоны `hero_card_backdrop_mesh`, `AvatarFrame`, `NickBadge`, `BannerBackground`, `HERO_POOL_TILE_H = 150.0` |
+| Точка входа / Сборка | `src/main.rs`, `Cargo.toml`, `Cargo.lock`, `.gitignore` | Версия `0.3.2`, `DotaBoosterShell`, `LOGIN_WIN_W/H = 1300×800`, игнор локальных web БД (`web/users.db*`, `site/users.db*`) |
 | Распознавание / CV | `src/vision/wgc.rs`, `src/vision/ocr.rs`, `src/vision/mod.rs` | Аппаратный WGC ROI-захват, WinRT OCR по `Tab`, 183-портретный атлас, детектор вардов и MIA-маркеры |
 | Оверлей | `src/overlay/mod.rs` | Позиция сборки над инвентарём, `BuildCounterPin.hero_icon`, aspect-crop портретов, HUD и `db_avatar` во всех окнах |
-| Бэкенд / Сборка | `src/steam/mod.rs`, `src/meta/mod.rs`, `src/gsi/server.rs`, `src/main.rs` | Чтение `user_convars.vcfg`, `itemTimings`, `/api/live`, дамп `gsi_latest.json`, `SingleInstanceGuard` |
+| Бэкенд / Сборка | `src/steam/mod.rs`, `src/meta/mod.rs`, `src/gsi/server.rs` | Чтение `user_convars.vcfg`, `itemTimings`, `/api/live`, дамп `gsi_latest.json`, `SingleInstanceGuard` |
 | Тренер и пул | `src/coach/draft.rs`, `src/coach/build.rs`, `src/coach/mod.rs`, `src/coach/heroes.rs` | Пул 15 героев на роль; ситуативные предметы для 128 героев; тайминги слотов, `Rubick`/`Morphling` угрозы, выкуп и алиасы `Bex & Bogg` |
-| Ресурсы и сборка | `Cargo.toml`, `Cargo.lock`, `assets/badges/*.png`, `assets/portraits_atlas.png`, `assets/portraits_index.json` | Фичи `windows = "0.58"` + `jpeg` в `image`; 6 значков профиля и 183-портретный атлас |
+| Ресурсы | `assets/badges/*.png`, `assets/portraits_atlas.png`, `assets/portraits_index.json` | 6 значков профиля и 183-портретный атлас |
 | Озвучка и клипы | `src/audio/mod.rs`, `assets/voice/altushka/*.wav`, `assets/voice/anime/*.wav` | `VoiceNarrator` (`Gryaznulka`, `Altushka`, `Anime`), 36×2 WAV `24 kHz`, Verhelst–Roelands WSOLA и `play_wav_async` |
 
 ---

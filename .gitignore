@@ -10,3 +10,9 @@ Desktop.ini
 *.log
 .vscode/
 .idea/
+
+# Python / Web Auth local artifacts
+__pycache__/
+*.pyc
+web/users.db*
+site/users.db*

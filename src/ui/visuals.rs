@@ -33,6 +33,16 @@ impl AppTheme {
         }
     }
 
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::CrimsonDark => "crimson",
+            Self::MidnightBlue => "midnight",
+            Self::EmeraldGrove => "emerald",
+            Self::VoidAmethyst => "void",
+            Self::ImmortalGold => "gold",
+        }
+    }
+
     pub fn colors(self) -> &'static ThemePalette {
         &THEMES[self as usize]
     }
@@ -283,6 +293,29 @@ pub fn draw_account_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
         Pos2::new(c.x + 6.3, c.y + 6.4),
     ];
     painter.add(egui::Shape::line(shoulder, s));
+}
+
+/// Outlined eye icon for password visibility toggle.
+pub fn draw_eye_icon(painter: &egui::Painter, c: Pos2, revealed: bool, color: Color32) {
+    let s = Stroke::new(1.45_f32, color);
+    let mut upper = Vec::with_capacity(9);
+    let mut lower = Vec::with_capacity(9);
+    for i in 0..=8 {
+        let t = i as f32 / 8.0;
+        let x = egui::lerp((c.x - 7.0)..=(c.x + 7.0), t);
+        let arc = (std::f32::consts::PI * t).sin() * 4.4;
+        upper.push(Pos2::new(x, c.y - arc));
+        lower.push(Pos2::new(x, c.y + arc));
+    }
+    painter.add(egui::Shape::line(upper, s));
+    painter.add(egui::Shape::line(lower, s));
+    painter.circle_stroke(c, 2.2, s);
+    if !revealed {
+        painter.line_segment(
+            [Pos2::new(c.x - 6.2, c.y + 5.2), Pos2::new(c.x + 6.2, c.y - 5.2)],
+            s,
+        );
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
