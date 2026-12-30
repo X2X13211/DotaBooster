@@ -464,6 +464,124 @@ impl MetaService {
     }
 
     /// Synchronous variant used by the background coach worker so instant Skill-Up pills always show real ability icons.
+    /// Lazily fetches and caches talent winrates from OpenDota Explorer for heroes not fully cached offline.
+    pub fn ensure_hero_talent_winrates(&self, hero_id: u32, hero_key: &str) {
+        if hero_id == 0 || hero_key.is_empty() {
+            return;
+        }
+        let norm = normalize_hero_key(hero_key);
+        let Some(entry) = crate::coach::hero_talent_db().get(&norm) else {
+            return;
+        };
+        let needs_fetch = entry
+            .talents
+            .iter()
+            .any(|t| t.left.wr.is_none() || t.right.wr.is_none());
+        if !needs_fetch {
+            return;
+        }
+
+        static TALENT_IN_FLIGHT: std::sync::OnceLock<
+            std::sync::Mutex<std::collections::HashSet<u32>>,
+        > = std::sync::OnceLock::new();
+        let lock = TALENT_IN_FLIGHT.get_or_init(|| std::sync::Mutex::new(Default::default()));
+        {
+            let Ok(mut set) = lock.lock() else {
+                return;
+            };
+            if !set.insert(hero_id) {
+                return;
+            }
+        }
+
+        let cache_base = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("DotaBooster")
+            .join("talents_cache");
+        let cache_path = cache_base.join(format!("hero_{hero_id}.json"));
+
+        // Try fast local cache hit synchronously (<1ms) first
+        if let Ok(raw) = std::fs::read_to_string(&cache_path) {
+            if let Ok(cached) = serde_json::from_str::<Vec<(String, f32, u32)>>(&raw) {
+                if !cached.is_empty() {
+                    crate::coach::register_live_talent_stats(cached);
+                    return;
+                }
+            }
+        }
+
+        let mut id_to_key: Vec<(i32, String)> = Vec::new();
+        for t in &entry.talents {
+            if t.left.id > 0 && !t.left.key.is_empty() {
+                id_to_key.push((t.left.id, t.left.key.clone()));
+            }
+            if t.right.id > 0 && !t.right.key.is_empty() {
+                id_to_key.push((t.right.id, t.right.key.clone()));
+            }
+        }
+        if id_to_key.is_empty() {
+            return;
+        }
+
+        std::thread::spawn(move || {
+            let ids_csv = id_to_key
+                .iter()
+                .map(|(id, _)| id.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT u.ab_id, COUNT(*)::int AS picks, \
+                 SUM(CASE WHEN (pm.player_slot < 128) = m.radiant_win THEN 1 ELSE 0 END)::int AS wins \
+                 FROM (SELECT match_id, player_slot, ability_upgrades_arr FROM player_matches \
+                 WHERE hero_id = {hero_id} AND ability_upgrades_arr IS NOT NULL LIMIT 1600) pm \
+                 JOIN matches m ON m.match_id = pm.match_id \
+                 CROSS JOIN LATERAL unnest(pm.ability_upgrades_arr) AS u(ab_id) \
+                 WHERE u.ab_id IN ({ids_csv}) GROUP BY u.ab_id"
+            );
+            let encoded: String = sql
+                .bytes()
+                .map(|b| match b {
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                        (b as char).to_string()
+                    }
+                    b' ' => "%20".to_string(),
+                    _ => format!("%{:02X}", b),
+                })
+                .collect();
+            let path = format!("/api/explorer?sql={encoded}");
+            let Ok(bytes) = winhttp_get_bytes("api.opendota.com", &path) else {
+                return;
+            };
+            let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                return;
+            };
+            let Some(rows) = val.get("rows").and_then(|r| r.as_array()) else {
+                return;
+            };
+            let mut out: Vec<(String, f32, u32)> = Vec::new();
+            for r in rows {
+                let ab_id = r.get("ab_id").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
+                let picks = r.get("picks").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+                let wins = r.get("wins").and_then(|x| x.as_u64()).unwrap_or(0) as f32;
+                if picks >= 15 {
+                    if let Some((_, key)) = id_to_key.iter().find(|(id, _)| *id == ab_id) {
+                        let wr = ((wins * 100.0 / picks as f32) * 10.0).round() / 10.0;
+                        out.push((key.clone(), wr, picks));
+                    }
+                }
+            }
+            if !out.is_empty() {
+                let _ = std::fs::create_dir_all(&cache_base);
+                if let Ok(json_s) = serde_json::to_string(&out) {
+                    let _ = std::fs::write(&cache_path, json_s);
+                }
+                crate::coach::register_live_talent_stats(out);
+            }
+        });
+    }
+
+    #[allow(dead_code)]
     pub fn request_ability_icon_sync(&self, raw_ability_key: &str) -> Option<Arc<DecodedIcon>> {
         let clean = raw_ability_key.trim().to_ascii_lowercase();
         if clean.is_empty() || clean == "empty" {

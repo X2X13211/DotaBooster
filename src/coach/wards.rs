@@ -35,6 +35,8 @@ pub struct WardAdvisor {
     completed_spots: HashSet<String>,
     prev_obs_charges: Option<i32>,
     prev_sen_charges: Option<i32>,
+    active_prompt_started_clock: Option<i32>,
+    last_prompt_clock: Option<i32>,
     pub active_spots: Vec<ActiveWardSpot>,
 }
 
@@ -44,6 +46,8 @@ impl WardAdvisor {
         self.completed_spots.clear();
         self.prev_obs_charges = None;
         self.prev_sen_charges = None;
+        self.active_prompt_started_clock = None;
+        self.last_prompt_clock = None;
         self.active_spots.clear();
     }
 
@@ -98,8 +102,11 @@ impl WardAdvisor {
         }
 
         let phase = state.phase();
-        if !matches!(phase, MatchPhase::PreGame | MatchPhase::InProgress) {
+        // Do NOT suggest/show wards during PreGame (before horn) or opening rune skirmishes (< 0:55);
+        // ward coaching starts once laning actually begins (`InProgress` & `clock >= 55`).
+        if phase != MatchPhase::InProgress || state.map.clock_time < 55 {
             self.active_spots.clear();
+            self.active_prompt_started_clock = None;
             self.prev_obs_charges = None;
             self.prev_sen_charges = None;
             return None;
@@ -107,7 +114,7 @@ impl WardAdvisor {
 
         let (obs_charges, sen_charges, stash_obs, stash_sen) = count_ward_charges(state);
 
-        // Detect ward placement (inventory charge dropped while hero alive) and remove that marker.
+        // Detect ward placement (inventory charge dropped while hero alive) and remove that marker immediately.
         if state.hero.alive {
             if let Some(prev_obs) = self.prev_obs_charges {
                 if obs_charges < prev_obs {
@@ -116,6 +123,7 @@ impl WardAdvisor {
                             self.completed_spots.insert(s.spot_id.clone());
                         }
                     }
+                    self.active_spots.retain(|s| s.kind != WardKind::Observer);
                 }
             }
             if let Some(prev_sen) = self.prev_sen_charges {
@@ -125,11 +133,47 @@ impl WardAdvisor {
                             self.completed_spots.insert(s.spot_id.clone());
                         }
                     }
+                    self.active_spots.retain(|s| s.kind != WardKind::Sentry);
                 }
             }
         }
+        if self.active_spots.is_empty() {
+            self.active_prompt_started_clock = None;
+        }
         self.prev_obs_charges = Some(obs_charges);
         self.prev_sen_charges = Some(sen_charges);
+
+        let clock = state.map.clock_time;
+        // If player did not place the suggested ward within 30 seconds after the notification,
+        // remove the minimap markers cleanly; remind again only every 2 minutes (120s).
+        if let Some(started_at) = self.active_prompt_started_clock {
+            if clock - started_at > 30 {
+                self.active_spots.clear();
+                self.active_prompt_started_clock = None;
+            }
+        }
+        if let Some(last_p) = self.last_prompt_clock {
+            if clock - last_p < 120 {
+                // Within the 2-minute cooldown window: keep remaining un-expired markers (< 30s) or stay clean.
+                if self.active_prompt_started_clock.is_some() {
+                    let (friendly_obs, friendly_sen) = existing_friendly_wards_uv(state);
+                    self.active_spots.retain(|s| match s.kind {
+                        WardKind::Observer => !friendly_obs
+                            .iter()
+                            .any(|(fu, fv)| (fu - s.u).hypot(fv - s.v) < 0.145),
+                        WardKind::Sentry => !friendly_sen
+                            .iter()
+                            .any(|(fu, fv)| (fu - s.u).hypot(fv - s.v) < 0.10),
+                    });
+                    if self.active_spots.is_empty() {
+                        self.active_prompt_started_clock = None;
+                    }
+                } else {
+                    self.active_spots.clear();
+                }
+                return None;
+            }
+        }
 
         let (friendly_obs, friendly_sen) = existing_friendly_wards_uv(state);
         let enemy_invis_threat = enemies.iter().any(|e| {
@@ -150,7 +194,6 @@ impl WardAdvisor {
         let is_night = !state.map.daytime;
 
         let is_radiant = !state.player.team_name.eq_ignore_ascii_case("dire");
-        let clock = state.map.clock_time;
 
         let has_obs = obs_charges > 0;
         let has_sen = sen_charges > 0;
@@ -215,7 +258,7 @@ impl WardAdvisor {
                 let mid_covered = friendly_obs.iter().any(|&(fu, fv)| {
                     is_strict_mid_spot(fu, fv) && (fu - 0.50).hypot(fv - 0.50) < 0.155
                 });
-                if clock < 60 {
+                if clock < 95 {
                     let (u, v) = if is_radiant { (0.43, 0.54) } else { (0.57, 0.46) };
                     let spot = ActiveWardSpot {
                         spot_id: "mid_hg_obs_0".to_string(),
@@ -227,7 +270,7 @@ impl WardAdvisor {
                     };
                     if !self.completed_spots.contains(&spot.spot_id) && !mid_covered && !obs_already_covered(u, v) {
                         spots.push(spot.clone());
-                        if (-40..=30).contains(&clock) {
+                        if (55..=115).contains(&clock) {
                             pending_trigger = Some(("mid_hg_obs", 0, WardKind::Observer, spot.label, spot.detail));
                         }
                     }
@@ -337,149 +380,181 @@ impl WardAdvisor {
                 }
             }
             Role::Support4 | Role::Support5 => {
-                // Supports receive team-wide vision spots filtered by existing allied vision & tactical need.
-                if clock < 120 {
-                    let (obs_u, obs_v, obs_lbl) = match (role, is_radiant) {
-                        (Role::Support5, true) => (0.72, 0.67, "Кемп/подход бот".to_string()),
-                        (Role::Support5, false) => (0.28, 0.34, "Кемп/подход топ".to_string()),
-                        (_, true) => (0.23, 0.35, "Лес врага топ".to_string()),
-                        (_, false) => (0.77, 0.65, "Лес врага бот".to_string()),
-                    };
-                    let (sen_u, sen_v, sen_lbl) = match (role, is_radiant) {
-                        (Role::Support5, true) => (0.69, 0.80, "Блок отвода бот".to_string()),
-                        (Role::Support5, false) => (0.31, 0.20, "Блок отвода топ".to_string()),
-                        (_, true) => (0.26, 0.22, "Блок отвода врага".to_string()),
-                        (_, false) => (0.74, 0.78, "Блок отвода врага".to_string()),
-                    };
-                    let obs_spot = ActiveWardSpot {
-                        spot_id: "sup_start_obs_0".to_string(),
-                        kind: WardKind::Observer,
-                        u: obs_u,
-                        v: obs_v,
-                        label: obs_lbl.clone(),
-                        detail: "Раскрывает заход вражеского саппорта в спину и контроль отводов.".to_string(),
-                    };
-                    let sen_spot = ActiveWardSpot {
-                        spot_id: "sup_start_sen_0".to_string(),
-                        kind: WardKind::Sentry,
-                        u: sen_u,
-                        v: sen_v,
-                        label: sen_lbl.clone(),
-                        detail: "Блокирует кемп врага от отводов, чтобы пачка крипов не ушла под их вышку.".to_string(),
-                    };
-                    let obs_useful = !self.completed_spots.contains(&obs_spot.spot_id)
-                        && !obs_already_covered(obs_u, obs_v);
-                    let sen_useful = !self.completed_spots.contains(&sen_spot.spot_id)
-                        && !sen_already_covered(sen_u, sen_v);
-                    if obs_useful {
-                        spots.push(obs_spot.clone());
-                    }
-                    if sen_useful {
-                        spots.push(sen_spot.clone());
-                    }
-                    if (-45..=15).contains(&clock) && sen_useful {
-                        pending_trigger = Some(("sup_start_sen", 0, WardKind::Sentry, sen_lbl, sen_spot.detail));
-                    } else if (20..=75).contains(&clock) && obs_useful {
-                        pending_trigger = Some(("sup_start_obs", 0, WardKind::Observer, obs_lbl, obs_spot.detail));
-                    }
-                } else if clock < 480 {
-                    let (obs_u, obs_v) = if is_radiant { (0.37, 0.40) } else { (0.63, 0.60) };
-                    let (sen_u, sen_v) = if is_radiant { (0.41, 0.44) } else { (0.59, 0.56) };
-                    let obs_spot = ActiveWardSpot {
-                        spot_id: "sup_early_obs_1".to_string(),
-                        kind: WardKind::Observer,
-                        u: obs_u,
-                        v: obs_v,
-                        label: "Ганг-путь у реки".to_string(),
-                        detail: "Перекрывает ночные ганги мидера и саппортов через реку.".to_string(),
-                    };
-                    let sen_spot = ActiveWardSpot {
-                        spot_id: "sup_early_sen_1".to_string(),
-                        kind: WardKind::Sentry,
-                        u: sen_u,
-                        v: sen_v,
-                        label: "Утёс у реки".to_string(),
-                        detail: if enemy_invis_threat {
-                            "Защити коров от гангов из невидимости и проверь утёс.".to_string()
-                        } else {
-                            "Сними вражеский Observer с речного утёса, чтобы не отдавать руны и ганги.".to_string()
-                        },
-                    };
-                    let obs_useful = !self.completed_spots.contains(&obs_spot.spot_id)
-                        && !obs_already_covered(obs_u, obs_v);
-                    let sen_useful = !self.completed_spots.contains(&sen_spot.spot_id)
-                        && !sen_already_covered(sen_u, sen_v)
-                        && (enemy_invis_threat || has_sen || is_night);
-                    if obs_useful {
-                        spots.push(obs_spot.clone());
-                    }
-                    if sen_useful {
-                        spots.push(sen_spot.clone());
-                    }
-                    if (165..=210).contains(&clock) && obs_useful {
-                        pending_trigger = Some(("sup_early_obs", 1, WardKind::Observer, obs_spot.label, obs_spot.detail));
-                    } else if (320..=360).contains(&clock) && sen_useful {
-                        pending_trigger = Some(("sup_early_sen", 1, WardKind::Sentry, sen_spot.label, sen_spot.detail));
-                    }
-                } else if clock < 960 {
-                    let (obs_u, obs_v) = if is_radiant { (0.28, 0.58) } else { (0.72, 0.42) };
-                    let (sen_u, sen_v) = if is_radiant { (0.34, 0.63) } else { (0.66, 0.37) };
-                    let obs_spot = ActiveWardSpot {
-                        spot_id: "sup_mid_obs_1".to_string(),
-                        kind: WardKind::Observer,
-                        u: obs_u,
-                        v: obs_v,
-                        label: "Вход в лес / Мудрость".to_string(),
-                        detail: "Показывает выход врагов в лес и подход к руне мудрости.".to_string(),
-                    };
-                    let sen_spot = ActiveWardSpot {
-                        spot_id: "sup_mid_sen_1".to_string(),
-                        kind: WardKind::Sentry,
-                        u: sen_u,
-                        v: sen_v,
-                        label: "Лесной утёс".to_string(),
-                        detail: "Проверь главный лесной утёс перед смоком или выходом команды.".to_string(),
-                    };
-                    let obs_useful = !self.completed_spots.contains(&obs_spot.spot_id)
-                        && !obs_already_covered(obs_u, obs_v);
-                    let sen_useful = !self.completed_spots.contains(&sen_spot.spot_id)
-                        && !sen_already_covered(sen_u, sen_v)
-                        && (enemy_invis_threat || has_sen || is_night);
-                    if obs_useful {
-                        spots.push(obs_spot.clone());
-                    }
-                    if sen_useful {
-                        spots.push(sen_spot.clone());
-                    }
-                    if (480..=525).contains(&clock) && obs_useful {
-                        pending_trigger = Some(("sup_mid_obs", 1, WardKind::Observer, obs_spot.label, obs_spot.detail));
-                    } else if (720..=760).contains(&clock) && sen_useful {
-                        pending_trigger = Some(("sup_mid_sen", 1, WardKind::Sentry, sen_spot.label, sen_spot.detail));
-                    }
+                // Phase- AND position-aware support warding:
+                // 1) While laning (< 8:00 and standing on/near own home lane), ONLY suggest wards
+                //    right on the support's own lane so we never drag a Bot Pos 5 to Top river at 2:00.
+                // 2) Once the support starts roaming away from home lane (or after 8:00), evaluate all
+                //    map-wide tactical ward spots and prioritize the closest uncovered ones near the player.
+                let player_uv = if state.hero.xpos != 0 || state.hero.ypos != 0 {
+                    Some(crate::vision::world_to_minimap_uv(
+                        state.hero.xpos,
+                        state.hero.ypos,
+                    ))
                 } else {
-                    let cycle = (clock - 960).max(0) / 210;
-                    let (obs_u, obs_v) = if is_radiant { (0.32, 0.32) } else { (0.68, 0.68) };
-                    let (sen_u, sen_v) = if is_radiant { (0.35, 0.36) } else { (0.65, 0.64) };
-                    let obs_spot = ActiveWardSpot {
-                        spot_id: format!("sup_obj_obs_{cycle}"),
-                        kind: WardKind::Observer,
-                        u: obs_u,
-                        v: obs_v,
-                        label: "Утёс под Рошана/Т2".to_string(),
-                        detail: "Контроль подхода к Рошану и тёмного леса перед файтом.".to_string(),
+                    None
+                };
+                let (home_u, home_v) = match (role, is_radiant) {
+                    (Role::Support5, true) => (0.76_f32, 0.79_f32),
+                    (Role::Support5, false) => (0.24_f32, 0.21_f32),
+                    (_, true) => (0.24_f32, 0.21_f32),
+                    (_, false) => (0.76_f32, 0.79_f32),
+                };
+                let on_own_lane = match player_uv {
+                    None => clock < 360,
+                    Some((pu, pv)) => {
+                        let in_fountain = (is_radiant && pu < 0.24 && pv > 0.76)
+                            || (!is_radiant && pu > 0.76 && pv < 0.24);
+                        let dist_home = (pu - home_u).hypot(pv - home_v);
+                        // Before 4:00 (240s), keep support on home-lane laning wards even if contesting nearby rune/jungle.
+                        in_fountain || clock < 240 || dist_home <= 0.34
+                    }
+                };
+
+                struct CandidateSpot {
+                    fire_key: &'static str,
+                    spot_id: String,
+                    kind: WardKind,
+                    u: f32,
+                    v: f32,
+                    label: &'static str,
+                    detail: String,
+                    bonus: f32,
+                }
+
+                if clock < 480 && on_own_lane {
+                    let mirror = |u: f32, v: f32| -> (f32, f32) {
+                        if is_radiant {
+                            (u, v)
+                        } else {
+                            (1.0 - u, 1.0 - v)
+                        }
                     };
-                    let sen_spot = ActiveWardSpot {
-                        spot_id: format!("sup_obj_sen_{cycle}"),
-                        kind: WardKind::Sentry,
-                        u: sen_u,
-                        v: sen_v,
-                        label: "Девард под объект".to_string(),
-                        detail: "Убери вражеский вижн и пали инвизников до захода на объект.".to_string(),
+                    let (obs_spot, sen_spot, try_obs, try_sen) = match role {
+                        Role::Support5 => {
+                            let (su, sv) = mirror(0.69, 0.80);
+                            let (ou0, ov0) = mirror(0.74, 0.71);
+                            let (ou1, ov1) = mirror(0.84, 0.67);
+                            let (ou2, ov2) = mirror(0.67, 0.67);
+                            let (su1, sv1) = mirror(0.79, 0.82);
+
+                            let obs_spot = if clock < 150 {
+                                ActiveWardSpot {
+                                    spot_id: "sup5_lane_obs_0".to_string(),
+                                    kind: WardKind::Observer,
+                                    u: ou0,
+                                    v: ov0,
+                                    label: if is_radiant { "Обзор линии бот" } else { "Обзор линии топ" }.to_string(),
+                                    detail: "Раскрывает заход вражеского саппорта в спину прямо на твоей линии.".to_string(),
+                                }
+                            } else if clock < 310 {
+                                ActiveWardSpot {
+                                    spot_id: "sup5_lane_obs_1".to_string(),
+                                    kind: WardKind::Observer,
+                                    u: ou1,
+                                    v: ov1,
+                                    label: if is_radiant { "Край линии / лотосы бот" } else { "Край линии / лотосы топ" }.to_string(),
+                                    detail: "Даёт обзор на пруд лотосов и проход с края линии без ухода от керри.".to_string(),
+                                }
+                            } else {
+                                ActiveWardSpot {
+                                    spot_id: "sup5_lane_obs_2".to_string(),
+                                    kind: WardKind::Observer,
+                                    u: ou2,
+                                    v: ov2,
+                                    label: if is_radiant { "Вход в лес бот" } else { "Вход в лес топ" }.to_string(),
+                                    detail: "Прикрывает своего керри на линии от ранних гангов со стороны леса и мида.".to_string(),
+                                }
+                            };
+                            let sen_spot = if clock < 180 {
+                                ActiveWardSpot {
+                                    spot_id: "sup5_lane_sen_0".to_string(),
+                                    kind: WardKind::Sentry,
+                                    u: su,
+                                    v: sv,
+                                    label: if is_radiant { "Блок отвода бот" } else { "Блок отвода топ" }.to_string(),
+                                    detail: "Блокирует большой кемп врага, чтобы пачка крипов не ушла под их вышку.".to_string(),
+                                }
+                            } else {
+                                ActiveWardSpot {
+                                    spot_id: "sup5_lane_sen_1".to_string(),
+                                    kind: WardKind::Sentry,
+                                    u: su1,
+                                    v: sv1,
+                                    label: "Девард / малый кемп".to_string(),
+                                    detail: "Разблокируй свой кемп для отводов и сними вражеский вижн на линии.".to_string(),
+                                }
+                            };
+                            let try_sen = (55..=115).contains(&clock)
+                                || ((200..=420).contains(&clock) && (enemy_invis_threat || has_sen));
+                            let try_obs = (55..=135).contains(&clock) || (150..=450).contains(&clock);
+                            (obs_spot, sen_spot, try_obs, try_sen)
+                        }
+                        _ => {
+                            let (su0, sv0) = mirror(0.24, 0.20);
+                            let (ou0, ov0) = mirror(0.27, 0.32);
+                            let (ou1, ov1) = mirror(0.17, 0.34);
+                            let (ou2, ov2) = mirror(0.35, 0.34);
+                            let (su1, sv1) = mirror(0.30, 0.19);
+
+                            let obs_spot = if clock < 150 {
+                                ActiveWardSpot {
+                                    spot_id: "sup4_lane_obs_0".to_string(),
+                                    kind: WardKind::Observer,
+                                    u: ou0,
+                                    v: ov0,
+                                    label: if is_radiant { "Подход к отводам топ" } else { "Подход к отводам бот" }.to_string(),
+                                    detail: "Показывает вражеского саппорта за деревьями и заходы в спину.".to_string(),
+                                }
+                            } else if clock < 310 {
+                                ActiveWardSpot {
+                                    spot_id: "sup4_lane_obs_1".to_string(),
+                                    kind: WardKind::Observer,
+                                    u: ou1,
+                                    v: ov1,
+                                    label: if is_radiant { "Край линии / лотосы топ" } else { "Край линии / лотосы бот" }.to_string(),
+                                    detail: "Контролирует пруд лотосов и лесную тропу прямо рядом с твоей линией.".to_string(),
+                                }
+                            } else {
+                                ActiveWardSpot {
+                                    spot_id: "sup4_lane_obs_2".to_string(),
+                                    kind: WardKind::Observer,
+                                    u: ou2,
+                                    v: ov2,
+                                    label: "Выход в лес / река".to_string(),
+                                    detail: "Прикрывает оффлейнера при давлении на вышку врага.".to_string(),
+                                }
+                            };
+                            let sen_spot = if clock < 180 {
+                                ActiveWardSpot {
+                                    spot_id: "sup4_lane_sen_0".to_string(),
+                                    kind: WardKind::Sentry,
+                                    u: su0,
+                                    v: sv0,
+                                    label: "Блок отвода врага".to_string(),
+                                    detail: "Закрой малый кемп врага, чтобы они не отводили твою пачку крипов.".to_string(),
+                                }
+                            } else {
+                                ActiveWardSpot {
+                                    spot_id: "sup4_lane_sen_1".to_string(),
+                                    kind: WardKind::Sentry,
+                                    u: su1,
+                                    v: sv1,
+                                    label: "Девард линии / кемпа".to_string(),
+                                    detail: "Проверь большой кемп и кусты рядом с линией на вражеские варды.".to_string(),
+                                }
+                            };
+                            let try_sen = (55..=115).contains(&clock)
+                                || ((200..=420).contains(&clock) && (enemy_invis_threat || has_sen));
+                            let try_obs = (55..=135).contains(&clock) || (150..=450).contains(&clock);
+                            (obs_spot, sen_spot, try_obs, try_sen)
+                        }
                     };
+
                     let obs_useful = !self.completed_spots.contains(&obs_spot.spot_id)
-                        && !obs_already_covered(obs_u, obs_v);
+                        && !obs_already_covered(obs_spot.u, obs_spot.v);
                     let sen_useful = !self.completed_spots.contains(&sen_spot.spot_id)
-                        && !sen_already_covered(sen_u, sen_v);
+                        && !sen_already_covered(sen_spot.u, sen_spot.v)
+                        && (clock < 180 || enemy_invis_threat || has_sen || is_night);
                     if obs_useful {
                         spots.push(obs_spot.clone());
                     }
@@ -487,12 +562,142 @@ impl WardAdvisor {
                         spots.push(sen_spot.clone());
                     }
 
-                    let rem = (clock - 960).rem_euclid(210);
-                    if rem <= 25 {
-                        if cycle % 2 == 0 && obs_useful {
-                            pending_trigger = Some(("sup_obj_obs", cycle, WardKind::Observer, obs_spot.label, obs_spot.detail));
-                        } else if sen_useful {
-                            pending_trigger = Some(("sup_obj_sen", cycle, WardKind::Sentry, sen_spot.label, sen_spot.detail));
+                    let lane_cycle = clock.max(55) / 180;
+                    if clock < 115 && try_sen && sen_useful {
+                        pending_trigger = Some(("sup_lane_sen", 0, WardKind::Sentry, sen_spot.label, sen_spot.detail));
+                    } else if try_obs && obs_useful && (has_obs || in_stash_obs || obs_in_stock) {
+                        pending_trigger = Some(("sup_lane_obs", lane_cycle, WardKind::Observer, obs_spot.label, obs_spot.detail));
+                    } else if try_sen && sen_useful && (has_sen || in_stash_sen) {
+                        pending_trigger = Some(("sup_lane_sen", lane_cycle + 1, WardKind::Sentry, sen_spot.label, sen_spot.detail));
+                    }
+                } else {
+                    // Support is roaming or game moved past laning: pick tactical wards RIGHT NEXT TO player_uv!
+                    let cycle = clock.max(0) / 210;
+                    let (roam_obs, roam_sen) = if is_radiant {
+                        (
+                            vec![
+                                ("roam_top_river", (0.37, 0.40), "Утёс у реки (верх)", "Показывает выходы из вражеского леса и контроль рун."),
+                                ("roam_mid_top", (0.43, 0.46), "Заход на мид (верх)", "Раскрывает ротации и смок-ганги вокруг центральной линии."),
+                                ("roam_mid_bot", (0.57, 0.54), "Заход на мид (низ)", "Защищает мид и нижнюю сторону леса от обходов."),
+                                ("roam_dire_bot", (0.64, 0.61), "Вход в тройку / лес", "Обзор прохода в нижнюю половину карты и отводов."),
+                                ("roam_bot_lane", (0.76, 0.72), "Край линии бот", "Видит подходы врагов вдоль нижней линии и леса."),
+                                ("roam_dire_jg", (0.70, 0.42), "Лес врага / мудрость", "Контроль фарма врагов в лесу и подхода к мудрости."),
+                                ("roam_rosh_pit", (0.32, 0.32), "Утёс под Рошана / Т2", "Ключевой вижн под Рошана и глубокий захват карты."),
+                            ],
+                            vec![
+                                ("roam_sen_top_river", (0.41, 0.44), "Девард реки (верх)", "Сними вражеский Observer на популярном речном утёсе."),
+                                ("roam_sen_bot_river", (0.59, 0.56), "Девард реки (низ)", "Проверь нижний утёс у реки и подсвети инвизников."),
+                                ("roam_sen_our_jg", (0.52, 0.68), "Девард нашего леса", "Очисти свой основной лес от вражеского обзора."),
+                                ("roam_sen_tri", (0.29, 0.58), "Девард тройки", "Проверь вход в тройку перед фармом коров."),
+                                ("roam_sen_rosh", (0.35, 0.36), "Девард под объект", "Сними вижн врага перед заходом на Рошана или вышку."),
+                            ],
+                        )
+                    } else {
+                        (
+                            vec![
+                                ("roam_bot_river", (0.63, 0.60), "Утёс у реки (низ)", "Показывает выходы из вражеского леса и контроль рун."),
+                                ("roam_mid_bot", (0.57, 0.54), "Заход на мид (низ)", "Раскрывает ротации и смок-ганги вокруг центральной линии."),
+                                ("roam_mid_top", (0.43, 0.46), "Заход на мид (верх)", "Защищает мид и верхнюю сторону карты от обходов."),
+                                ("roam_rad_top", (0.36, 0.39), "Вход в тройку / лес", "Обзор прохода в верхнюю половину карты и отводов."),
+                                ("roam_top_lane", (0.24, 0.28), "Край линии топ", "Видит подходы врагов вдоль верхней линии и леса."),
+                                ("roam_rad_jg", (0.30, 0.58), "Лес врага / мудрость", "Контроль фарма врагов в лесу и подхода к мудрости."),
+                                ("roam_rosh_pit", (0.68, 0.68), "Утёс под Рошана / Т2", "Ключевой вижн под Рошана и глубокий захват карты."),
+                            ],
+                            vec![
+                                ("roam_sen_bot_river", (0.59, 0.56), "Девард реки (низ)", "Сними вражеский Observer на популярном речном утёсе."),
+                                ("roam_sen_top_river", (0.41, 0.44), "Девард реки (верх)", "Проверь верхний утёс у реки и подсвети инвизников."),
+                                ("roam_sen_our_jg", (0.48, 0.32), "Девард нашего леса", "Очисти свой основной лес от вражеского обзора."),
+                                ("roam_sen_tri", (0.71, 0.42), "Девард тройки", "Проверь вход в тройку перед фармом коров."),
+                                ("roam_sen_rosh", (0.65, 0.64), "Девард под объект", "Сними вижн врага перед заходом на Рошана или вышку."),
+                            ],
+                        )
+                    };
+
+                    let mut candidates: Vec<(f32, CandidateSpot)> = Vec::new();
+                    for (fkey, (u, v), lbl, det) in roam_obs {
+                        let spot_id = format!("{fkey}_obs_{cycle}");
+                        if self.completed_spots.contains(&spot_id) || obs_already_covered(u, v) {
+                            continue;
+                        }
+                        let dist = player_uv.map(|(pu, pv)| (pu - u).hypot(pv - v)).unwrap_or(0.25);
+                        let bonus = if has_obs { -0.05 } else { 0.0 };
+                        candidates.push((
+                            dist + bonus,
+                            CandidateSpot {
+                                fire_key: fkey,
+                                spot_id,
+                                kind: WardKind::Observer,
+                                u,
+                                v,
+                                label: lbl,
+                                detail: det.to_string(),
+                                bonus: dist,
+                            },
+                        ));
+                    }
+                    if enemy_invis_threat || has_sen || in_stash_sen || is_night || clock >= 480 {
+                        for (fkey, (u, v), lbl, det) in roam_sen {
+                            let spot_id = format!("{fkey}_sen_{cycle}");
+                            if self.completed_spots.contains(&spot_id) || sen_already_covered(u, v) {
+                                continue;
+                            }
+                            let dist = player_uv.map(|(pu, pv)| (pu - u).hypot(pv - v)).unwrap_or(0.25);
+                            let bonus = if enemy_invis_threat || has_sen { -0.03 } else { 0.04 };
+                            candidates.push((
+                                dist + bonus,
+                                CandidateSpot {
+                                    fire_key: fkey,
+                                    spot_id,
+                                    kind: WardKind::Sentry,
+                                    u,
+                                    v,
+                                    label: lbl,
+                                    detail: det.to_string(),
+                                    bonus: dist,
+                                },
+                            ));
+                        }
+                    }
+
+                    candidates.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                    let picked_obs = candidates
+                        .iter()
+                        .find(|(_, c)| c.kind == WardKind::Observer && (player_uv.is_none() || c.bonus <= 0.42))
+                        .or_else(|| candidates.iter().find(|(_, c)| c.kind == WardKind::Observer));
+                    let picked_sen = candidates
+                        .iter()
+                        .find(|(_, c)| c.kind == WardKind::Sentry && (player_uv.is_none() || c.bonus <= 0.42))
+                        .or_else(|| candidates.iter().find(|(_, c)| c.kind == WardKind::Sentry));
+
+                    if let Some((_, c)) = picked_obs {
+                        spots.push(ActiveWardSpot {
+                            spot_id: c.spot_id.clone(),
+                            kind: c.kind,
+                            u: c.u,
+                            v: c.v,
+                            label: c.label.to_string(),
+                            detail: c.detail.clone(),
+                        });
+                    }
+                    if let Some((_, c)) = picked_sen {
+                        spots.push(ActiveWardSpot {
+                            spot_id: c.spot_id.clone(),
+                            kind: c.kind,
+                            u: c.u,
+                            v: c.v,
+                            label: c.label.to_string(),
+                            detail: c.detail.clone(),
+                        });
+                    }
+
+                    if let Some((_, c)) = candidates.first() {
+                        let nearby_ok = player_uv.is_none() || c.bonus <= 0.34;
+                        let need_stock_ok = match c.kind {
+                            WardKind::Observer => has_obs || in_stash_obs || obs_in_stock,
+                            WardKind::Sentry => has_sen || in_stash_sen || enemy_invis_threat,
+                        };
+                        if nearby_ok && need_stock_ok {
+                            pending_trigger = Some((c.fire_key, cycle, c.kind, c.label.to_string(), c.detail.clone()));
                         }
                     }
                 }
@@ -506,15 +711,24 @@ impl WardAdvisor {
         if role == Role::Mid {
             spots.retain(|s| is_strict_mid_spot(s.u, s.v));
         }
-        self.active_spots = spots;
 
-        let (key, cycle, kind, spot_label, detail) = pending_trigger?;
-        if role == Role::Mid && !self.active_spots.iter().any(|s| s.kind == kind) {
+        let Some((key, cycle, kind, spot_label, detail)) = pending_trigger else {
+            self.active_spots.clear();
+            return None;
+        };
+        if role == Role::Mid && !spots.iter().any(|s| s.kind == kind) {
+            self.active_spots.clear();
             return None;
         }
         if !self.try_fire(key, cycle) {
+            self.active_spots.clear();
             return None;
         }
+
+        // Only display minimap markers while an active 30-second reminder window is running.
+        self.active_spots = spots;
+        self.active_prompt_started_clock = Some(clock);
+        self.last_prompt_clock = Some(clock);
 
         let has_needed = match kind {
             WardKind::Observer => has_obs,
@@ -677,6 +891,7 @@ mod tests {
     #[test]
     fn support_receives_sentry_and_observer_color_spots_and_clears_when_placed() {
         let mut adv = WardAdvisor::default();
+        // Must stay silent during PreGame (-20s) and opening rune fight (15s) before laning starts!
         let mut st = NormalizedGameState {
             map: GsiMap {
                 matchid: "w2".to_string(),
@@ -712,8 +927,17 @@ mod tests {
             ],
             ..Default::default()
         };
+        assert!(adv.evaluate(&st, Role::Support5, true).is_none());
+        assert!(adv.active_spots.is_empty());
 
-        let alert = adv.evaluate(&st, Role::Support5, true).expect("support pre-game ward");
+        st.map.clock_time = 15;
+        st.map.game_state = "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string();
+        assert!(adv.evaluate(&st, Role::Support5, true).is_none());
+        assert!(adv.active_spots.is_empty());
+
+        // Once laning begins (`0:65`), support gets laning Sentry & Observer markers
+        st.map.clock_time = 65;
+        let alert = adv.evaluate(&st, Role::Support5, true).expect("support laning ward");
         assert!(alert.title.contains("Sentry Ward"));
         assert!(adv.active_spots.iter().any(|s| s.kind == WardKind::Observer));
         assert!(adv.active_spots.iter().any(|s| s.kind == WardKind::Sentry));
@@ -723,6 +947,22 @@ mod tests {
         let _ = adv.evaluate(&st, Role::Support5, true);
         assert!(!adv.active_spots.iter().any(|s| s.kind == WardKind::Sentry));
         assert!(adv.active_spots.iter().any(|s| s.kind == WardKind::Observer));
+
+        // Player ignores the remaining Observer marker for 31s -> marker disappears cleanly!
+        st.map.clock_time = 97;
+        assert!(adv.evaluate(&st, Role::Support5, true).is_none());
+        assert!(adv.active_spots.is_empty());
+
+        // Before 2 minutes (120s) have elapsed since 0:65 (at 2:30 = 150s), stays silent
+        st.map.clock_time = 150;
+        assert!(adv.evaluate(&st, Role::Support5, true).is_none());
+        assert!(adv.active_spots.is_empty());
+
+        // After 2 minutes (at 3:06 = 186s), reminds again!
+        st.map.clock_time = 186;
+        let reminder = adv.evaluate(&st, Role::Support5, true).expect("2-minute ward reminder");
+        assert!(reminder.title.contains("Observer Ward"));
+        assert!(!adv.active_spots.is_empty());
 
         // Carry gets no support/mid ward spots
         let carry_alert = adv.evaluate(&st, Role::Carry, true);
@@ -739,8 +979,8 @@ mod tests {
         let st = NormalizedGameState {
             map: GsiMap {
                 matchid: "w_stash".to_string(),
-                clock_time: -25,
-                game_state: "DOTA_GAMERULES_STATE_PRE_GAME".to_string(),
+                clock_time: 65,
+                game_state: "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string(),
                 ward_purchase_cooldown: 0,
                 ..Default::default()
             },
@@ -830,5 +1070,75 @@ mod tests {
         st_late_mid.map.clock_time = 1100; // 18:20
         assert!(adv_mid.evaluate_with_smart_context(&st_late_mid, Role::Mid, true, &[], &[]).is_none());
         assert!(adv_mid.active_spots.is_empty());
+    }
+
+    #[test]
+    fn support_laning_stays_on_lane_and_roaming_picks_nearest_ward() {
+        // 1. Radiant Pos 5 standing on Bot safelane at 3:20 -> ONLY Bot-lane wards, NEVER top river (0.37, 0.40)
+        let mut adv = WardAdvisor::default();
+        let st_bot = NormalizedGameState {
+            map: GsiMap {
+                matchid: "sup_pos_1".to_string(),
+                clock_time: 200,
+                game_state: "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string(),
+                ward_purchase_cooldown: 0,
+                ..Default::default()
+            },
+            player: GsiPlayer {
+                team_name: "radiant".to_string(),
+                ..Default::default()
+            },
+            hero: GsiHero {
+                alive: true,
+                xpos: 4900,
+                ypos: -5300, // u ≈ 0.80, v ≈ 0.82 (Radiant Bot safelane)
+                ..Default::default()
+            },
+            main_items: vec![(
+                "slot0".to_string(),
+                GsiItem {
+                    name: "item_ward_observer".to_string(),
+                    charges: 1,
+                    ..Default::default()
+                },
+            )],
+            ..Default::default()
+        };
+        let a_lane = adv
+            .evaluate_with_smart_context(&st_bot, Role::Support5, true, &[], &[])
+            .expect("Pos 5 on Bot lane should get Bot laning ward");
+        assert!(
+            a_lane.title.contains("бот") || a_lane.title.contains("лотос"),
+            "Unexpected cross-map ward for Bot laning Pos 5: {}",
+            a_lane.title
+        );
+        assert!(
+            adv.active_spots.iter().all(|s| s.u > 0.60 && s.v > 0.60),
+            "Bot Pos 5 laning spots wandered across map: {:?}",
+            adv.active_spots
+        );
+
+        // 2. Support roams near Top-Mid river (`u ≈ 0.38, v ≈ 0.40`) at 6:00 -> receives nearest river/mid cliff ward
+        let mut st_roam = st_bot;
+        st_roam.map.clock_time = 360;
+        st_roam.hero.xpos = -2000;
+        st_roam.hero.ypos = 1650; // u ≈ 0.38, v ≈ 0.40
+        let roam_uv = crate::vision::world_to_minimap_uv(st_roam.hero.xpos, st_roam.hero.ypos);
+        let a_roam = adv
+            .evaluate_with_smart_context(&st_roam, Role::Support5, true, &[], &[])
+            .expect("Roaming support should get nearby ward");
+        let obs = adv
+            .active_spots
+            .iter()
+            .find(|s| s.kind == WardKind::Observer)
+            .expect("Should highlight nearest observer");
+        let dist = (obs.u - roam_uv.0).hypot(obs.v - roam_uv.1);
+        assert!(
+            dist < 0.25,
+            "Roaming ward `{}` too far from player ({roam_uv:?}): spot=({}, {}), dist={dist}",
+            a_roam.title,
+            obs.u,
+            obs.v
+        );
     }
 }

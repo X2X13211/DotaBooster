@@ -45,8 +45,21 @@ struct WgcSessionState {
     last_any_frame_at: Instant,
 }
 
+impl Drop for WgcSessionState {
+    fn drop(&mut self) {
+        self.staging = None;
+        let _ = self._session.Close();
+        let _ = self.pool.Close();
+        unsafe {
+            self.d3d_context.ClearState();
+            self.d3d_context.Flush();
+        }
+    }
+}
+
 struct WgcManager {
     com_ready: bool,
+    border_blocked: bool,
     cooldown_until: Option<Instant>,
     session: Option<WgcSessionState>,
 }
@@ -55,6 +68,7 @@ thread_local! {
     static WGC_MANAGER: RefCell<WgcManager> = const {
         RefCell::new(WgcManager {
             com_ready: false,
+            border_blocked: false,
             cooldown_until: None,
             session: None,
         })
@@ -121,7 +135,19 @@ fn init_session_for_window(hwnd_raw: isize, vp_w: i32, vp_h: i32) -> windows::co
     )?;
     let session = pool.CreateCaptureSession(&item)?;
     let _ = session.SetIsCursorCaptureEnabled(false);
-    let _ = session.SetIsBorderRequired(false);
+    // Only use WGC if Windows allows disabling the yellow capture border cleanly (Windows 11+ / permitted policy).
+    // Calling StartCapture() when SetIsBorderRequired(false) fails or IsBorderRequired() stays true
+    // causes persistent yellow borders on the user's screen (e.g. Windows 10), so abort BEFORE StartCapture().
+    let border_disabled = session.SetIsBorderRequired(false).is_ok()
+        && !session.IsBorderRequired().unwrap_or(true);
+    if !border_disabled {
+        let _ = session.Close();
+        let _ = pool.Close();
+        return Err(windows::core::Error::new(
+            windows::Win32::Foundation::E_ACCESSDENIED,
+            "WGC yellow border cannot be disabled on this OS build",
+        ));
+    }
     session.StartCapture()?;
 
     Ok(WgcSessionState {
@@ -315,6 +341,17 @@ pub fn is_session_healthy(hwnd_raw: isize) -> bool {
     })
 }
 
+/// Explicitly closes any active WGC capture session & D3D11 staging resources
+/// (called on PostGame/Menu/alt-tab so DX11 swapchain teardown in Dota 2 is never held open).
+pub fn release_session() {
+    WGC_MANAGER.with(|cell| {
+        let mut mgr = cell.borrow_mut();
+        if mgr.session.take().is_some() {
+            mgr.cooldown_until = Some(Instant::now() + Duration::from_millis(900));
+        }
+    });
+}
+
 fn capture_dota_wgc_impl(
     hwnd_raw: isize,
     vp_w: i32,
@@ -328,6 +365,9 @@ fn capture_dota_wgc_impl(
 
     WGC_MANAGER.with(|cell| {
         let mut mgr = cell.borrow_mut();
+        if mgr.border_blocked {
+            return None;
+        }
         let now = Instant::now();
         if mgr.cooldown_until.map(|t| now < t).unwrap_or(false) {
             return None;
@@ -347,8 +387,12 @@ fn capture_dota_wgc_impl(
                     // Wait briefly once so the very first compositor frame arrives immediately.
                     std::thread::sleep(Duration::from_millis(24));
                 }
-                Err(_) => {
-                    mgr.cooldown_until = Some(now + Duration::from_secs(15));
+                Err(err) => {
+                    if err.code() == windows::Win32::Foundation::E_ACCESSDENIED {
+                        mgr.border_blocked = true;
+                    } else {
+                        mgr.cooldown_until = Some(now + Duration::from_secs(15));
+                    }
                     return None;
                 }
             }

@@ -178,6 +178,26 @@ struct LiveCoachCore {
     draft_matchups_warmed: Option<(String, Role)>,
 }
 
+fn format_talent_board_card(rec: Option<crate::coach::TalentRecommendation>) -> (String, String) {
+    let Some(tr) = rec else {
+        return (String::new(), String::new());
+    };
+    let check = if tr.already_picked { " ✓" } else { "" };
+    let title = if let Some(wr) = tr.best_wr {
+        format!("Тир {} · {}: {:.1}% WR{}", tr.tier, tr.best_side_label, wr, check)
+    } else {
+        format!("Тир {} · {} (реком.){}", tr.tier, tr.best_side_label, check)
+    };
+    let alt_label = if tr.is_left { "Прав" } else { "Лев" };
+    let best_short_lbl = if tr.is_left { "Лев" } else { "Прав" };
+    let cmp = match (tr.best_wr, tr.alt_wr) {
+        (Some(b), Some(a)) => format!("{best_short_lbl}: {b:.1}% vs {alt_label}: {a:.1}%"),
+        (Some(b), None) => format!("{best_short_lbl}: {b:.1}% WR (пики: {})", tr.best_picks),
+        _ => format!("Выбор по матчам: {best_short_lbl}"),
+    };
+    (title, format!("{} | {cmp}", tr.best_text))
+}
+
 impl LiveCoachCore {
     fn new(shared_gsi: Arc<SharedGsiState>, meta: Arc<MetaService>) -> Self {
         let init_voice = load_voice_prefs();
@@ -400,9 +420,21 @@ impl LiveCoachCore {
             }
         }
 
-        if self.alert_prefs.hero_alerts && state.phase() == MatchPhase::InProgress {
+        if self.alert_prefs.hero_alerts
+            && matches!(state.phase(), MatchPhase::PreGame | MatchPhase::InProgress)
+        {
+            let hkey = crate::meta::normalize_hero_key(&state.hero.name);
+            if let Some(ht_data) = crate::coach::hero_talent_db().get(&hkey) {
+                for sk in &ht_data.skills {
+                    let _ = self.meta.request_ability_icon(&sk.key);
+                }
+            }
             if let Some((skill_name, ability_key)) = self.skill_advisor.evaluate(state) {
-                let ab_icon = self.meta.request_ability_icon_sync(&ability_key);
+                let ab_icon = if ability_key.starts_with("__talent__:") {
+                    self.meta.request_hero_icon(&state.hero.name)
+                } else {
+                    self.meta.request_ability_icon(&ability_key)
+                };
                 self.overlay.show_skill_pill(&skill_name, ab_icon);
             }
         }
@@ -506,7 +538,7 @@ impl LiveCoachCore {
             });
             return;
         };
-        if !st.is_in_match() || st.phase() == MatchPhase::Drafting {
+        if !st.is_in_match() || matches!(st.phase(), MatchPhase::Drafting | MatchPhase::PostGame) {
             self.overlay.update_hud(OverlayHudSnapshot {
                 visible: false,
                 in_match: false,
@@ -665,6 +697,12 @@ impl LiveCoachCore {
 
             let hero_display = format_hero_name(&preview_st.hero.name);
             let (def_sk_name, def_sk_key) = hero_default_skill(&active_key);
+            if let Some(hero_entry) = crate::coach::heroes::find_catalog_hero(&active_key) {
+                self.meta.ensure_hero_talent_winrates(hero_entry.id, hero_entry.key);
+            }
+            let (preview_talent_title, preview_talent_detail) = format_talent_board_card(
+                crate::coach::hero_talent_recommendation(&active_key, 1, &[]),
+            );
             let is_drafting = state
                 .map(|st| st.phase() == MatchPhase::Drafting)
                 .unwrap_or(false);
@@ -679,6 +717,8 @@ impl LiveCoachCore {
                 advice_detail: String::new(),
                 skill_hint: format!("Начни с: {def_sk_name}"),
                 skill_icon: self.meta.request_ability_icon(def_sk_key),
+                talent_title: preview_talent_title,
+                talent_detail: preview_talent_detail,
                 build_stage_tag: preview_build
                     .as_ref()
                     .map(|b| b.stage.short_tag().to_string())
@@ -716,18 +756,49 @@ impl LiveCoachCore {
         };
 
         let (def_sk_name, def_sk_key) = hero_default_skill(&st.hero.name);
+        // Prewarm hero skill icons & live talent winrates cleanly so level-up pills and board cards stay instant.
+        let hero_key_norm = crate::meta::normalize_hero_key(&st.hero.name);
+        if let Some(hero_entry) = crate::coach::heroes::find_catalog_hero(&hero_key_norm) {
+            self.meta.ensure_hero_talent_winrates(hero_entry.id, hero_entry.key);
+        }
+        if let Some(ht_data) = crate::coach::hero_talent_db().get(&hero_key_norm) {
+            for sk in &ht_data.skills {
+                let _ = self.meta.request_ability_icon(&sk.key);
+            }
+        }
+        let fallback_rec = crate::coach::suggest_skill_from_db(st);
         let skill_hint = self
             .skill_advisor
             .current_recommendation
             .as_deref()
-            .map(|sk| format!("Прокачай: {sk}"))
+            .map(|sk| {
+                if sk.starts_with("Талант") {
+                    sk.to_string()
+                } else {
+                    format!("Прокачай: {sk}")
+                }
+            })
+            .or_else(|| fallback_rec.as_ref().map(|(lbl, _)| format!("Прокачай: {lbl}")))
             .unwrap_or_else(|| format!("Далее: {def_sk_name}"));
-        let skill_icon = self
+        let resolved_ab_key = self
             .skill_advisor
             .current_ability_key
             .as_deref()
-            .and_then(|k| self.meta.request_ability_icon(k))
+            .or_else(|| fallback_rec.as_ref().map(|(_, k)| k.as_str()));
+        let skill_icon = resolved_ab_key
+            .and_then(|k| {
+                if k.starts_with("__talent__:") {
+                    self.meta.request_hero_icon(&st.hero.name)
+                } else {
+                    self.meta.request_ability_icon(k)
+                }
+            })
             .or_else(|| self.meta.request_ability_icon(def_sk_key));
+        let (talent_title, talent_detail) = format_talent_board_card(
+            self.skill_advisor.current_talent.clone().or_else(|| {
+                crate::coach::hero_talent_recommendation(&st.hero.name, st.hero.level, &st.abilities)
+            }),
+        );
 
         let build_items = build
             .map(|b| {
@@ -756,10 +827,20 @@ impl LiveCoachCore {
 
         let tier = current_neutral_tier(st.map.clock_time);
         let neutral_title = format!("НЕЙТРАЛКА · ТИР {tier}");
+        let enh_suffix = st.neutral_enhancement.as_ref().map(|e| {
+            let clean = e.name.strip_prefix("item_enhancement_").unwrap_or(&e.name);
+            format!(" (+{})", format_item_name(clean))
+        });
         let neutral_detail = st
             .neutral_item
             .as_ref()
-            .map(|n| format!("Экипировано: {}", format_item_name(&n.name)))
+            .map(|n| {
+                format!(
+                    "Экипировано: {}{}",
+                    format_item_name(&n.name),
+                    enh_suffix.as_deref().unwrap_or("")
+                )
+            })
             .unwrap_or_else(|| format!("Свободный слот — скрафти тир {tier}"));
 
         let pace_summary = if s.pace.show_cs_benchmark {
@@ -815,6 +896,8 @@ impl LiveCoachCore {
             advice_detail: s.tip.detail.clone(),
             skill_hint,
             skill_icon,
+            talent_title,
+            talent_detail,
             build_stage_tag: build
                 .as_ref()
                 .map(|b| b.stage.short_tag().to_string())
@@ -1304,7 +1387,7 @@ impl LiveCoachCore {
             });
 
         if let Some(ref st) = current_state {
-            if st.is_in_match() {
+            if st.is_in_match() && st.phase() != MatchPhase::PostGame {
                 self.dispatch_live_alerts(st, live_build.as_ref(), &enemies_5v5);
             }
         }
@@ -3849,11 +3932,11 @@ impl DotaBusterApp {
                     let lotus_desc = if !policy.lotus {
                         "Автоматически отключено для мидера (лотосы на боковых линиях)"
                     } else {
-                        "Напоминание о созревании лотосов на краях линии (3:00+)"
+                        "Напоминание о созревании лотосов на краях линии (3:00–12:00)"
                     };
                     toggle_row(
                         ui,
-                        "Лотосы (каждые 3:00)",
+                        "Лотосы (3:00–12:00)",
                         lotus_desc,
                         &mut self.alert_prefs.lotus,
                     );
@@ -3871,7 +3954,7 @@ impl DotaBusterApp {
                     );
                     toggle_row(
                         ui,
-                        "Терзатель (15:00) и стаки (:53)",
+                        "Терзатель (15:00) и стаки (1:55, :53)",
                         "Напоминание за 30 секунд до Терзателя и окно стака для саппорта",
                         &mut self.alert_prefs.tormentor,
                     );
@@ -4010,7 +4093,7 @@ impl DotaBusterApp {
                         let rows = [
                             ("bottle_bounty", "Руны богатства", "0:00, далее каждые 4:00"),
                             ("bottle_water", "Руны воды", "2:00 и 4:00 (река)"),
-                            ("famango", "Пруды лотосов", "3:00, далее каждые 3:00"),
+                            ("famango", "Пруды лотосов", "3:00–12:00 (каждые 3:00)"),
                             ("bottle_doubledamage", "Руны усиления", "с 6:00 каждые 2:00"),
                             ("tome_of_knowledge", "Руна мудрости", "с 7:00 каждые 7:00"),
                             ("aghanims_shard", "Терзатель", "15:00"),
@@ -4594,11 +4677,13 @@ impl DotaBusterApp {
                             inv_chips.push((Some("tpscroll".to_string()), txt, None));
                         }
                         if let Some(ref neut) = st.neutral_item {
-                            inv_chips.push((
-                                Some(neut.name.clone()),
-                                format_item_name(&neut.name),
-                                None,
-                            ));
+                            let label = if let Some(ref enh) = st.neutral_enhancement {
+                                let clean = enh.name.strip_prefix("item_enhancement_").unwrap_or(&enh.name);
+                                format!("{} (+{})", format_item_name(&neut.name), format_item_name(clean))
+                            } else {
+                                format_item_name(&neut.name)
+                            };
+                            inv_chips.push((Some(neut.name.clone()), label, None));
                         }
                         render_item_chip_flow(
                             ui,

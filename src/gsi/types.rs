@@ -209,6 +209,7 @@ pub struct NormalizedGameState {
     pub stash_items: Vec<(String, GsiItem)>,
     pub tp_scroll: Option<GsiItem>,
     pub neutral_item: Option<GsiItem>,
+    pub neutral_enhancement: Option<GsiItem>,
     pub abilities: Vec<GsiAbility>,
     pub draft: NormalizedDraft,
     pub minimap_objects: Vec<GsiMinimapObject>,
@@ -254,7 +255,7 @@ impl NormalizedGameState {
         let map = raw.map.clone().unwrap_or_default();
         let (player, is_spectating) = extract_player(raw.player.as_ref());
         let hero = extract_hero(raw.hero.as_ref());
-        let (main_items, backpack_items, stash_items, tp_scroll, neutral_item) =
+        let (main_items, backpack_items, stash_items, tp_scroll, neutral_item, neutral_enhancement) =
             extract_items(raw.items.as_ref());
         let abilities = extract_abilities(raw.abilities.as_ref());
         let draft = extract_draft(raw.draft.as_ref(), &player.team_name);
@@ -276,6 +277,7 @@ impl NormalizedGameState {
             stash_items,
             tp_scroll,
             neutral_item,
+            neutral_enhancement,
             abilities,
             draft,
             minimap_objects,
@@ -440,15 +442,24 @@ fn extract_items(
     Vec<(String, GsiItem)>,
     Option<GsiItem>,
     Option<GsiItem>,
+    Option<GsiItem>,
 ) {
     let mut main_items = Vec::new();
     let mut backpack_items = Vec::new();
     let mut stash_items = Vec::new();
     let mut tp_scroll = None;
     let mut neutral_item = None;
+    let mut neutral_enhancement = None;
 
     let Some(v) = val else {
-        return (main_items, backpack_items, stash_items, tp_scroll, neutral_item);
+        return (
+            main_items,
+            backpack_items,
+            stash_items,
+            tp_scroll,
+            neutral_item,
+            neutral_enhancement,
+        );
     };
 
     let map: BTreeMap<String, serde_json::Value> =
@@ -470,11 +481,24 @@ fn extract_items(
         } else if slot.starts_with("teleport") {
             tp_scroll = Some(item);
         } else if slot.starts_with("neutral") {
-            neutral_item = Some(item);
+            let is_enhancement =
+                slot == "neutral1" || item.name.starts_with("item_enhancement_");
+            if is_enhancement {
+                neutral_enhancement = Some(item);
+            } else {
+                neutral_item = Some(item);
+            }
         }
     }
 
-    (main_items, backpack_items, stash_items, tp_scroll, neutral_item)
+    (
+        main_items,
+        backpack_items,
+        stash_items,
+        tp_scroll,
+        neutral_item,
+        neutral_enhancement,
+    )
 }
 
 fn extract_abilities(val: Option<&serde_json::Value>) -> Vec<GsiAbility> {
@@ -749,7 +773,30 @@ mod tests {
         assert_eq!(state.main_items.len(), 2);
         assert!(state.tp_scroll.is_some());
         assert!(state.neutral_item.is_none());
+        assert!(state.neutral_enhancement.is_none());
         assert!(state.has_item_containing("bfury"));
+    }
+
+    #[test]
+    fn keeps_neutral_artifact_separate_from_enhancement() {
+        let json = r#"{
+            "map": { "clock_time": 1850, "game_state": "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS" },
+            "items": {
+                "slot0": { "name": "item_power_treads" },
+                "neutral0": { "name": "item_dandelion_amulet", "item_level": 3, "passive": true },
+                "neutral1": { "name": "item_enhancement_quickened", "item_level": 3, "passive": true }
+            }
+        }"#;
+        let raw: GsiPayload = serde_json::from_str(json).expect("should parse 7.38+ neutral slots");
+        let state = NormalizedGameState::from_raw(&raw, 4, 1700000300);
+        assert_eq!(
+            state.neutral_item.as_ref().map(|i| i.name.as_str()),
+            Some("item_dandelion_amulet")
+        );
+        assert_eq!(
+            state.neutral_enhancement.as_ref().map(|i| i.name.as_str()),
+            Some("item_enhancement_quickened")
+        );
     }
 
     #[test]

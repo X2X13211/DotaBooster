@@ -4,26 +4,26 @@
 
 ---
 
-## Сводка по всем изменённым и добавленным файлам (101 файл)
+## Сводка по всем изменённым и добавленным файлам (102 файла)
 
 | Статус | Путь | Область |
 |---|---|---|
 | Изменён | [`Cargo.toml`](./Cargo.toml), [`Cargo.lock`](./Cargo.lock) | Фича `"jpeg"` в крейте `image = "0.25"` для загрузки JPEG-аватарок профиля |
-| Изменён | [`src/overlay/mod.rs`](./src/overlay/mod.rs) | Новый тематический верхний HUD (`548×68`), окно оверлея драфта `hwnd_draft` (`584×166`), увеличенное меню `hwnd_menu` (`304×54/132`), шейдинг градиентов/бликов `draw_themed_capsule`, адаптивные цвета тостов |
+| Добавлен | [`assets/hero_talents.json`](./assets/hero_talents.json) | База скиллов (`Q/W/E/D/R`), порядков прокачки и 4 тиров талантов (10/15/20/25) с русской локализацией для всех 128 героев и предзагруженными винрейтами OpenDota для 26 героев |
+| Изменён | [`src/overlay/mod.rs`](./src/overlay/mod.rs) | Новый тематический верхний HUD (`548×68`), окно оверлея драфта `hwnd_draft` (`584×166`), переработанное меню выбора роли в главном экране `hwnd_menu` (`356×62/158`, убран фон под логотипом `DB` и 3 кнопки справа, плавная 60-FPS анимация), расширенная пилюля скиллов (`436×38`, 12 сек), карточка талантов `ТАЛАНТ (МАКС. ВИНРЕЙТ)` в доске `CoachBoardData`, шейдинг градиентов/бликов `draw_themed_capsule`, адаптивные цвета тостов |
 | Изменён | [`src/ui/visuals.rs`](./src/ui/visuals.rs) | 5 цветовых тем `AppTheme` (`CrimsonDark`, `MidnightBlue`, `EmeraldGrove`, `VoidAmethyst`, `ImmortalGold`), структура `ThemePalette`, процедурные SDF-карточки героев `hero_card_backdrop_mesh`, `AvatarFrame`, `NickBadge`, `BannerBackground`, 7 иконок бокового меню `SidebarIcon`, единая кнопка `sidebar_nav_pill`, `HERO_POOL_TILE_H = 150.0` |
-| Изменён | [`src/ui/mod.rs`](./src/ui/mod.rs) | Тематизация приложения + селектор тем, вкладка «Аккаунт» + файловый пикер `GetOpenFileNameW`, блок «Ситуативные предметы», 1-секундное обновление панельки врагов, 1:1 синхронизация часов `synced_clock_now`, связка оверлея драфта `sync_draft_overlay` + `HeroPoolPrefs`, обновлённый `sync_in_game_hud` (`Q ×N`, HP/MP, портрет, следующий слот) и единый `collect_enemy_context` |
-| Изменён | [`src/coach/mod.rs`](./src/coach/mod.rs) | Однократное предупреждение о низком HP (`low_hp_warned`), расчёт остатка выстрелов/кастов Q и мана-регена (`HeroManaStatus`, `evaluate_hero_mana_status`, Viper `Poison Attack`), 3 тактических алерта `collect_tactical_vision_alerts` (мид до 6:00 `285..360`, вход саппорта в лес/тройку, смок для саппортов), расширение Pos-4 саппортов (`is_enemy_support_key`) |
-| Изменён | [`src/coach/build.rs`](./src/coach/build.rs) | Ситуативные предметы для 128 героев (`hero_situational_signature`), раздельные стартовые закупы по архетипам и ролям (приоритет `sig_start`, замена `ward_dispenser` на `ward_sentry`, резерв под Bottle для мидеров, сужение принудительного Stick в `adapt_starting_pack_for_enemies`), `hero_uses_bottle`, `hero_accepts_counter` |
-| Изменён | [`src/coach/draft.rs`](./src/coach/draft.rs) | Пул 15 героев на роль, процент соответствия `fit_pct`, `score_to_fit_pct`, оффлайн-бонусы меты `offline_meta_role_bonus`, функция `recommend_draft_overlay_picks` (минимум 5 героев + топ-5 меты при скрытых пиках в Bots/Turbo) |
-| Изменён | [`src/coach/wards.rs`](./src/coach/wards.rs) | Проверка `stash_items`, учёт союзных вардов `existing_friendly_wards_uv`, строгий коридор мида `is_strict_mid_spot`, умный анализ фланговых ганг-угроз `evaluate_with_smart_context`, лимит 16:00 для мида без варда в сумке |
-| Изменён | [`src/vision/mod.rs`](./src/vision/mod.rs) | 2-этапный ZNCC (`PreparedMinimapTmpl`), `accept_minimap_sighting_with_jump_guard`, `dead_topbar_enemies`, немедленная очистка MIA, `resolved_strip_slots`, `TrackedEnemySnapshot`, `tracked_enemy_snapshots_from_strip`, `visible_enemy_cluster_uvs`, автотесты производительности и синхронизации с панелькой |
-| Изменён | [`src/vision/wgc.rs`](./src/vision/wgc.rs) | `is_session_healthy`, `last_any_frame_at`, сокращение ROI/full таймаутов (`110/180 ms`), `cooldown_until = 500 ms` |
-| Изменён | [`src/gsi/types.rs`](./src/gsi/types.rs) | Парсинг `stash_items` и метка приёма `received_at: Option<Instant>` |
-| Изменён | [`src/gsi/server.rs`](./src/gsi/server.rs) | Опорная синхронизация секунд матча `clock_anchor`, `update_clock_anchor`, `synced_clock_now` |
-| Изменён | [`src/audio/mod.rs`](./src/audio/mod.rs) | Офлайн-озвучка (удалён Gemini API), голоса `Gryaznulka`/`Altushka`/`Anime`, `VoicePrefsCfg`, Verhelst–Roelands WSOLA + `play_wav_async`, 38×2 встроенных WAV + `water_*_nobottle.wav`, `resolve_embedded_clip` (`None` для динамики), WinRT `SpeechSynthesizer` (`Irina`/`Pavel`) через `SoundPlayer`, русская фонетика 128 героев в `format_tts_line` |
-| Изменён | [`src/steam/mod.rs`](./src/steam/mod.rs), [`src/meta/mod.rs`](./src/meta/mod.rs) | `#[allow(dead_code)]` для сборки с 0 warnings, форматирование `match_id` в `lookup_live_match_rosters` |
-| Изменён | [`README.md`](./README.md), [`AGENT_GUIDE.md`](./AGENT_GUIDE.md), [`CHANGES_NON_VISUAL.md`](./CHANGES_NON_VISUAL.md) | Актуальная документация архитектуры, тем, аккаунта, WSOLA-аудио и полного списка изменений |
-| Добавлен | [`CHANGES_DETAILED.md`](./CHANGES_DETAILED.md) | Данный подробный журнал всех изменений (включая визуал и микро-правки) |
+| Изменён | [`src/ui/mod.rs`](./src/ui/mod.rs) | Мгновенная прокачка скиллов с `PreGame` (фонтан) и на уровнях без блокировки потока (`request_ability_icon` + предзагрузка), карточка талантов с винрейтами (`format_talent_board_card`), ленивый запрос `ensure_hero_talent_winrates`, раздельный вывод нейтрального артефакта/чар, скрытие HUD в `PostGame`; тематизация + селектор тем, вкладка «Аккаунт» (`GetOpenFileNameW`), 1:1 часы `synced_clock_now`, оверлей драфта и `collect_enemy_context` |
+| Изменён | [`src/coach/mod.rs`](./src/coach/mod.rs) | Движок 128 героев и талантов (`hero_talent_db`, `hero_talent_recommendation`, `suggest_skill_from_db`, `register_live_talent_stats`, мгновенный `SkillAdvisor` с `PreGame` фонтаном и 10/15/20/25 талантами), стаки `:55/:53`, отключение лотосов с 15:00, чистая метка выкупа без «ОК», строгий триггер смока только при 3–4 врагах + изолированном коре (без `2-1-2`), однократный low-HP, счётчик кастов Q (Viper) и тактические алерты |
+| Изменён | [`src/coach/build.rs`](./src/coach/build.rs) | Понятный новичкам текст карточек угроз (без жаргона), ситуативные слоты 128 героев, разнообразные старты на 600з с резервом Bottle, `hero_uses_bottle`, `hero_accepts_counter` |
+| Изменён | [`src/coach/draft.rs`](./src/coach/draft.rs) | Пул 15 героев на роль, `fit_pct`, `offline_meta_role_bonus`, `recommend_draft_overlay_picks` (минимум 5 героев + топ-5 меты при скрытых пиках в Bots/Turbo) |
+| Изменён | [`src/coach/wards.rs`](./src/coach/wards.rs) | Запрет ранних/прегейм вардов до `InProgress && clock >= 55`, авто-снятие метки через 30 сек и интервал 2 мин (`120` сек), локационный выбор вардов для роуминга/лайнинга саппорта, `stash_items`, союзные варды, строгий мид-коридор и окно мид ХГ `55..=94` |
+| Изменён | [`src/vision/mod.rs`](./src/vision/mod.rs) | Освобождение WGC вне матча/при `PostGame`/`IsHungAppWindow` (`release_wgc_session`), `FALLBACK_CACHE` (`140ms`), 2-этапный ZNCC, `accept_minimap_sighting_with_jump_guard`, `dead_topbar_enemies`, 1с панелька и `tracked_enemy_snapshots_from_strip` |
+| Изменён | [`src/vision/wgc.rs`](./src/vision/wgc.rs) | Предпроверка запрета жёлтой рамки до `StartCapture()` (`border_blocked`), корректное закрытие в `Drop` и `release_session()`, `is_session_healthy` |
+| Изменён | [`src/gsi/types.rs`](./src/gsi/types.rs) | Раздельный разбор `neutral_item` (`neutral0`) и чар `neutral_enhancement` (`neutral1` / `item_enhancement_*`), парсинг `stash_items` и метка `received_at` |
+| Изменён | [`src/gsi/server.rs`](./src/gsi/server.rs) | Моментальный ответ `200 OK` до дискового дампа `maybe_dump_gsi_latest` и 1:1 синхронизация часов (`clock_anchor`, `synced_clock_now`) |
+| Изменён | [`src/steam/mod.rs`](./src/steam/mod.rs), [`src/meta/mod.rs`](./src/meta/mod.rs) | Отключение `"buildings" "0"` / `"couriers" "0"` в GSI-конфиге, неблокирующий кэшированный фетчер винрейтов талантов `MetaService::ensure_hero_talent_winrates`, `#[allow(dead_code)]` и `match_id` в `/api/live` |
+| Изменён | [`src/audio/mod.rs`](./src/audio/mod.rs) | Офлайн-озвучка (`Gryaznulka`/`Altushka`/`Anime`), WSOLA + `play_wav_async`, 38×2 встроенных WAV + `water_*_nobottle.wav`, WinRT `SpeechSynthesizer` (`Irina`/`Pavel`), произношение стаков `:55/:53` и 128 героев |
+| Изменён | [`README.md`](./README.md), [`AGENT_GUIDE.md`](./AGENT_GUIDE.md), [`CHANGES_NON_VISUAL.md`](./CHANGES_NON_VISUAL.md), [`CHANGES_DETAILED.md`](./CHANGES_DETAILED.md) | Актуальная документация архитектуры и полный перечень всех изменений в ветке |
 | Добавлено (6 шт.) | [`assets/badges/`](./assets/badges/) | `badge_aa.png`, `badge_axe.png`, `badge_rapier.png`, `badge_roshan.png`, `badge_void.png`, `badge_wk.png` |
 | Добавлено (76 шт.) | [`assets/voice/altushka/*.wav`](./assets/voice/altushka/), [`assets/voice/anime/*.wav`](./assets/voice/anime/) | Полный набор 38×2 WAV (`24 kHz`, 16-bit mono PCM), включая `water_soon_nobottle.wav` и `water_spawn_nobottle.wav` |
 
@@ -56,40 +56,35 @@
   - Показывается только на стадии выбора героев (`MatchPhase::Drafting` при ещё не зафиксированном `hero.name.is_empty()`), автоматически подавляя `hwnd_menu` пока открыт.
   - Верхняя тематическая капсула: логотип `db_avatar`, 5 кликабельных кнопок переключения роли (`HotkeyEvent::MenuSelectRole`) с анимацией наведения и бейдж режима (`Топ-5 мета (Боты/Турбо)` при скрытых врагах или число обнаруженных врагов).
   - 5 карточек героев (`#1`..`#5`): портрет, кликабельная звезда избранного (`HotkeyEvent::DraftToggleFavCard` с мгновенным сохранением в `HeroPoolPrefs`), цветной бейдж `fit_pct%`, пропорциональная шкала рейтинга внизу и нижняя строка причины рекомендации при наведении курсора.
-- **Меню главного экрана (`hwnd_menu`) и тосты**:
-  - Размеры меню обновлены до `304.0 × 54.0 / 132.0`, цветовая заливка полностью привязана к `AppTheme` (`set_theme`, `c32_rgba`, `lerp_rgba`, `mix_rgb3`).
-  - Прогон `embeds_and_draws_db_avatar_in_dock_hud_and_board` в `src/overlay/mod.rs` тестирует рендер `Menu`, `Toast`, нового `HUD` и `Draft` оверлеев во всех 5 темах `AppTheme::ALL`.
+- **Меню главного экрана (`hwnd_menu`) и доска тренера (`CoachBoardData`)**:
+  - Убрана прямоугольная подложка под логотипом `DB`, удалены 3 кнопки справа; оставлены логотип и увеличенный селектор роли (`MENU_W = 356.0`, `MENU_H_COLLAPSED = 62.0`, `MENU_H_EXPANDED = 158.0`) с плавной 60-FPS анимацией (`~16ms`) дышащего ореола, бликов и карточек ролей; цветовая заливка полностью привязана к `AppTheme`.
+  - Пилюля прокачки скиллов расширена до `436px` (`Duration::from_secs(12)`), а в колонке 1 доски тренера добавлена карточка `ТАЛАНТ (МАКС. ВИНРЕЙТ)` (`talent_title`, `talent_detail`).
+  - Прогон `embeds_and_draws_db_avatar_in_dock_hud_and_board` в `src/overlay/mod.rs` тестирует рендер `Menu`, `Toast`, `HUD` и `Draft` оверлеев во всех 5 темах `AppTheme::ALL`.
 
-### 3. Логика драфта, сборок, вардов и тактических уведомлений (`src/coach/*`)
-- **Драфтер и проценты (`src/coach/draft.rs`)**: `HERO_POOL` увеличен до 15 героев на роль; введено поле `fit_pct` (монотонное убывание `#1 >= #2 >= ...`), `recommend_draft_overlay_picks` гарантирует 5+ героев на любую роль и автоматически переходит на топ-5 метовых героев в **Bots / Turbo** (по OpenDota винрейту/популярности + `offline_meta_role_bonus`).
-- **Стартовые закупы и 5v5-сборка (`src/coach/build.rs`)**:
-  - Исправлено однообразие стартовых паков: приоритет у профильных `sig_start`, убран несуществующий стартовый `ward_dispenser` в пользу реальных `ward_sentry`, `clarity`, `enchanted_mango`, `flask`, `wind_lace`, `ring_of_protection`, `orb_of_venom`, `blight_stone`; оставлен резерв золота ~170–220з под `Bottle` для мидеров-темповиков; в `adapt_starting_pack_for_enemies` сужен список триггеров обязательного стартового `Magic Stick`.
-  - Фильтры `hero_uses_bottle` (убирает `Bottle` у Viper/Huskar/OD) и `hero_accepts_counter` (убирает `Silver Edge` у Viper/кастеров и против Axe/Ursa, `MKB` у кастеров, `Shiva` у ловкачей-керри); ситуативные слоты для 128 героев.
-- **Умный вардинг (`src/coach/wards.rs`)**:
-  - Учёт вардов в тайнике (`stash_items`) и союзных вардов в `GsiMinimapObject` (`existing_friendly_wards_uv`).
-  - Жёсткое ограничение мидовых спотов `is_strict_mid_spot` (`0.40..=0.60`, `|(u+v)-1.0| <= 0.14`) — отсутствие посторонних линий у Мида.
-  - Глубокий анализ `evaluate_with_smart_context(..., tracked_enemies)`: учёт MIA-стороны гангеров с панельки врагов (выбор верхнего или нижнего подхода мида), проверка невидимости, ночи и автоматическое прекращение лайновых советов мидеру после 16:00 без варда в сумке.
-- **Тактические уведомления и анти-спам (`src/coach/mod.rs`)**:
-  - `low_hp_warned` / `press_bkb_warned`: однократное срабатывание при HP ≤ 35% без повторов каждые 25с (сброс только при `>= 65%` или смерти).
-  - `evaluate_hero_mana_status`: точный расчёт оставшихся выстрелов 1-го скилла (для Viper `Poison Attack`: 18/20/22/24) и просьба докупить мана-реген (только для `Carry`/`Mid`).
-  - `collect_tactical_vision_alerts`:
-    1. **Мид до 6:00 (`285..360` сек, строго `clock < 360`)**: предупреждение по данным панельки врагов при пропадании саппорта/роамера ≥ 30с о возможном выходе на мид под руну (расширенный пул поз-4 + фоллбэк боковой линии).
-    2. **Вход вражеского саппорта в наш лес/тройку**: определение зон Radiant/Dire и предупреждение о возможном варде.
-    3. **Смок для саппортов**: определение скопления 3+ врагов на одном лайне (или 2+ с изолированным кором) и рекомендация цели под ганг в смоке.
+### 3. Логика драфта, сборок, вардов, прокачки скиллов, талантов и уведомлений (`src/coach/*`, `assets/hero_talents.json`)
+- **Мгновенная прокачка и таланты по всем 128 героям (`assets/hero_talents.json`, `src/coach/mod.rs`)**:
+  - Встроена база скиллов и талантов по всем 128 героям с русской локализацией и порядком прокачки; для 26 героев винрейты талантов вшиты из OpenDota, остальные добираются лениво через `MetaService::ensure_hero_talent_winrates` и кэшируются в `%LOCALAPPDATA%\DotaBooster\talents_cache`.
+  - `SkillAdvisor::evaluate` срабатывает с фонтана (`PreGame`) и на каждом новом уровне без задержек (`0ms`, асинхронные иконки `request_ability_icon`), а на уровнях `10 / 15 / 20 / 25` советует ветку с лучшим винрейтом.
+- **Исправления геймплейной логики после игрового теста**:
+  - Запрет любых вардов до `InProgress && clock >= 55`, авто-снятие метки через 30 сек и интервал напоминания 2 мин; привязка роуминг/лайнинг-вардов к координатам `player_uv` (`src/coach/wards.rs`).
+  - Смок-алерт саппорта строго при стяжке `>= 3` врагов и изолированном Мидере/Керри (`2-1-2` подавлено); первый стак на `:55`, последующие на `:53`; отключение лотосов с 15:00 (`clock >= 900`); удаление `"ОК"` из бейджа выкупа; понятные новичкам карточки угроз без жаргона.
+- **Драфтер, стартовые закупы и 5v5-сборка (`src/coach/draft.rs`, `src/coach/build.rs`)**:
+  - `HERO_POOL` на 15 героев на роль, `fit_pct`, `recommend_draft_overlay_picks` (5+ героев, топ-5 меты при скрытых пиках в Bots/Turbo); разнообразные стартовые закупы на 600з с резервом под Bottle, `hero_uses_bottle`, `hero_accepts_counter` и ситуативные слоты на 128 героев.
 
-### 4. Компьютерное зрение, GSI и голосовой движок (`src/vision/*`, `src/gsi/*`, `src/audio/mod.rs`, `src/ui/mod.rs`)
+### 4. Компьютерное зрение, GSI, Steam и голосовой движок (`src/vision/*`, `src/gsi/*`, `src/steam/mod.rs`, `src/audio/mod.rs`, `src/ui/mod.rs`)
+- **Стабильность захвата и отсутствие вылета Dota 2 после матча (`src/vision/wgc.rs`, `src/vision/mod.rs`, `src/gsi/server.rs`, `src/steam/mod.rs`)**:
+  - Предпроверка запрета жёлтой рамки захвата до `StartCapture()` (`SetIsBorderRequired(false)` + `IsBorderRequired() == false` -> `border_blocked`).
+  - Немедленное освобождение WGC-сессии (`release_wgc_session()`) вне матча / на `PostGame` / при свёрнутом или зависшем окне (`IsHungAppWindow`), корректный `Drop for WgcSessionState`, мгновенный `200 OK` в GSI до записи логов и отключение лишних секций `"buildings" "0"` / `"couriers" "0"` в GSI `.cfg`.
 - **CV и синхронизация панельки (`src/vision/mod.rs`, `wgc.rs`, `src/ui/mod.rs`)**:
-  - Кэшированный 2-этапный ZNCC (`PreparedMinimapTmpl`), сохранение живости WGC ROI-сессии (`is_session_healthy`), анти-телепорт фильтр (`accept_minimap_sighting_with_jump_guard`), фильтр мёртвых врагов (`dead_topbar_enemies`), мгновенное снятие меток пропажи при появлении и частота обновления 1 раз в секунду.
+  - Кэшированный 2-этапный ZNCC (`PreparedMinimapTmpl`), сохранение живости WGC ROI-сессии (`is_session_healthy`), анти-телепорт фильтр (`accept_minimap_sighting_with_jump_guard`), фильтр мёртвых врагов (`dead_topbar_enemies`), мгновенное снятие меток пропажи при появлении и частота обновления 1 раз в секунду, `FALLBACK_CACHE` (`140ms`).
   - Единый источник слотов `resolved_strip_slots` и `tracked_enemy_snapshots_from_strip`: уведомления используют строго тот же статус видимости/MIA, что и панелька врагов над миникартой.
-- **1:1 часы в GSI (`src/gsi/types.rs`, `server.rs`)**: `received_at`, `stash_items`, `clock_anchor`, `update_clock_anchor` (-45ms), `synced_clock_now`.
+- **1:1 часы и раздельные нейтралки в GSI (`src/gsi/types.rs`, `server.rs`)**: `received_at`, `stash_items`, `neutral_item` (`neutral0`) vs `neutral_enhancement` (`neutral1` / `item_enhancement_*`), `clock_anchor`, `update_clock_anchor` (-45ms), `synced_clock_now`.
 - **Аудио и диктор (`src/audio/mod.rs`, `assets/voice/*`)**:
   - 38×2 встроенных 24kHz PCM WAV-клипа (`anime` + `altushka`), включая 4 клипа без упоминания Bottle для рун воды (`water_{soon,spawn}_nobottle.wav`).
-  - Классический Verhelst–Roelands WSOLA + `play_wav_async`/`stop_wav_playback`.
-  - Для всех новых динамических реплик (имя вражеского героя, точное число выстрелов/кастов Q, лес/тройка, смок-цель) `resolve_embedded_clip` возвращает `None`, направляя текст в обновлённый движок **WinRT `SpeechSynthesizer`** (`Microsoft Irina` для `Anime`/`Altushka` с разными `SpeakingRate`/`AudioPitch`, `Microsoft Pavel` для `Gryaznulka`), а `format_tts_line` транслитерирует в естественную русскую фонетику всех 128 героев Dota 2.
+  - Классический Verhelst–Roelands WSOLA + `play_wav_async`/`stop_wav_playback`; озвучивание `:55` и `:53` в `format_tts_line`, полная фонетика 128 героев и передача динамических реплик в **WinRT `SpeechSynthesizer`** (`Microsoft Irina` / `Microsoft Pavel`).
 
 ---
 
 ## Итоговая проверка и релизная сборка
-- `cargo test --release --bin dotabuster -- --nocapture`: **58 passed; 0 failed; 1 ignored** (`meta::tests::live_winhttp_fetches_opendota`), **0 предупреждений Rust**.
-- `BENCH_RELEASE`: `5x_match_minimap=102.01ms wards(0)=0.31ms discover=0.46ms`.
-- `cargo build --release --bin dotabuster` → собран и запущен `target\release\DotaBooster.exe`.
+- `cargo test --release --bin dotabuster`: **63 passed; 0 failed; 1 ignored** (`meta::tests::live_winhttp_fetches_opendota`), 0 новых предупреждений Rust.
+- `cargo build --release --bin dotabuster` → собран `target\release\dotabuster.exe` / `target\release\DotaBooster.exe`.

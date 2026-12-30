@@ -888,6 +888,8 @@ impl VisionTracker {
             .retain(|c| now.duration_since(c.last_seen) < Duration::from_secs(2));
 
         let Some(st) = state else {
+            #[cfg(all(windows, not(test)))]
+            win32_capture::release_wgc_session();
             return;
         };
 
@@ -895,8 +897,15 @@ impl VisionTracker {
         if !matches!(
             phase,
             MatchPhase::Drafting | MatchPhase::PreGame | MatchPhase::InProgress
-        ) {
-            return;
+        ) || st.is_simulated
+        {
+            #[cfg(all(windows, not(test)))]
+            win32_capture::release_wgc_session();
+            if st.is_simulated {
+                // Keep simulated match tracking active below only for in-match simulation.
+            } else {
+                return;
+            }
         }
 
         let my_hero_norm = normalize_hero_key(&st.hero.name);
@@ -4864,8 +4873,10 @@ fn downsample_masked_icon(icon: &DecodedIcon, dst_w: usize, dst_h: usize) -> Vec
 #[cfg(windows)]
 mod win32_capture {
     use super::CapturedRgba;
+    use std::cell::RefCell;
     use std::ffi::c_void;
     use std::ptr::null_mut;
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::{
         BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
@@ -4875,9 +4886,21 @@ mod win32_capture {
     use windows_sys::Win32::Storage::Xps::PrintWindow;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetClientRect, GetForegroundWindow, GetWindowRect, IsIconic, IsWindowVisible,
-        PW_RENDERFULLCONTENT,
+        FindWindowW, GetClientRect, GetForegroundWindow, GetWindowRect, IsHungAppWindow,
+        IsIconic, IsWindowVisible, PW_RENDERFULLCONTENT,
     };
+
+    thread_local! {
+        static FALLBACK_CACHE: RefCell<Option<(isize, i32, i32, CapturedRgba, &'static str, Instant)>> =
+            const { RefCell::new(None) };
+    }
+
+    pub fn release_wgc_session() {
+        super::wgc::release_session();
+        FALLBACK_CACHE.with(|c| {
+            *c.borrow_mut() = None;
+        });
+    }
 
     pub fn is_tab_key_down() -> bool {
         unsafe { (GetAsyncKeyState(0x09) as u16 & 0x8000) != 0 }
@@ -4892,9 +4915,11 @@ mod win32_capture {
                 hwnd = FindWindowW(std::ptr::null(), title_dota.as_ptr());
             }
             if hwnd.is_null() || IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+                release_wgc_session();
                 return None;
             }
-            if GetForegroundWindow() != hwnd {
+            if GetForegroundWindow() != hwnd || IsHungAppWindow(hwnd) != 0 {
+                release_wgc_session();
                 return None;
             }
             let mut crc: RECT = std::mem::zeroed();
@@ -4958,6 +4983,21 @@ mod win32_capture {
         }
         if super::wgc::is_session_healthy(hwnd as isize) {
             return None;
+        }
+        if let Some(hit) = FALLBACK_CACHE.with(|c| {
+            let b = c.borrow();
+            if let Some((ch, cw, chh, ref frame, method, ts)) = *b {
+                if ch == hwnd as isize
+                    && cw == w
+                    && chh == h
+                    && ts.elapsed() <= Duration::from_millis(140)
+                {
+                    return Some((frame.clone(), method));
+                }
+            }
+            None
+        }) {
+            return Some(hit);
         }
         unsafe {
             let screen_dc = GetDC(null_mut());
@@ -5048,14 +5088,15 @@ mod win32_capture {
                 chunk.swap(0, 2);
                 chunk[3] = 255;
             }
-            Some((
-                CapturedRgba {
-                    w: w as usize,
-                    h: h as usize,
-                    rgba: bgra,
-                },
-                method,
-            ))
+            let frame = CapturedRgba {
+                w: w as usize,
+                h: h as usize,
+                rgba: bgra,
+            };
+            FALLBACK_CACHE.with(|c| {
+                *c.borrow_mut() = Some((hwnd as isize, w, h, frame.clone(), method, Instant::now()));
+            });
+            Some((frame, method))
         }
     }
 

@@ -303,6 +303,8 @@ pub struct CoachBoardData {
     pub advice_detail: String,
     pub skill_hint: String,
     pub skill_icon: Option<Arc<DecodedIcon>>,
+    pub talent_title: String,
+    pub talent_detail: String,
     pub build_stage_tag: String,
     pub build_items: Vec<BoardBuildItem>,
     pub neutral_title: String,
@@ -407,10 +409,15 @@ impl OverlayController {
     }
 
     pub fn show_skill_pill(&self, skill_name: &str, icon: Option<Arc<DecodedIcon>>) {
+        let label = if skill_name.starts_with("Талант") || skill_name.starts_with("Прокачай:") {
+            skill_name.to_string()
+        } else {
+            format!("Прокачай: {skill_name}")
+        };
         let _ = self.tx.send(OverlayCmd::ShowSkillPill(
-            format!("Прокачай: {skill_name}"),
+            label,
             icon,
-            Duration::from_secs(8),
+            Duration::from_secs(12),
         ));
     }
 
@@ -519,14 +526,14 @@ mod win32_overlay {
     };
 
     const LOGICAL_W: f32 = 548.0;
-    const BOARD_W: f32 = 860.0;
-    const BOARD_H: f32 = 340.0;
+    const BOARD_W: f32 = 940.0;
+    const BOARD_H: f32 = 344.0;
     const BUILD_W: f32 = 382.0;
     const DOCK_W: f32 = 42.0;
     const DOCK_H: f32 = 118.0;
-    const MENU_W: f32 = 304.0;
-    const MENU_H_COLLAPSED: f32 = 54.0;
-    const MENU_H_EXPANDED: f32 = 132.0;
+    const MENU_W: f32 = 356.0;
+    const MENU_H_COLLAPSED: f32 = 62.0;
+    const MENU_H_EXPANDED: f32 = 158.0;
     const DRAFT_W: f32 = 584.0;
     const DRAFT_H: f32 = 166.0;
     const HOTKEY_ROSHAN_ID: i32 = 1;
@@ -549,6 +556,7 @@ mod win32_overlay {
     }
 
     #[derive(Clone, Copy)]
+    #[allow(dead_code)]
     enum MenuClick {
         SelectRole(Role),
         OpenApp,
@@ -1642,57 +1650,52 @@ mod win32_overlay {
                     }
 
                     let exp_target = if menu_expanded { 1.0 } else { 0.0 };
-                    let exp_step = (dt * 7.8).min(1.0);
+                    let exp_step = (dt * 10.5).min(1.0);
                     let prev_exp = menu_expand_anim;
                     menu_expand_anim += (exp_target - menu_expand_anim) * exp_step;
-                    if (exp_target - menu_expand_anim).abs() < 0.005 {
+                    if (exp_target - menu_expand_anim).abs() < 0.003 {
                         menu_expand_anim = exp_target;
                     }
-                    if (menu_expand_anim - prev_exp).abs() > 0.001 {
+                    if (menu_expand_anim - prev_exp).abs() > 0.0005 {
                         menu_dirty = true;
-                        menu_animating = true;
                     }
 
                     let hover_slot: Option<usize> = match menu_hovered {
-                        0..=3 => Some(menu_hovered as usize),
+                        0 => Some(0),
                         10..=13 => Some((menu_hovered - 6) as usize),
                         _ => None,
                     };
-                    let hov_step = (dt * 12.0).min(1.0);
+                    let hov_step = (dt * 14.0).min(1.0);
                     for (idx, h) in menu_hover_anims.iter_mut().enumerate() {
                         let tgt = if hover_slot == Some(idx) { 1.0 } else { 0.0 };
                         let prev_h = *h;
                         *h += (tgt - *h) * hov_step;
-                        if (tgt - *h).abs() < 0.005 {
+                        if (tgt - *h).abs() < 0.003 {
                             *h = tgt;
                         }
-                        if (*h - prev_h).abs() > 0.001 {
+                        if (*h - prev_h).abs() > 0.0005 {
                             menu_dirty = true;
-                            menu_animating = true;
                         }
                     }
 
                     if let Some(flash_t) = menu_role_flash_at {
-                        menu_animating = true;
                         menu_dirty = true;
-                        if flash_t.elapsed().as_secs_f32() >= 0.48 {
+                        if flash_t.elapsed().as_secs_f32() >= 0.56 {
                             menu_role_flash_at = None;
                         }
                     }
 
                     let anim_secs = menu_anim_started.elapsed().as_secs_f32();
-                    if anim_secs < 0.28 {
-                        menu_animating = true;
-                        menu_dirty = true;
-                    }
-                    let open_ease = ease_out_cubic((anim_secs / 0.24).clamp(0.0, 1.0));
+                    menu_animating = true;
+                    let open_ease = ease_out_cubic((anim_secs / 0.28).clamp(0.0, 1.0));
                     let role_flash = menu_role_flash_at
-                        .map(|t| (1.0 - (t.elapsed().as_secs_f32() / 0.48)).clamp(0.0, 1.0))
+                        .map(|t| (1.0 - (t.elapsed().as_secs_f32() / 0.56)).clamp(0.0, 1.0))
                         .unwrap_or(0.0);
 
                     let need_topmost =
                         !menu_shown || last_menu_topmost.elapsed() >= Duration::from_secs(2);
-                    let pulse_due = last_menu_pulse_redraw.elapsed() >= Duration::from_millis(140);
+                    // Smooth 60 FPS animation loop when main menu role bar is visible.
+                    let pulse_due = last_menu_pulse_redraw.elapsed() >= Duration::from_millis(16);
                     if menu_dirty || need_topmost || pulse_due {
                         menu_dirty = false;
                         last_menu_pulse_redraw = Instant::now();
@@ -1718,8 +1721,8 @@ mod win32_overlay {
                             menu_data.theme.colors(),
                         );
                         let mx = vp.0 + (vp.2 - mw) / 2;
-                        let base_y = vp.1 + ((54.0 * (vp.3 as f32 / 1080.0).max(0.5)).round() as i32);
-                        let slide_y = ((1.0 - open_ease) * (-8.0 * mscale)).round() as i32;
+                        let base_y = vp.1 + ((48.0 * (vp.3 as f32 / 1080.0).max(0.5)).round() as i32);
+                        let slide_y = ((1.0 - open_ease) * (-12.0 * mscale)).round() as i32;
                         let my = base_y + slide_y;
                         let alpha = (255.0 * open_ease).round().clamp(0.0, 255.0) as u8;
                         present_layered(hwnd_menu, &mcanvas, mx, my, alpha, !menu_shown, need_topmost);
@@ -1860,9 +1863,9 @@ mod win32_overlay {
             }
 
             let sleep_ms = if toast_or_skill_active || menu_animating || draft_animating {
-                20
+                15
             } else {
-                28
+                26
             };
             std::thread::sleep(Duration::from_millis(sleep_ms));
         }
@@ -2407,24 +2410,13 @@ mod win32_overlay {
     fn menu_hit_id(x_px: f32, y_px: f32, scale: f32, expanded: bool) -> i32 {
         let lx = x_px / scale.max(0.5);
         let ly = y_px / scale.max(0.5);
-        if (7.0..=45.0).contains(&ly) {
-            if (50.0..=168.0).contains(&lx) {
-                return 0;
-            }
-            if (176.0..=208.0).contains(&lx) {
-                return 1;
-            }
-            if (213.0..=245.0).contains(&lx) {
-                return 2;
-            }
-            if (250.0..=282.0).contains(&lx) {
-                return 3;
-            }
+        if (6.0..=56.0).contains(&ly) && (12.0..=344.0).contains(&lx) {
+            return 0;
         }
-        if expanded && (52.0..=128.0).contains(&ly) {
+        if expanded && (58.0..=152.0).contains(&ly) {
             for i in 0..4 {
-                let x0 = 14.0 + i as f32 * 71.0;
-                if (x0..=(x0 + 62.0)).contains(&lx) {
+                let x0 = 16.0 + i as f32 * 83.0;
+                if (x0..=(x0 + 76.0)).contains(&lx) {
                     return 10 + i as i32;
                 }
             }
@@ -2501,26 +2493,27 @@ mod win32_overlay {
         pal: &ThemePalette,
     ) {
         let pill_x = 8.0 * scale;
-        let pill_y = 4.0 * scale;
-        let pill_w = 288.0 * scale;
-        let pill_h = 44.0 * scale;
-        let pill_r = 22.0 * scale;
+        let pill_y = 6.0 * scale;
+        let pill_w = 340.0 * scale;
+        let pill_h = 50.0 * scale;
+        let pill_r = 25.0 * scale;
         let cy = pill_y + pill_h * 0.5;
 
-        // Animated specular sweep phase (0..1) every 3.4s along the top glass rim.
-        let shimmer_u = ((anim_secs / 3.4) % 1.0).clamp(0.0, 1.0);
-        let shimmer_cx = pill_x + 24.0 * scale + (pill_w - 48.0 * scale) * shimmer_u;
-        let shimmer_alpha = (1.0 - ((shimmer_u - 0.5).abs() * 2.0).powf(1.6)).clamp(0.0, 1.0);
+        // Smooth continuous orbital specular sweep + subtle theme breath
+        let shimmer_u = ((anim_secs / 2.8) % 1.0).clamp(0.0, 1.0);
+        let shimmer_cx = pill_x + 28.0 * scale + (pill_w - 56.0 * scale) * shimmer_u;
+        let shimmer_alpha = (1.0 - ((shimmer_u - 0.5).abs() * 2.0).powf(1.5)).clamp(0.0, 1.0);
+        let breath = (anim_secs * 2.2).sin() * 0.5 + 0.5;
 
-        let top_fill = lerp_rgba(c32_rgba(pal.card_hero, 245), c32_rgba(pal.card, 245), 0.28);
-        let bot_fill = c32_rgba(pal.sidebar_bg, 248);
+        let top_fill = lerp_rgba(c32_rgba(pal.card_hero, 246), c32_rgba(pal.card, 246), 0.30);
+        let bot_fill = c32_rgba(pal.sidebar_bg, 250);
         let border_col = lerp_rgba(
             c32_rgba(pal.border, 236),
-            c32_rgba(pal.border_accent, 244),
-            0.55 + 0.30 * expand_t,
+            c32_rgba(pal.border_accent, 250),
+            0.55 + 0.25 * expand_t + 0.15 * breath,
         );
-        let accent_glow = c32_rgba(pal.accent, 32);
-        let shimmer_col = lerp_rgba(c32_rgba(pal.accent_hover, 180), [255, 255, 255, 210], 0.45);
+        let accent_glow = c32_rgba(pal.accent, (30.0 + 18.0 * breath).round() as u8);
+        let shimmer_col = lerp_rgba(c32_rgba(pal.accent_hover, 200), [255, 255, 255, 225], 0.5);
 
         c.draw_themed_capsule(
             pill_x,
@@ -2538,147 +2531,138 @@ mod win32_overlay {
             scale,
         );
 
-        // DB Avatar + soft theme frame + radar pulse on live GSI dot
-        let av_x = pill_x + 11.0 * scale;
-        let av_y = cy - 13.5 * scale;
-        let av_sz = 27.0 * scale;
-        c.fill_rounded_rect(
-            av_x - 1.5 * scale,
-            av_y - 1.5 * scale,
-            av_sz + 3.0 * scale,
-            av_sz + 3.0 * scale,
-            7.5 * scale,
-            c32_rgba(pal.accent, 52),
-        );
+        // Crisp DB Hex Crest with NO square backdrop behind its transparent corners
+        let av_x = pill_x + 14.0 * scale;
+        let av_sz = 36.0 * scale;
+        let av_y = cy - av_sz * 0.5;
+        let logo_scale = 1.0 + 0.03 * (anim_secs * 2.6).sin() + 0.07 * role_flash;
+        let draw_sz = av_sz * logo_scale;
+        let draw_x = av_x + (av_sz - draw_sz) * 0.5;
+        let draw_y = av_y + (av_sz - draw_sz) * 0.5;
         if let Some(av) = db_avatar {
-            c.blit_icon_rounded(av_x, av_y, av_sz, av_sz, 6.5 * scale, av, 1.0);
+            c.blit_icon_rounded(draw_x, draw_y, draw_sz, draw_sz, 0.0, av, 1.0);
         } else {
-            c.fill_rounded_rect(av_x, av_y, av_sz, av_sz, 6.5 * scale, c32_rgba(pal.accent, 235));
+            c.fill_circle(
+                av_x + av_sz * 0.5,
+                cy,
+                av_sz * 0.45,
+                c32_rgba(pal.accent, 235),
+            );
         }
 
-        // Expanding radar pulse ring around GSI live dot
-        let dot_x = av_x + av_sz - 1.5 * scale;
-        let dot_y = av_y + av_sz - 1.5 * scale;
-        let pulse_phase = (anim_secs * 0.65) % 1.0;
-        let pulse_r = (3.4 + pulse_phase * 5.2) * scale;
-        let pulse_a = ((1.0 - pulse_phase).powf(1.8) * 145.0).round() as u8;
+        // Expanding radar pulse ring around GSI live dot docked neatly at lower-right of hex logo
+        let dot_x = av_x + av_sz - 2.0 * scale;
+        let dot_y = av_y + av_sz - 3.0 * scale;
+        let pulse_phase = (anim_secs * 0.78) % 1.0;
+        let pulse_r = (3.8 + pulse_phase * 6.4) * scale;
+        let pulse_a = ((1.0 - pulse_phase).powf(1.6) * 165.0).round() as u8;
         if pulse_a > 4 {
             c.stroke_circle(
                 dot_x,
                 dot_y,
                 pulse_r,
-                1.1 * scale,
+                1.2 * scale,
                 [live_dot[0], live_dot[1], live_dot[2], pulse_a],
             );
         }
-        c.fill_circle(dot_x, dot_y, 4.1 * scale, bot_fill);
-        c.fill_circle(dot_x, dot_y, 3.0 * scale, live_dot);
+        c.fill_circle(dot_x, dot_y, 4.4 * scale, bot_fill);
+        c.fill_circle(dot_x, dot_y, 3.2 * scale, live_dot);
 
-        // Active Role Pill (id = 0) with theme gradient, accent border, flash ripple & animated chevron
+        // Large Interactive Role Selector Pill (`Logo + Role Selector` only, no extra right buttons!)
         let r_hov = hover_anims[0].max(if expanded { 0.45 } else { 0.0 });
-        let rpill_x = 52.0 * scale;
-        let rpill_y = pill_y + 6.0 * scale;
-        let rpill_w = 114.0 * scale;
-        let rpill_h = 32.0 * scale;
-        let r_top = lerp_rgba(c32_rgba(pal.card_alt, 248), c32_rgba(pal.toggle_on_bg, 250), r_hov);
+        let rpill_x = 68.0 * scale;
+        let rpill_y = pill_y + 5.5 * scale;
+        let rpill_w = 266.0 * scale;
+        let rpill_h = 39.0 * scale;
+        let r_top = lerp_rgba(
+            c32_rgba(pal.card_alt, 248),
+            c32_rgba(pal.toggle_on_bg, 252),
+            r_hov + 0.10 * breath,
+        );
         let r_bot = lerp_rgba(c32_rgba(pal.pill_bg, 250), c32_rgba(pal.pill_hover, 252), r_hov);
-        c.fill_rounded_rect_grad_v(rpill_x, rpill_y, rpill_w, rpill_h, 16.0 * scale, r_top, r_bot);
+        c.fill_rounded_rect_grad_v(rpill_x, rpill_y, rpill_w, rpill_h, 19.5 * scale, r_top, r_bot);
         let r_border = lerp_rgba(
             c32_rgba(pal.pill_border, 235),
-            c32_rgba(pal.accent, 250),
-            (0.45 * r_hov + role_flash * 0.9).clamp(0.0, 1.0),
+            c32_rgba(pal.accent, 255),
+            (0.42 + 0.35 * r_hov + role_flash * 0.9).clamp(0.0, 1.0),
         );
-        c.stroke_rounded_rect(rpill_x, rpill_y, rpill_w, rpill_h, 16.0 * scale, 1.15 * scale, r_border);
+        c.stroke_rounded_rect(rpill_x, rpill_y, rpill_w, rpill_h, 19.5 * scale, 1.2 * scale, r_border);
 
         if role_flash > 0.02 {
-            let fa = (role_flash * 90.0).round() as u8;
+            let fa = (role_flash * 95.0).round() as u8;
             c.fill_rounded_rect(
                 rpill_x,
                 rpill_y,
                 rpill_w,
                 rpill_h,
-                16.0 * scale,
+                19.5 * scale,
                 c32_rgba(pal.accent_hover, fa),
             );
         }
 
-        let icon_fg = lerp_rgba(c32_rgba(pal.text, 255), c32_rgba(pal.accent_hover, 255), 0.35 + 0.40 * r_hov);
-        draw_canvas_role_icon(c, role, rpill_x + 17.5 * scale, cy, scale, icon_fg, r_bot);
+        // Subtle role icon badge inside selector
+        let r_icon_cx = rpill_x + 23.0 * scale;
+        c.fill_circle(
+            r_icon_cx,
+            cy,
+            13.5 * scale,
+            c32_rgba(pal.accent, (36.0 + 30.0 * breath + 40.0 * r_hov).round() as u8),
+        );
+        let icon_fg = lerp_rgba(c32_rgba(pal.text, 255), c32_rgba(pal.accent_hover, 255), 0.30 + 0.45 * r_hov);
+        draw_canvas_role_icon(c, role, r_icon_cx, cy, 1.15 * scale, icon_fg, r_bot);
+
+        c.draw_text_clipped(
+            fonts.regular(),
+            "Роль:",
+            rpill_x + 45.0 * scale,
+            cy,
+            13.0 * scale,
+            c32_rgba(pal.muted, 240),
+            44.0 * scale,
+        );
         c.draw_text_clipped(
             fonts.bold(),
             role.label(),
-            rpill_x + 31.5 * scale,
+            rpill_x + 88.0 * scale,
             cy,
-            13.0 * scale,
+            15.5 * scale,
             c32_rgba(pal.text, 255),
-            62.0 * scale,
+            140.0 * scale,
         );
 
-        // Rotating chevron indicator (`v` when collapsed -> `^` when expanded)
-        let chev_x = rpill_x + rpill_w - 13.5 * scale;
-        let chev_dir = 1.0 - 2.0 * expand_t; // +1 down, -1 up
-        let chev_col = lerp_rgba(c32_rgba(pal.muted, 230), c32_rgba(pal.accent_hover, 255), r_hov.max(expand_t * 0.7));
+        // Smooth rotating chevron indicator (`v` when collapsed -> `^` when expanded)
+        let chev_x = rpill_x + rpill_w - 20.0 * scale;
+        let chev_dir = 1.0 - 2.0 * expand_t;
+        let chev_col = lerp_rgba(
+            c32_rgba(pal.muted, 235),
+            c32_rgba(pal.accent_hover, 255),
+            r_hov.max(expand_t * 0.75),
+        );
         c.draw_line_thick(
-            chev_x - 3.4 * scale,
-            cy - 1.5 * scale * chev_dir,
+            chev_x - 4.4 * scale,
+            cy - 2.0 * scale * chev_dir,
             chev_x,
-            cy + 2.0 * scale * chev_dir,
-            1.35 * scale,
+            cy + 2.4 * scale * chev_dir,
+            1.5 * scale,
             chev_col,
         );
         c.draw_line_thick(
             chev_x,
-            cy + 2.0 * scale * chev_dir,
-            chev_x + 3.4 * scale,
-            cy - 1.5 * scale * chev_dir,
-            1.35 * scale,
+            cy + 2.4 * scale * chev_dir,
+            chev_x + 4.4 * scale,
+            cy - 2.0 * scale * chev_dir,
+            1.5 * scale,
             chev_col,
         );
 
-        // 3 Action Buttons (id = 1..=3)
-        let btn_centers = [(1usize, 192.0_f32), (2usize, 229.0_f32), (3usize, 266.0_f32)];
-        for (bid, bx_log) in btn_centers {
-            let h = hover_anims[bid];
-            let bx = bx_log * scale;
-            let br = (15.0 + 1.0 * h) * scale;
-            let bg = lerp_rgba(c32_rgba(pal.pill_bg, 248), c32_rgba(pal.toggle_on_bg, 252), h);
-            let ring = lerp_rgba(c32_rgba(pal.pill_border, 215), c32_rgba(pal.accent, 250), h);
-            if h > 0.05 {
-                c.fill_circle(bx, cy, br + 2.0 * scale, c32_rgba(pal.accent, (36.0 * h) as u8));
-            }
-            c.fill_circle(bx, cy, br, bg);
-            c.stroke_circle(bx, cy, br, (1.0 + 0.35 * h) * scale, ring);
-
-            let fg = lerp_rgba(c32_rgba(pal.text, 245), c32_rgba(pal.accent_hover, 255), h * 0.55);
-            match bid {
-                1 => {
-                    c.stroke_circle(bx - 2.0 * scale, cy - 2.2 * scale, 2.5 * scale, 1.15 * scale, fg);
-                    c.draw_line_thick(bx - 5.2 * scale, cy + 4.4 * scale, bx + 1.2 * scale, cy + 4.4 * scale, 1.05 * scale, fg);
-                    c.stroke_circle(bx + 3.2 * scale, cy - 2.6 * scale, 2.0 * scale, 1.05 * scale, fg);
-                }
-                2 => {
-                    c.fill_rounded_rect(bx - 6.0 * scale, cy - 3.6 * scale, 12.0 * scale, 7.2 * scale, 3.0 * scale, fg);
-                    c.draw_line_thick(bx - 3.6 * scale, cy, bx - 1.2 * scale, cy, 0.95 * scale, bg);
-                    c.draw_line_thick(bx - 2.4 * scale, cy - 1.2 * scale, bx - 2.4 * scale, cy + 1.2 * scale, 0.95 * scale, bg);
-                    c.fill_circle(bx + 2.8 * scale, cy - 0.6 * scale, 1.15 * scale, bg);
-                }
-                _ => {
-                    c.draw_line_thick(bx - 4.4 * scale, cy + 4.4 * scale, bx + 4.2 * scale, cy + 4.4 * scale, 0.95 * scale, fg);
-                    c.draw_line_thick(bx - 4.4 * scale, cy - 4.2 * scale, bx - 4.4 * scale, cy + 4.4 * scale, 0.95 * scale, fg);
-                    c.draw_line_thick(bx, cy, bx + 4.6 * scale, cy - 4.6 * scale, 1.05 * scale, fg);
-                    c.fill_circle(bx + 4.6 * scale, cy - 4.6 * scale, 1.45 * scale, fg);
-                }
-            }
-        }
-
-        // Expanded Role Dropdown Circles with staggered cascade slide + theme glow
+        // Bigger Expanded Role Dropdown Circles with silky staggered wave + aura glow
         if expand_t > 0.01 {
             let mut slot_i = 0usize;
             for &r in &Role::ALL {
                 if r == role {
                     continue;
                 }
-                let stag = ((expand_t - slot_i as f32 * 0.075) / 0.72).clamp(0.0, 1.0);
+                let stag = ((expand_t - slot_i as f32 * 0.065) / 0.74).clamp(0.0, 1.0);
                 let item_t = ease_out_cubic(stag);
                 if item_t <= 0.01 {
                     slot_i += 1;
@@ -2686,66 +2670,71 @@ mod win32_overlay {
                 }
 
                 let h = hover_anims[4 + slot_i];
-                let slide = (1.0 - item_t) * 14.0 * scale;
-                let lift = h * 2.2 * scale;
-                let mx = (45.0 + slot_i as f32 * 71.0) * scale;
-                let mcy = 74.0 * scale - slide - lift;
-                let circ_scale = 0.80 + 0.20 * item_t + 0.08 * h;
-                let r_circ = 18.8 * circ_scale * scale;
+                let float_wave = (anim_secs * 2.4 + slot_i as f32 * 0.85).sin() * 1.4 * scale;
+                let slide = (1.0 - item_t) * 18.0 * scale;
+                let lift = h * 3.0 * scale;
+                let card_x = (16.0 + slot_i as f32 * 83.0) * scale;
+                let card_w = 76.0 * scale;
+                let mx = card_x + card_w * 0.5;
+                let mcy = 88.0 * scale - slide - lift + float_wave;
+                let circ_scale = 0.78 + 0.22 * item_t + 0.10 * h;
+                let r_circ = 22.0 * circ_scale * scale;
                 let alpha_mul = item_t;
                 let aa = |base: u8| -> u8 { (base as f32 * alpha_mul).round().clamp(0.0, 255.0) as u8 };
 
-                if h > 0.04 {
+                // Ambient glow aura behind each circle (stronger on hover)
+                let aura_a = ((14.0 + 48.0 * h + 8.0 * breath) * alpha_mul).round() as u8;
+                if aura_a > 2 {
                     c.fill_circle(
                         mx,
                         mcy,
-                        r_circ + 4.0 * scale,
-                        c32_rgba(pal.accent, aa((46.0 * h) as u8)),
+                        r_circ + (3.5 + 3.0 * h) * scale,
+                        c32_rgba(pal.accent, aura_a),
                     );
                 }
-                let mbg_top = lerp_rgba(c32_rgba(pal.card_hero, aa(246)), c32_rgba(pal.toggle_on_bg, aa(252)), h);
-                let mbg_bot = lerp_rgba(c32_rgba(pal.sidebar_bg, aa(248)), c32_rgba(pal.pill_hover, aa(252)), h);
+                let mbg_top = lerp_rgba(c32_rgba(pal.card_hero, aa(248)), c32_rgba(pal.toggle_on_bg, aa(255)), h);
+                let mbg_bot = lerp_rgba(c32_rgba(pal.sidebar_bg, aa(250)), c32_rgba(pal.pill_hover, aa(255)), h);
                 let m_mid = lerp_rgba(mbg_top, mbg_bot, 0.5);
                 c.fill_circle_grad_v(mx, mcy, r_circ, mbg_top, mbg_bot);
                 let stroke_col = lerp_rgba(
-                    c32_rgba(pal.border_accent, aa(220)),
+                    c32_rgba(pal.border_accent, aa(225)),
                     c32_rgba(pal.accent_hover, aa(255)),
                     h,
                 );
-                c.stroke_circle(mx, mcy, r_circ, (1.15 + 0.35 * h) * scale, stroke_col);
+                c.stroke_circle(mx, mcy, r_circ, (1.25 + 0.45 * h) * scale, stroke_col);
 
                 let icon_col = lerp_rgba(
-                    c32_rgba(pal.text, aa(252)),
+                    c32_rgba(pal.text, aa(255)),
                     c32_rgba(pal.accent_hover, aa(255)),
-                    0.20 + 0.65 * h,
+                    0.22 + 0.65 * h,
                 );
-                draw_canvas_role_icon(c, r, mx, mcy, scale * circ_scale, icon_col, m_mid);
+                draw_canvas_role_icon(c, r, mx, mcy, 1.2 * scale * circ_scale, icon_col, m_mid);
 
-                let lp_x = (14.0 + slot_i as f32 * 71.0) * scale;
-                let lp_y = 99.0 * scale - slide - lift * 0.5;
-                let lp_w = 62.0 * scale;
-                let lp_h = 20.0 * scale;
-                let l_top = lerp_rgba(c32_rgba(pal.card, aa(246)), c32_rgba(pal.toggle_on_bg, aa(252)), h);
-                let l_bot = lerp_rgba(c32_rgba(pal.sidebar_bg, aa(248)), c32_rgba(pal.pill_bg, aa(252)), h);
-                c.fill_rounded_rect_grad_v(lp_x, lp_y, lp_w, lp_h, 10.0 * scale, l_top, l_bot);
+                let lp_x = card_x;
+                let lp_y = 118.0 * scale - slide - lift * 0.45 + float_wave * 0.45;
+                let lp_w = card_w;
+                let lp_h = 24.0 * scale;
+                let l_top = lerp_rgba(c32_rgba(pal.card, aa(248)), c32_rgba(pal.toggle_on_bg, aa(255)), h);
+                let l_bot = lerp_rgba(c32_rgba(pal.sidebar_bg, aa(250)), c32_rgba(pal.pill_bg, aa(255)), h);
+                c.fill_rounded_rect_grad_v(lp_x, lp_y, lp_w, lp_h, 12.0 * scale, l_top, l_bot);
                 c.stroke_rounded_rect(
                     lp_x,
                     lp_y,
                     lp_w,
                     lp_h,
-                    10.0 * scale,
-                    0.95 * scale,
-                    lerp_rgba(c32_rgba(pal.border, aa(210)), c32_rgba(pal.accent, aa(245)), h),
+                    12.0 * scale,
+                    1.0 * scale,
+                    lerp_rgba(c32_rgba(pal.border, aa(220)), c32_rgba(pal.accent, aa(255)), h),
                 );
-                let tw = c.measure_text(fonts.bold(), r.label(), 10.5 * scale);
+                let tw = c.measure_text(fonts.bold(), r.label(), 12.0 * scale);
                 c.draw_text_clipped(
                     fonts.bold(),
                     r.label(),
                     lp_x + ((lp_w - tw).max(4.0) * 0.5),
                     lp_y + lp_h * 0.5,
-                    10.5 * scale,
+                    12.0 * scale,
                     c32_rgba(pal.text, aa(255)),
-                    lp_w - 4.0,
+                    lp_w - 6.0,
                 );
                 slot_i += 1;
             }
@@ -3433,8 +3422,8 @@ mod win32_overlay {
             let alpha = (elapsed / 0.18).clamp(0.0, 1.0).min(((total - elapsed) / 0.35).clamp(0.0, 1.0));
             let a_u8 = (alpha * 255.0).round() as u8;
 
-            let pill_w = 294.0 * scale;
-            let pill_h = 36.0 * scale;
+            let pill_w = 436.0 * scale;
+            let pill_h = 38.0 * scale;
             let pill_x = pad + (card_w - pill_w) * 0.5;
             let sk_bg = lerp_rgba(
                 c32_rgba(pal.sidebar_bg, (242.0 * alpha) as u8),
@@ -4269,7 +4258,7 @@ mod win32_overlay {
             );
         }
 
-        let skill_block_y = col_top + col_h - 68.0 * scale;
+        let skill_block_y = col_top + col_h - 140.0 * scale;
         c.draw_text(
             fonts.bold(),
             "ПРОКАЧКА",
@@ -4283,14 +4272,14 @@ mod win32_overlay {
             c1_x + 12.0 * scale,
             pill_y,
             col_w - 24.0 * scale,
-            36.0 * scale,
+            34.0 * scale,
             8.0 * scale,
             [36, 33, 42, 255],
         );
         if let Some(ref ic) = data.skill_icon {
             let fsz = 24.0 * scale;
             let fx = c1_x + 18.0 * scale;
-            let fy = pill_y + (36.0 * scale - fsz) * 0.5;
+            let fy = pill_y + (34.0 * scale - fsz) * 0.5;
             c.fill_rounded_rect(fx, fy, fsz, fsz, 5.5 * scale, [204, 150, 62, 255]);
             c.blit_icon_rounded(
                 fx + 1.0 * scale,
@@ -4304,8 +4293,8 @@ mod win32_overlay {
         } else {
             c.fill_circle(
                 c1_x + 30.0 * scale,
-                pill_y + 18.0 * scale,
-                9.0 * scale,
+                pill_y + 17.0 * scale,
+                8.5 * scale,
                 [232, 146, 38, 255],
             );
         }
@@ -4313,11 +4302,66 @@ mod win32_overlay {
             fonts.bold(),
             &data.skill_hint,
             c1_x + 48.0 * scale,
-            pill_y + 18.0 * scale,
-            12.2 * scale,
+            pill_y + 17.0 * scale,
+            12.0 * scale,
             [242, 240, 245, 255],
             col_w - 60.0 * scale,
         );
+
+        let talent_label_y = pill_y + 44.0 * scale;
+        c.draw_text(
+            fonts.bold(),
+            "ТАЛАНТ (МАКС. ВИНРЕЙТ)",
+            c1_x + 12.0 * scale,
+            talent_label_y,
+            10.2 * scale,
+            [149, 143, 158, 255],
+        );
+        let talent_card_y = talent_label_y + 14.0 * scale;
+        c.fill_rounded_rect(
+            c1_x + 12.0 * scale,
+            talent_card_y,
+            col_w - 24.0 * scale,
+            60.0 * scale,
+            8.0 * scale,
+            [32, 42, 37, 255],
+        );
+        c.stroke_rounded_rect(
+            c1_x + 12.0 * scale,
+            talent_card_y,
+            col_w - 24.0 * scale,
+            60.0 * scale,
+            8.0 * scale,
+            1.0 * scale,
+            [72, 186, 122, 145],
+        );
+        let t_title = if data.talent_title.is_empty() {
+            "Загрузка талантов героя..."
+        } else {
+            data.talent_title.as_str()
+        };
+        c.draw_text_clipped(
+            fonts.bold(),
+            t_title,
+            c1_x + 20.0 * scale,
+            talent_card_y + 18.0 * scale,
+            11.8 * scale,
+            [116, 232, 158, 255],
+            col_w - 40.0 * scale,
+        );
+        if !data.talent_detail.is_empty() {
+            c.draw_text_wrapped(
+                fonts.regular(),
+                &data.talent_detail,
+                c1_x + 20.0 * scale,
+                talent_card_y + 34.0 * scale,
+                14.0 * scale,
+                10.6 * scale,
+                [214, 210, 224, 255],
+                col_w - 40.0 * scale,
+                2,
+            );
+        }
 
         // COLUMN 2: СБОРКА + НЕЙТРАЛКА
         let mut y2 = col_top + 18.0 * scale;
@@ -4552,24 +4596,29 @@ mod win32_overlay {
                     );
                     text_x = c3_x + 42.0 * scale;
                 }
-                let title_w = (c3_x + col_w - 72.0 * scale - text_x).max(40.0 * scale);
+                let tag_px = 9.5 * scale;
+                let tag_w = c
+                    .measure_text(fonts.bold(), &th.tag, tag_px)
+                    .min(118.0 * scale)
+                    .max(42.0 * scale);
+                let title_w = (c3_x + col_w - tag_w - 22.0 * scale - text_x).max(40.0 * scale);
                 c.draw_text_clipped(
                     fonts.regular(),
                     &th.title,
                     text_x,
                     y3 + 11.0 * scale,
-                    11.0 * scale,
+                    10.8 * scale,
                     [242, 240, 245, 255],
                     title_w,
                 );
                 c.draw_text_clipped(
                     fonts.bold(),
                     &th.tag,
-                    c3_x + col_w - 66.0 * scale,
+                    c3_x + col_w - 15.0 * scale - tag_w,
                     y3 + 11.0 * scale,
-                    9.8 * scale,
+                    tag_px,
                     [230, 172, 78, 255],
-                    54.0 * scale,
+                    tag_w + 2.0 * scale,
                 );
                 y3 += 24.5 * scale;
             }
@@ -5349,7 +5398,7 @@ mod win32_overlay {
                     timer1_hot: true,
                     timer2_label: "Мудрость 1:28".to_string(),
                     timer2_hot: false,
-                    status_pill: "Выкуп ОК · 210з".to_string(),
+                    status_pill: "Выкуп · 210з".to_string(),
                     status_ready: true,
                     kda_label: "КДА 3 / 0 / 2".to_string(),
                     cs_label: "Крипы 34/6 · 495 GPM".to_string(),
