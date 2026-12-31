@@ -6,9 +6,32 @@ if (THEMES.includes(requestedTheme)) {
 }
 
 const sourceParam = params.get("source") || "";
-const accountParam = (params.get("account") || "").trim();
-const emailParam = (params.get("email") || "").trim();
+const accountParam = (params.get("account") || "").trim().slice(0, 120);
+const emailParam = (params.get("email") || "").trim().slice(0, 120);
 const requestedTab = (params.get("tab") || "").toLowerCase();
+
+const REF_CODE_REGEX = /^[A-Za-z0-9_.-]{3,24}-[0-9a-fA-F]{20}$/;
+function normalizeRefCode(raw) {
+  const s = (raw || "").trim();
+  if (!REF_CODE_REGEX.test(s)) return "";
+  const idx = s.lastIndexOf("-");
+  return s.slice(0, idx) + "-" + s.slice(idx + 1).toLowerCase();
+}
+const hasUrlRef = Boolean(normalizeRefCode(params.get("ref")));
+
+function resolveSavedReferral() {
+  const urlRef = normalizeRefCode(params.get("ref"));
+  if (urlRef) {
+    try { window.localStorage.setItem("db_ref_code", urlRef); } catch {}
+    return urlRef;
+  }
+  try {
+    return normalizeRefCode(window.localStorage.getItem("db_ref_code"));
+  } catch {
+    return "";
+  }
+}
+const activeRefCode = resolveSavedReferral();
 
 const siteNav = document.querySelector(".site-nav");
 const navGlider = document.getElementById("nav-glider");
@@ -72,7 +95,7 @@ function switchTab(tabName, instantGlider = false) {
 const initialTab =
   tabPanels[requestedTab]
     ? requestedTab
-    : sourceParam === "app" && accountParam
+    : hasUrlRef || (sourceParam === "app" && accountParam)
       ? "pricing"
       : window.location.hash === "#pricing"
         ? "pricing"
@@ -121,11 +144,15 @@ function updateMinimapBeam() {
   if (stRect.width < 10 || stRect.height < 10) return;
 
   const cRect = callout.getBoundingClientRect();
-  const pRect = pin.getBoundingClientRect();
+  const targetPinEl =
+    pin.querySelector(".pin-swords-badge, .pin-crosshair-badge, .pin-ward-pair, .pin-hero-img") ||
+    pin;
+  const pRect = targetPinEl.getBoundingClientRect();
   const isLeft = cRect.left + cRect.width * 0.5 < stRect.left + stRect.width * 0.5;
   const x1 = ((isLeft ? cRect.right : cRect.left) - stRect.left) / stRect.width * 1000;
   const y1 = (cRect.top + cRect.height * 0.5 - stRect.top) / stRect.height * 500;
-  const x2 = (pRect.left + pRect.width * 0.5 - stRect.left) / stRect.width * 1000;
+  const anchorX = activeMapKey === "gank" ? pRect.left + 2 : pRect.left + pRect.width * 0.5;
+  const x2 = (anchorX - stRect.left) / stRect.width * 1000;
   const y2 = (pRect.top + pRect.height * 0.5 - stRect.top) / stRect.height * 500;
 
   beamLine.setAttribute("x1", x1.toFixed(1));
@@ -363,11 +390,21 @@ if (basicBtn) {
   });
 }
 
+let resolvedRefCodeForCheckout = activeRefCode;
+let siteSelfRefBlocked = false;
+
 if (proSubmitBtn) {
   proSubmitBtn.addEventListener("click", () => {
+    if (siteSelfRefBlocked && hasUrlRef) {
+      showSiteToast("error", "Нельзя оплатить подписку по собственной реферальной ссылке.", 5200);
+      return;
+    }
     const query = new URLSearchParams({ months: String(selectedMonths) });
     if (THEMES.includes(requestedTheme)) {
       query.set("theme", requestedTheme);
+    }
+    if (resolvedRefCodeForCheckout) {
+      query.set("ref", resolvedRefCodeForCheckout);
     }
     if (sourceParam === "app" && accountParam) {
       query.set("source", "app");
@@ -474,6 +511,7 @@ const revealSelector = [
   ".faq-item",
   ".plans-header",
   ".plan-card",
+  ".ref-card",
   ".site-footer",
 ].join(", ");
 
@@ -583,6 +621,64 @@ window.addEventListener("scroll", () => {
     updateMinimapBeam();
   }
 }, { passive: true });
+
+const siteToastEl = document.getElementById("site-toast");
+let siteToastTimer = null;
+
+function showSiteToast(kind, msg, autoHideMs = 5200) {
+  if (!siteToastEl) return;
+  if (siteToastTimer) {
+    clearTimeout(siteToastTimer);
+    siteToastTimer = null;
+  }
+  siteToastEl.className = "site-toast";
+  if (kind && msg) {
+    void siteToastEl.offsetWidth;
+    siteToastEl.className = `site-toast ${kind}`;
+    siteToastEl.textContent = msg;
+    if (autoHideMs > 0) {
+      siteToastTimer = setTimeout(() => {
+        siteToastEl.classList.add("is-hiding");
+        setTimeout(() => {
+          if (siteToastEl.classList.contains("is-hiding")) {
+            siteToastEl.className = "site-toast";
+            siteToastEl.textContent = "";
+          }
+        }, 300);
+      }, autoHideMs);
+    }
+  } else {
+    siteToastEl.textContent = "";
+  }
+}
+
+if (activeRefCode) {
+  const refQuery = new URLSearchParams({
+    ref: activeRefCode,
+    account: accountParam || "",
+    email: emailParam || "",
+  });
+  fetch(`/api/referral/resolve?${refQuery.toString()}`)
+    .then((r) => (r.ok ? r.json() : null))
+    .then((info) => {
+      if (!info || !info.ok) return;
+      if (info.self_referral) {
+        if (!hasUrlRef) {
+          try { window.localStorage.removeItem("db_ref_code"); } catch {}
+          resolvedRefCodeForCheckout = "";
+          siteSelfRefBlocked = false;
+          return;
+        }
+        siteSelfRefBlocked = true;
+        showSiteToast("error", "Нельзя оплатить подписку по собственной реферальной ссылке.", 5800);
+        return;
+      }
+      if (info.valid && info.referrer) {
+        showSiteToast("ref", `Приглашение от ${info.referrer}`, 5500);
+      }
+    })
+    .catch(() => {});
+}
 
 requestAnimationFrame(() => {
   revealActivePanelBlocks(initialTab);
