@@ -99,12 +99,12 @@ pub fn build_gsi_cfg_content(port: u16, token: &str) -> String {
         "hero"          "1"
         "abilities"     "1"
         "items"         "1"
-        "buildings"     "1"
+        "buildings"     "0"
         "events"        "1"
         "draft"         "1"
         "minimap"       "1"
         "roshan"        "1"
-        "couriers"      "1"
+        "couriers"      "0"
         "neutralitems"  "1"
         "wearables"     "0"
     }}
@@ -149,7 +149,8 @@ pub fn scan_steam_environment(port: u16) -> SteamDiagnostics {
             Ok(txt) => {
                 let port_ok = txt.contains(&expected_uri);
                 let up_to_date = txt.contains("\"buffer\"        \"0.0\"")
-                    && txt.contains("\"throttle\"      \"0.1\"");
+                    && txt.contains("\"throttle\"      \"0.1\"")
+                    && txt.contains("\"buildings\"     \"0\"");
                 (true, port_ok, !up_to_date)
             }
             Err(_) => (false, false, false),

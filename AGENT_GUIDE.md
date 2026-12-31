@@ -29,34 +29,36 @@
 src/
 ├── main.rs            # Точка входа, SingleInstanceGuard, иконка окна, шрифты Segoe UI, запуск GSI и eframe (DotaBoosterShell 1300x800)
 ├── auth/
-│   └── mod.rs         # Авторизация/регистрация через WinHTTP (https://dotabooster.online), auth_session.json, подписка и автообновление GitHub Releases
+│   └── mod.rs         # Авторизация/регистрация через WinHTTP (https://dotabooster.online), auth_session.json, рефералы, баг-репорты (CF_DIB/файлы) и автообновление GitHub Releases
 ├── gsi/
 │   ├── mod.rs         # Экспорт server и types
-│   ├── server.rs      # HTTP POST слушатель 127.0.0.1:47520, SharedGsiState, clock_anchor / synced_clock_now(), Condvar и дамп gsi_latest.json
-│   └── types.rs       # GsiPayload, NormalizedGameState, received_at, stash_items и парсинг фаз/слотов/драфта/миникарты
+│   ├── server.rs      # HTTP POST слушатель 127.0.0.1:47520, SharedGsiState, clock_anchor / synced_clock_now(), ответ 200 OK до дампа gsi_latest.json
+│   └── types.rs       # GsiPayload, NormalizedGameState, received_at, stash_items, neutral_enhancement (7.38+) и парсинг фаз/слотов/драфта/миникарты
 ├── steam/
-│   └── mod.rs         # Поиск Steam, libraryfolders.vdf, авто-обновление GSI cfg, видеорежим и DotaUserSettings (user_convars.vcfg)
+│   └── mod.rs         # Поиск Steam, libraryfolders.vdf, авто-обновление GSI cfg (buildings=0, couriers=0), видеорежим и DotaUserSettings
 ├── meta/
-│   └── mod.rs         # OpenDota API (itemTimings, /api/live) + Steam CDN (WinHttp), 8-поточная предзагрузка, кэш
+│   └── mod.rs         # OpenDota API (itemTimings, /api/live, Explorer таланты/talents_cache) + Steam CDN (WinHttp), 8-поточная предзагрузка, кэш
 ├── coach/
-│   ├── mod.rs         # Роли, таймеры карты, RoleAlertPolicy, NotificationDispatch (collect_tactical_vision_alerts), HeroManaStatus, RoshanTracker, SkillAdvisor, MatchSimulator
+│   ├── mod.rs         # Роли, таймеры (лотусы < 900с, стак :55), RoleAlertPolicy, таланты (hero_talents.json), NotificationDispatch, HeroManaStatus, RoshanTracker, SkillAdvisor
 │   ├── heroes.rs      # Встроенный каталог 128 героев Dota 2 (ALL_HEROES), роли, BuildStyle, алиасы поиска (ру/en/сленг/OCR)
 │   ├── build.rs       # Стадийные сборки (Start/Early/Mid/Late + situational_items), hero_uses_bottle, hero_accepts_counter, тайминги OpenDota, 5v5 угрозы
 │   ├── draft.rs       # Подбор героев в драфте (fit_pct, recommend_draft_overlay_picks), пул 15 героев на роль, контрпики, HeroPoolPrefs
-│   └── wards.rs       # Умный ролевой вардинг (evaluate_with_smart_context, is_strict_mid_spot, stash_items, existing_friendly_wards_uv)
+│   └── wards.rs       # Умный ролевой вардинг (InProgress >= 55с, автосброс 30с / кулдаун 120с, is_strict_mid_spot, stash_items, existing_friendly_wards_uv)
 ├── vision/
-│   ├── mod.rs         # CV-пайплайн: кэш 2-этапного ZNCC (PreparedMinimapTmpl), анти-телепорт фильтр, dead_topbar_enemies, tracked_enemy_snapshots_from_strip, Tab OCR и варды
-│   ├── wgc.rs         # Аппаратный захват окна Dota 2 через Windows.Graphics.Capture (D3D11 ROI + is_session_healthy)
+│   ├── mod.rs         # CV-пайплайн: кэш 2-этапного ZNCC (PreparedMinimapTmpl), анти-телепорт фильтр, dead_topbar_enemies, release_wgc_session, Tab OCR и варды
+│   ├── wgc.rs         # Аппаратный захват Dota 2 через WGC (D3D11 ROI, отказ Win10 border_blocked без жёлтой рамки, release_session)
 │   └── ocr.rs         # Фоновый persistent-воркер Windows.Media.Ocr (en-US/ru) для распознавания таблицы по Tab
 ├── overlay/
-│   └── mod.rs         # Отдельный поток Win32: 7 layered окон (Toast/HUD 548×68, Доска, Dock, Сборка, Миникарта, Меню 304px, Драфтер hwnd_draft)
+│   └── mod.rs         # Отдельный поток Win32: 7 layered окон (HUD 548×68, Доска 940×344 с талантом, Сборка, Миникарта, Меню 304px, Драфтер, SWP_NOOWNERZORDER + became_dota_fg)
 ├── audio/
-│   └── mod.rs         # Офлайн-пакеты (Anime/Altushka, 38×2 WAV) + Verhelst-Roelands WSOLA + WinRT SpeechSynthesizer (Irina/Pavel) + фонетика 128 героев
+│   └── mod.rs         # Офлайн-пакеты (Anime/Altushka, 38×2 WAV) + WSOLA + WinRT SpeechSynthesizer + фонетика 128 героев (:55/:53)
 └── ui/
-    ├── mod.rs         # DotaBoosterShell (1300×800), DotaBusterApp, LiveCoachCore (60ms worker, sync_draft_overlay), Аккаунт, темы и ползунки
-    └── visuals.rs     # AppTheme (5 палитр + slug), draw_eye_icon, draw_toast_preview_card, SidebarIcon, sdf_grid_mesh карточек героев, AvatarFrame/NickBadge/BannerBackground
+    ├── mod.rs         # DotaBoosterShell (1300×800), центрированный спиннер «Ожидание игры...», вкладки «Аккаунт» (рефералы) и «Нашел баг ?» / «Мои обращения»
+    └── visuals.rs     # AppTheme (5 палитр + slug), реальная миникарта dota_minimap.png, иконки вражеских вардов, SidebarIcon, AvatarFrame/NickBadge/BannerBackground
 assets/
 ├── db_avatar.png / .ico / app.rc  # Брендовая иконка окна, .exe и Win32-оверлеев
+├── dota_minimap.png               # Текстура реальной карты Dota 2 для интерактивной миникарты в UI
+├── hero_talents.json              # Встроенная база талантов и способностей для всех 128 героев
 ├── portraits_atlas.png            # Встроенный атлас из 183 портретов героев (база + Arcana/Persona)
 ├── portraits_index.json           # Индекс ключей героев для атласа портретов
 ├── badges/                        # 6 PNG-значков у ника (badge_aa/axe/rapier/roshan/void/wk.png)
@@ -171,7 +173,7 @@ site/                              # Веб-платформа (FastAPI + SQLite
 # Проверка без предупреждений
 cargo check --offline --bin dotabuster
 
-# Запуск 62 юнит-тестов (1 живой сетевой тест OpenDota отмечен #[ignore])
+# Запуск 70 юнит-тестов (1 живой сетевой тест OpenDota отмечен #[ignore])
 cargo test --offline --release --bin dotabuster
 
 # Повторный запуск включая сетевой дымовой тест OpenDota

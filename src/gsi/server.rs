@@ -211,7 +211,7 @@ pub fn spawn_gsi_server(port: u16, shared: Arc<SharedGsiState>) {
                         .unwrap_or(0);
 
                     let normalized = NormalizedGameState::from_raw(&raw, count, now_unix);
-                    maybe_dump_gsi_latest(&body, &normalized, now_unix);
+                    let log_clone = normalized.clone();
                     shared.update_clock_anchor(&normalized);
                     if let Ok(mut latest) = shared.latest.lock() {
                         *latest = Some(normalized);
@@ -228,7 +228,9 @@ pub fn spawn_gsi_server(port: u16, shared: Arc<SharedGsiState>) {
                         }
                     }
 
+                    // Reply 200 OK immediately before disk diagnostic logging so Dota 2's HTTP client never stalls.
                     let _ = request.respond(Response::empty(200));
+                    maybe_dump_gsi_latest(&body, &log_clone, now_unix);
                 }
                 Err(err) => {
                     if let Ok(mut e) = shared.last_error.lock() {

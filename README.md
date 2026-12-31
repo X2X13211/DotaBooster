@@ -111,20 +111,43 @@
   - Сохранены целиком `DotaBoosterShell` (`1300×800`), `src/auth/mod.rs` (`dotabooster.online`), автообновление, оформление вкладок Главная и Аккаунт, темы и профильные рамки/значки.
   - В каталог [`site/`](site/README.md) вынесена автономная веб-платформа (`FastAPI` + `Three.js` 3D + `ЮKassa API v3` + админ-панель `/cp-7x2`), подключён баннер согласия на cookie с отложенной инициализацией Яндекс Метрики (`static/metrika-consent.js`) и обновлены тексты уведомления и окна «Персональные данные» (`static/app.js`).
 
-### Изменённые и добавленные файлы (текущий релиз)
+### 13. Функциональные и UI-обновления v0.3.4 (таланты, 7.38+ нейтралки, рефералы, баг-репорты, WGC и интерфейс)
+- **Рекомендации талантов и OpenDota Explorer (`src/coach/mod.rs`, `src/meta/mod.rs`, `assets/hero_talents.json`, `src/overlay/mod.rs`)**:
+  - Добавлена база талантов `assets/hero_talents.json` для всех 128 героев (`HeroTalentData`, `TalentTier`, `TalentRecommendation`, `hero_talent_recommendation`, `suggest_skill_from_db`, `ability_max_allowed_rank`).
+  - Реализована фоновая загрузка статистики талантов из OpenDota Explorer API (`ensure_hero_talent_winrates`, `register_live_talent_stats`) с кэшированием в `%LOCALAPPDATA%\DotaBooster\talents_cache\hero_<id>.json`.
+  - Расширена пилюля прокачки на оверлее (`pill_w = 436px`) и добавлен блок таланта в **Доске тренера** (`CoachBoardData.talent_title` / `talent_detail`, размер доски `940×344`).
+- **Нейтральные слоты патча 7.38+ и оптимизация GSI (`src/gsi/types.rs`, `src/gsi/server.rs`, `src/steam/mod.rs`)**:
+  - В `NormalizedGameState` (`extract_items`) нейтральное чарование (`neutral_enhancement` — `neutral1` / `item_enhancement_*`) отделено от нейтрального артефакта (`neutral_item`).
+  - В `spawn_gsi_server` HTTP `200 OK` отдаётся сразу до записи дампа `maybe_dump_gsi_latest`; в `build_gsi_cfg_content` отключены тяжёлые секции `buildings "0"` и `couriers "0"` с автообновлением устаревшего `.cfg`.
+- **WGC без жёлтой рамки Windows 10 и стабильность оверлея (`src/vision/wgc.rs`, `src/vision/mod.rs`, `src/overlay/mod.rs`)**:
+  - Добавлена строгая проверка `SetIsBorderRequired(false)` + `!IsBorderRequired()`: на Windows 10 (`< Build 22000`) WGC-сессия отклоняется (`border_blocked`) с автоматическим использованием `PrintWindow` / `BitBlt` без жёлтой рамки вокруг окна Dota 2; добавлен `release_session()` / `release_wgc_session()`.
+  - Во все вызовы `SetWindowPos` Win32-оверлеев добавлены `SWP_NOOWNERZORDER` и триггер `became_dota_fg` для мгновенного восстановления слоя `HWND_TOPMOST` при возврате в Dota 2.
+- **Уточнённый коучинг, вардинг и озвучка (`src/coach/mod.rs`, `src/coach/wards.rs`, `src/coach/build.rs`, `src/audio/mod.rs`)**:
+  - Лотусы ограничены до 15-й минуты (`clock < 900`), добавлено уведомление первого стака (`Первый стак — ударь на :55`), доработана логика `smoke_gank_window` (от 3 врагов в группе и изолированный кор), а описания угроз на доске (`build_board_threat_cards_for_matchup`) сделаны яснее и короче.
+  - `WardAdvisor`: старт подсказок в фазе `InProgress` (`clock >= 55`), авто-истечение активной точки (30 с) и кулдаун (120 с), исключение точек рядом с уже установленными союзными Observer/Sentry вардами (`existing_friendly_wards_uv`).
+  - В `audio/mod.rs` добавлена фонетика `:55` и `:53`, а фраза первого стака вынесена в динамический TTS для точного произношения времени.
+- **Реферальная программа, тикеты поддержки и чистка интерфейса (`src/auth/mod.rs`, `src/ui/mod.rs`, `src/ui/visuals.rs`, `assets/dota_minimap.png`)**:
+  - Во вкладке **«Аккаунт»** реализована генерация постоянной HMAC-подписанной ссылки аккаунта (`spawn_generate_referral` -> `?tab=pricing&ref=<login>-<hash>`, бонус **+10 дней Pro** после первой оплаты друга), текст карточки отцентрирован (`centered_wrapped_text`).
+  - Добавлена вкладка **«Нашел баг ?»** под «Настройками»: форма тикетов поддержки (`BUG_REPORT_CATEGORIES`), прикрепление до 4 скриншотов из файла или буфера обмена (`spawn_prepare_bug_screenshot`, `spawn_prepare_clipboard_bug_screenshot` с автоматическим сжатием), список **«Мои обращения»** со статусами из админки и кнопкой Telegram `https://t.me/dota_booster`.
+  - Миникарта в приложении переведена на реальную карту (`assets/dota_minimap.png`) в единой стилистике с сайтом и иконками вражеских вардов с красной обводкой; во вкладке «Матч» убраны лишние карточки и баннер в пользу центрированного анимированного спиннера `Ожидание игры...`, а в «Драфте», «Мета и сборки» и «Мои обращения» удалены лишние тестовые/ручные кнопки.
+- **Веб-платформа и защита платежей (`site/`)**:
+  - Добавлены реферальные эндпоинты `/api/referral/generate` и `/api/referral/resolve`, верхнее вылетающее уведомление `Приглашение от <user>` (`.site-toast` / `.checkout-status.ref`) и жёсткая серверная и клиентская блокировка самореферала (`_is_self_referral_attempt`, проверка логина, регистра, пробелов, `email_norm` и `receipt_email` на `/api/checkout` и в `_finalize_paid_order`).
+  - Реализован приём и управление алертами поддержки (`/api/support/alerts`, `/api/support/my-alerts`, `/cp-7x2` вкладка «Алерты» с нумерацией от `1`), кнопка `Назад к подпискам` отцентрирована под `Оплатить`, проведена валидация длины полей, CSRF- и rate-limit проверки.
+
+### Изменённые и добавленные файлы (релиз `v0.3.4`)
 | Область | Файл / каталог | Назначение изменений |
 |---|---|---|
-| Авторизация и апдейтер | `src/auth/mod.rs` | `WinHTTP`-клиент сайта `dotabooster.online`, авто-сессия `auth_session.json`, регистрация, `SubscriptionInfo`, самообновление из GitHub Releases |
-| Дизайн / UI | `src/ui/mod.rs` | `DotaBoosterShell`, экран входа/регистрации, верхний тост `render_login_top_toast`, `Оформить Pro →` рядом с ценой, карточка подписки, `sync_draft_overlay`, `sync_in_game_hud` (`Q ×N`), `rec.fit_pct`, `collect_enemy_context`, 60ms воркер |
-| Дизайн / Виджеты | `src/ui/visuals.rs` | `AppTheme::slug()`, `draw_eye_icon`, `draw_toast_preview_card` в цветах темы, `SidebarIcon`/`draw_sidebar_icon`, процедурные фоны `hero_card_backdrop_mesh`, `AvatarFrame`, `NickBadge`, `BannerBackground`, `HERO_POOL_TILE_H = 150.0` |
-| Точка входа / Сборка | `src/main.rs`, `Cargo.toml`, `Cargo.lock`, `.gitignore` | Версия `0.3.3`, `DotaBoosterShell`, `LOGIN_WIN_W/H = 1300×800`, игнор локальных web БД (`web/users.db*`, `site/users.db*`) |
-| Распознавание / CV | `src/vision/wgc.rs`, `src/vision/ocr.rs`, `src/vision/mod.rs` | `is_session_healthy`, 2-этапный ZNCC `PreparedMinimapTmpl`, анти-телепорт фильтр, `dead_topbar_enemies`, `tracked_enemy_snapshots_from_strip`, WinRT OCR по `Tab`, 183-портретный атлас |
-| Оверлей | `src/overlay/mod.rs` | Тематический HUD `548×68`, интерактивное окно драфта `hwnd_draft`, увеличенное `hwnd_menu` (`304px`), `BuildCounterPin.hero_icon`, `compute_build_window_layout`, `db_avatar` и `AppTheme` во всех окнах |
-| Бэкенд / Сборка | `src/steam/mod.rs`, `src/meta/mod.rs`, `src/gsi/server.rs`, `src/gsi/types.rs` | 1:1 синхронизация часов `synced_clock_now()`, `stash_items`, `received_at`, чтение `user_convars.vcfg`, `itemTimings`, `/api/live`, `gsi_latest.json` |
-| Тренер и пул | `src/coach/draft.rs`, `src/coach/build.rs`, `src/coach/wards.rs`, `src/coach/mod.rs`, `src/coach/heroes.rs` | `fit_pct` и `recommend_draft_overlay_picks`, разнообразные стартовые закупы + `hero_uses_bottle`/`hero_accepts_counter` + ситуативные слоты, `evaluate_with_smart_context` + `is_strict_mid_spot`, `HeroManaStatus` и `collect_tactical_vision_alerts` |
-| Ресурсы | `assets/badges/*.png`, `assets/portraits_atlas.png`, `assets/portraits_index.json` | 6 значков профиля и 183-портретный атлас |
-| Озвучка и клипы | `src/audio/mod.rs`, `assets/voice/altushka/*.wav`, `assets/voice/anime/*.wav` | 38×2 WAV `24 kHz` (вкл. `water_*_nobottle.wav`), Verhelst–Roelands WSOLA, WinRT `SpeechSynthesizer` (`Irina`/`Pavel`), фонетика 128 героев и `VoicePrefsCfg.mode` |
-| Веб-платформа | `site/app.py`, `site/static/*`, `site/amvera.yml`, `site/README.md` | Сайт `dotabooster.online`: витрина на Three.js, авторизация/SQLite, оплата ЮKassa v3, `/cp-7x2`, баннер cookie и Яндекс Метрика (`metrika-consent.js`, без лишнего текста в UI) |
+| Авторизация, рефералы, поддержка | `src/auth/mod.rs` | `WinHTTP`-клиент `dotabooster.online`, `auth_session.json`, `spawn_generate_referral`, `spawn_submit_support_alert`, `spawn_prepare_clipboard_bug_screenshot`, `spawn_fetch_my_alerts`, `TELEGRAM_URL` |
+| Дизайн / UI | `src/ui/mod.rs` | `DotaBoosterShell`, центрированный спиннер `Ожидание игры...`, вкладка «Нашел баг ?» + «Мои обращения», реферальная карточка `centered_wrapped_text`, очистка лишних кнопок и синхронизация с сайтом |
+| Дизайн / Виджеты | `src/ui/visuals.rs` | `AppTheme::slug()`, миникарта `dota_minimap_texture`, иконки вражеских вардов, `draw_toast_preview_card`, `SidebarIcon`, процедурные фоны `hero_card_backdrop_mesh`, `AvatarFrame`, `NickBadge`, `BannerBackground` |
+| Точка входа / Сборка | `src/main.rs`, `Cargo.toml`, `Cargo.lock`, `.gitignore` | Версия **`0.3.4`**, `DotaBoosterShell`, `LOGIN_WIN_W/H = 1300×800`, игнор локальных web БД (`site/users.db*`) |
+| Распознавание / CV | `src/vision/wgc.rs`, `src/vision/ocr.rs`, `src/vision/mod.rs` | Проверка безрамочного WGC (`border_blocked`), `release_session()`, `SWP_NOOWNERZORDER`, 2-этапный ZNCC, WinRT OCR по `Tab`, 183-портретный атлас |
+| Оверлей | `src/overlay/mod.rs` | Тематический HUD `548×68`, доска тренера `940×344` с талантами (`talent_title`/`talent_detail`), широкая пилюля прокачки `436px`, `became_dota_fg` и `SWP_NOOWNERZORDER` |
+| Бэкенд / GSI / Мета | `src/steam/mod.rs`, `src/meta/mod.rs`, `src/gsi/server.rs`, `src/gsi/types.rs` | `neutral_enhancement` (7.38+), быстрый `200 OK` до дампа, GSI cfg `buildings=0`/`couriers=0`, `ensure_hero_talent_winrates` (OpenDota Explorer + `talents_cache`), `synced_clock_now()` |
+| Тренер и пул | `src/coach/mod.rs`, `src/coach/build.rs`, `src/coach/wards.rs`, `src/coach/draft.rs` | `assets/hero_talents.json` (таланты 128 героев), лотосы `<15:00`, первый стак `:55`, `WardAdvisor` кулдаун и союзные варды, ситуативные слоты, чистые описания угроз |
+| Ресурсы | `assets/hero_talents.json`, `assets/dota_minimap.png`, `assets/badges/*.png`, `assets/portraits_atlas.png` | База талантов 128 героев, реальная миникарта, 6 значков профиля и 183-портретный атлас |
+| Озвучка и клипы | `src/audio/mod.rs`, `assets/voice/altushka/*.wav`, `assets/voice/anime/*.wav` | 38×2 WAV `24 kHz`, Verhelst–Roelands WSOLA, WinRT `SpeechSynthesizer` (`Irina`/`Pavel`), фонетика `:55`/`:53` и обход старых клипов для новых стаков |
+| Веб-платформа | `site/app.py`, `site/static/*`, `site/amvera.yml`, `site/README.md` | FastAPI + Three.js 3D + ЮKassa v3, `/api/referral/*` (+10 дн. с жёстким анти-саморефералом), верхний тост `.site-toast`, `/api/support/*`, `/cp-7x2` (пользователи, подписки, промокоды, алерты), баннер cookie и Яндекс Метрика |
 
 ---
 

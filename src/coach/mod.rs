@@ -419,11 +419,14 @@ impl NotificationDispatch {
             }
         }
 
-        // 2. Lotus Pools (every 3:00 -> 180s) — side lanes only (disabled for Mid)
-        if prefs.lotus && policy.lotus {
+        // 2. Lotus Pools (every 3:00 -> 180s) — side lanes only; useless from 15:00 onward
+        if prefs.lotus && policy.lotus && clock < 900 {
             let next_lotus = next_event_timestamp(clock, 180, 180);
             let lotus_left = next_lotus - clock;
-            if (14..=22).contains(&lotus_left) && self.try_fire("lotus_soon", next_lotus) {
+            if next_lotus < 900
+                && (14..=22).contains(&lotus_left)
+                && self.try_fire("lotus_soon", next_lotus)
+            {
                 alerts.push(OutgoingAlert {
                     category: AlertCategory::Lotus,
                     title: format!("Лотосы созреют через {}", format_seconds_ru(lotus_left)),
@@ -433,7 +436,7 @@ impl NotificationDispatch {
                     tone: CueTone::Timing,
                     duration: Duration::from_secs(5),
                 });
-            } else if clock >= 180
+            } else if (180..900).contains(&clock)
                 && (clock - 180) % 180 <= 2
                 && self.try_fire("lotus_spawn", clock - ((clock - 180) % 180))
             {
@@ -553,15 +556,27 @@ impl NotificationDispatch {
             }
         }
 
-        // 6. Jungle Stack Window (:43..:48)
-        if prefs.stacks && (100..=960).contains(&clock) && (role.is_support() || role == Role::Offlane)
+        // 6. Jungle Stack Window (first stack 1:55 -> notify at 1:45..1:50; subsequent stacks at :53)
+        if prefs.stacks && (104..=960).contains(&clock) && (role.is_support() || role == Role::Offlane)
         {
             let sec = clock % 60;
-            if (43..=47).contains(&sec) && self.try_fire("stack_window", clock / 60) {
+            if clock < 120 {
+                if (45..=50).contains(&sec) && self.try_fire("stack_window", 1) {
+                    alerts.push(OutgoingAlert {
+                        category: AlertCategory::Stack,
+                        title: "Первый стак — ударь на :55".to_string(),
+                        detail: "Первый спавн нейтралов в 1:00 — ударь на 1:55 и отбеги от кемпа."
+                            .to_string(),
+                        severity: TipSeverity::Timing,
+                        tone: CueTone::Info,
+                        duration: Duration::from_secs(5),
+                    });
+                }
+            } else if (43..=47).contains(&sec) && self.try_fire("stack_window", clock / 60) {
                 alerts.push(OutgoingAlert {
                     category: AlertCategory::Stack,
                     title: "Окно стака — ударь на :53".to_string(),
-                    detail: "Отведи лесных крипов от границы кемпа за 7 секунд до минуты."
+                    detail: "Отведи лесных крипов от границы кемпа за 7 секунд до минуты (:53)."
                         .to_string(),
                     severity: TipSeverity::Timing,
                     tone: CueTone::Info,
@@ -803,7 +818,8 @@ impl NotificationDispatch {
             }
         }
 
-        // 3. Support Smoke-Gank timing: enemies grouped far away + isolated enemy Carry/Mid target
+        // 3. Support Smoke-Gank timing: ONLY when 3–4 enemies are grouped on a single lane
+        // AND the enemy Mid or Carry is completely isolated on another lane (NEVER fire during standard 2-1-2!).
         if role.is_support() && clock >= 240 && !cluster_uvs.is_empty() {
             let mut top_pts = Vec::new();
             let mut mid_pts = Vec::new();
@@ -824,7 +840,8 @@ impl NotificationDispatch {
                 ("боте", &bot_pts),
             ];
             if let Some(&(best_lane, best_list)) = lanes.iter().max_by_key(|(_, l)| l.len()) {
-                if best_list.len() >= 2 {
+                // Strictly require 3 or 4 enemies spotted together on ONE lane (never standard 2-1-2!)
+                if best_list.len() >= 3 {
                     let cx = best_list.iter().map(|p| p.1).sum::<f32>() / best_list.len() as f32;
                     let cy = best_list.iter().map(|p| p.2).sum::<f32>() / best_list.len() as f32;
 
@@ -833,7 +850,7 @@ impl NotificationDispatch {
                         .filter(|e| {
                             !e.hero_key.starts_with("__mm_")
                                 && !e.is_dead
-                                && !is_enemy_support_key(&e.hero_key)
+                                && is_enemy_carry_or_mid(&e.hero_key)
                         })
                         .map(|e| {
                             let dist_cluster = (e.u - cx).hypot(e.v - cy);
@@ -844,43 +861,37 @@ impl NotificationDispatch {
                                 .iter()
                                 .filter(|(k, ou, ov)| {
                                     k.as_deref() != Some(e.hero_key.as_str())
-                                        && (ou - e.u).hypot(ov - e.v) < 0.24
+                                        && (ou - e.u).hypot(ov - e.v) < 0.30
                                 })
                                 .count();
-                            let core_bonus = if is_enemy_carry_or_mid(&e.hero_key) { 30 } else { 10 };
-                            let iso_score = if in_cluster {
-                                -100
-                            } else if e.is_visible && dist_cluster >= 0.34 && nearby_enemies == 0 {
-                                60 + core_bonus
-                            } else if e.last_seen_secs_ago <= 45 && dist_cluster >= 0.36 {
-                                40 + core_bonus
-                            } else if best_list.len() >= 3 && !e.is_visible {
-                                25 + core_bonus
-                            } else {
-                                -50
-                            };
+                            let iso_score =
+                                if in_cluster || !e.is_visible || nearby_enemies > 0 || dist_cluster < 0.36 {
+                                    -100
+                                } else {
+                                    100
+                                };
                             (e, iso_score)
                         })
                         .filter(|(_, sc)| *sc > 0)
                         .max_by_key(|(_, sc)| *sc);
 
-                    if let Some((best_target, sc)) = target {
-                        // Only fire on clear numbers advantage: >=3 heroes shown in one lane, OR isolated core visible while >=2 show far away
-                        if best_list.len() >= 3 || sc >= 70 {
-                            if self.try_fire("smoke_gank_window", clock / 120) {
-                                alerts.push(OutgoingAlert {
-                                    category: AlertCategory::Hero,
-                                    title: format!(
-                                        "Собери команду, разбей смок и выйди на {} — {} врагов на {best_lane}!",
-                                        best_target.hero_name,
-                                        best_list.len()
-                                    ),
-                                    detail: "Удачный момент для ганга в большинстве по изолированному кору.".to_string(),
-                                    severity: TipSeverity::Timing,
-                                    tone: CueTone::Timing,
-                                    duration: Duration::from_secs(7),
-                                });
-                            }
+                    if let Some((best_target, _)) = target {
+                        if self.try_fire("smoke_gank_window", clock / 120) {
+                            alerts.push(OutgoingAlert {
+                                category: AlertCategory::Hero,
+                                title: format!(
+                                    "Собери команду, разбей смок и выйди на {} — {} врагов на {best_lane}!",
+                                    best_target.hero_name,
+                                    best_list.len()
+                                ),
+                                detail: format!(
+                                    "{} стоит совершенно один, пока большинство команды врага на {best_lane}.",
+                                    best_target.hero_name
+                                ),
+                                severity: TipSeverity::Timing,
+                                tone: CueTone::Timing,
+                                duration: Duration::from_secs(7),
+                            });
                         }
                     }
                 }
@@ -1318,24 +1329,361 @@ impl RoshanTracker {
     }
 }
 
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct TalentSkillInfo {
+    pub slot: String,
+    pub key: String,
+    pub name: String,
+    #[serde(default)]
+    pub ult: bool,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct TalentOption {
+    #[serde(default)]
+    pub id: i32,
+    pub key: String,
+    pub text: String,
+    pub wr: Option<f32>,
+    #[serde(default)]
+    pub picks: u32,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct TalentTier {
+    pub tier: i32,
+    pub left: TalentOption,
+    pub right: TalentOption,
+    pub best: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct HeroTalentData {
+    pub skills: Vec<TalentSkillInfo>,
+    pub order: Vec<String>,
+    pub talents: Vec<TalentTier>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TalentRecommendation {
+    pub tier: i32,
+    pub is_left: bool,
+    pub best_side_label: String,
+    pub best_short_side: String,
+    pub best_text: String,
+    pub best_wr: Option<f32>,
+    pub alt_text: String,
+    pub alt_wr: Option<f32>,
+    pub best_picks: u32,
+    pub alt_picks: u32,
+    pub already_picked: bool,
+}
+
+static HERO_TALENT_DB: std::sync::OnceLock<std::collections::HashMap<String, HeroTalentData>> =
+    std::sync::OnceLock::new();
+
+static LIVE_TALENT_STATS: std::sync::OnceLock<
+    std::sync::RwLock<std::collections::HashMap<String, (f32, u32)>>,
+> = std::sync::OnceLock::new();
+
+pub fn register_live_talent_stats<I>(entries: I)
+where
+    I: IntoIterator<Item = (String, f32, u32)>,
+{
+    let lock = LIVE_TALENT_STATS.get_or_init(|| std::sync::RwLock::new(Default::default()));
+    if let Ok(mut guard) = lock.write() {
+        for (key, wr, picks) in entries {
+            guard.insert(key, (wr, picks));
+        }
+    }
+}
+
+fn live_talent_stat_for(key: &str) -> Option<(f32, u32)> {
+    let lock = LIVE_TALENT_STATS.get()?;
+    let guard = lock.read().ok()?;
+    guard.get(key).copied()
+}
+
+pub fn hero_talent_db() -> &'static std::collections::HashMap<String, HeroTalentData> {
+    HERO_TALENT_DB.get_or_init(|| {
+        serde_json::from_str(include_str!("../../assets/hero_talents.json")).unwrap_or_default()
+    })
+}
+
+fn compact_talent_snippet(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let prefix: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{prefix}…")
+}
+
+fn talent_ability_status(
+    tier: &TalentTier,
+    abilities: &[crate::gsi::types::GsiAbility],
+) -> (bool, bool) {
+    let has_any_special = abilities
+        .iter()
+        .any(|a| a.name.starts_with("special_bonus_"));
+    if !has_any_special {
+        return (false, false);
+    }
+    let picked = abilities.iter().any(|a| {
+        a.level > 0
+            && ((a.name == tier.left.key && !tier.left.key.is_empty())
+                || (a.name == tier.right.key && !tier.right.key.is_empty()))
+    });
+    (true, picked)
+}
+
+fn build_talent_recommendation(tier: &TalentTier, already_picked: bool) -> TalentRecommendation {
+    let resolve_opt = |opt: &TalentOption| -> (Option<f32>, u32) {
+        if let Some((live_wr, live_picks)) = live_talent_stat_for(&opt.key) {
+            if live_picks >= 15 {
+                return (Some(live_wr), live_picks);
+            }
+        }
+        (opt.wr, opt.picks)
+    };
+    let (l_wr, l_picks) = resolve_opt(&tier.left);
+    let (r_wr, r_picks) = resolve_opt(&tier.right);
+    let is_left = match (l_wr, r_wr) {
+        (Some(lw), Some(rw)) => {
+            if l_picks >= 25 && r_picks >= 25 {
+                lw >= rw
+            } else {
+                l_picks >= r_picks
+            }
+        }
+        (Some(_), None) => true,
+        (None, Some(_)) => false,
+        (None, None) => {
+            if l_picks != r_picks {
+                l_picks >= r_picks
+            } else {
+                tier.best.eq_ignore_ascii_case("L")
+            }
+        }
+    };
+    let (best_opt, alt_opt, best_wr, best_picks, alt_wr, alt_picks) = if is_left {
+        (&tier.left, &tier.right, l_wr, l_picks, r_wr, r_picks)
+    } else {
+        (&tier.right, &tier.left, r_wr, r_picks, l_wr, l_picks)
+    };
+    TalentRecommendation {
+        tier: tier.tier,
+        is_left,
+        best_side_label: if is_left {
+            "Левый".to_string()
+        } else {
+            "Правый".to_string()
+        },
+        best_short_side: if is_left {
+            "Лев.".to_string()
+        } else {
+            "Прав.".to_string()
+        },
+        best_text: best_opt.text.clone(),
+        best_wr,
+        alt_text: alt_opt.text.clone(),
+        alt_wr,
+        best_picks,
+        alt_picks,
+        already_picked,
+    }
+}
+
+/// Returns the active or next recommended talent tier for the player's hero with winrate comparison.
+pub fn hero_talent_recommendation(
+    hero_name: &str,
+    hero_level: i32,
+    abilities: &[crate::gsi::types::GsiAbility],
+) -> Option<TalentRecommendation> {
+    let hero_key = crate::meta::normalize_hero_key(hero_name);
+    let data = hero_talent_db().get(&hero_key)?;
+    if data.talents.is_empty() {
+        return None;
+    }
+
+    let has_any_special = abilities
+        .iter()
+        .any(|a| a.name.starts_with("special_bonus_"));
+    if has_any_special {
+        // First priority: lowest unlocked tier that has not been picked yet.
+        for tier in &data.talents {
+            if hero_level >= tier.tier {
+                let (_, picked) = talent_ability_status(tier, abilities);
+                if !picked {
+                    return Some(build_talent_recommendation(tier, false));
+                }
+            }
+        }
+        // Next upcoming tier not yet unlocked.
+        for tier in &data.talents {
+            if hero_level < tier.tier {
+                return Some(build_talent_recommendation(tier, false));
+            }
+        }
+        return data
+            .talents
+            .last()
+            .map(|t| build_talent_recommendation(t, true));
+    }
+
+    // Fallback when GSI omits hidden special_bonus_* entries: pick current/upcoming tier by level.
+    let target_tier = if hero_level <= 10 {
+        10
+    } else if hero_level <= 15 {
+        15
+    } else if hero_level <= 20 {
+        20
+    } else {
+        25
+    };
+    data.talents
+        .iter()
+        .find(|t| t.tier == target_tier)
+        .or_else(|| data.talents.last())
+        .map(|t| build_talent_recommendation(t, false))
+}
+
+fn ability_max_allowed_rank(hero_key: &str, is_ult: bool, hero_level: i32) -> i32 {
+    if is_ult {
+        if hero_key == "meepo" {
+            i32::from(hero_level >= 3) + i32::from(hero_level >= 10) + i32::from(hero_level >= 17)
+        } else {
+            i32::from(hero_level >= 6) + i32::from(hero_level >= 12) + i32::from(hero_level >= 18)
+        }
+    } else if hero_key == "invoker" {
+        ((hero_level + 1) / 2 + 1).clamp(1, 7)
+    } else {
+        ((hero_level + 1) / 2).clamp(1, 4)
+    }
+}
+
+/// Recommends the next ability upgrade across all 128 heroes using `assets/hero_talents.json`.
+pub fn suggest_skill_from_db(state: &NormalizedGameState) -> Option<(String, String)> {
+    let hero_key = crate::meta::normalize_hero_key(&state.hero.name);
+    let data = hero_talent_db().get(&hero_key)?;
+    if data.skills.is_empty() || state.hero.level <= 0 {
+        return None;
+    }
+
+    let current_ranks: std::collections::HashMap<&str, i32> = state
+        .abilities
+        .iter()
+        .filter(|a| !a.name.starts_with("special_bonus_"))
+        .map(|a| (a.name.as_str(), a.level.max(0)))
+        .collect();
+
+    let mut needed: std::collections::HashMap<&str, i32> = std::collections::HashMap::new();
+    for slot in &data.order {
+        let Some(skill) = data.skills.iter().find(|s| s.slot == *slot) else {
+            continue;
+        };
+        let count = needed.entry(slot.as_str()).or_insert(0);
+        *count += 1;
+        let cur = current_ranks.get(skill.key.as_str()).copied().unwrap_or(0);
+        let max_cap = if skill.ult {
+            3
+        } else if hero_key == "invoker" {
+            7
+        } else {
+            4
+        };
+        let allowed = ability_max_allowed_rank(&hero_key, skill.ult, state.hero.level);
+        if cur < *count && cur < allowed && cur < max_cap {
+            return Some((format!("[{}] {}", skill.slot, skill.name), skill.key.clone()));
+        }
+    }
+
+    // Fallback pass if the player leveled an off-order spell earlier: pick any legal non-maxed skill.
+    for prefer_ult in [true, false] {
+        for skill in &data.skills {
+            if skill.ult != prefer_ult {
+                continue;
+            }
+            let cur = current_ranks.get(skill.key.as_str()).copied().unwrap_or(0);
+            let max_cap = if skill.ult {
+                3
+            } else if hero_key == "invoker" {
+                7
+            } else {
+                4
+            };
+            let allowed = ability_max_allowed_rank(&hero_key, skill.ult, state.hero.level);
+            if cur < allowed && cur < max_cap {
+                return Some((format!("[{}] {}", skill.slot, skill.name), skill.key.clone()));
+            }
+        }
+    }
+
+    None
+}
+
+fn format_talent_pill_label(rec: &TalentRecommendation) -> String {
+    let snippet = compact_talent_snippet(&rec.best_text, 28);
+    if let Some(wr) = rec.best_wr {
+        format!("Талант {}: {} ({snippet} · {wr:.1}% WR)", rec.tier, rec.best_short_side)
+    } else {
+        format!("Талант {}: {} ({snippet})", rec.tier, rec.best_short_side)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SkillAdvisor {
     last_level: i32,
     last_ability_points: i32,
     last_match_id: String,
+    prompted_talent_tiers: [bool; 4],
+    last_prompt_at: Option<std::time::Instant>,
+    fountain_walkout_reprompted: bool,
     pub current_recommendation: Option<String>,
     pub current_ability_key: Option<String>,
+    pub current_talent: Option<TalentRecommendation>,
 }
 
 impl SkillAdvisor {
     pub fn reset(&mut self) {
         self.last_level = 0;
         self.last_ability_points = 0;
+        self.prompted_talent_tiers = [false; 4];
+        self.last_prompt_at = None;
+        self.fountain_walkout_reprompted = false;
         self.current_recommendation = None;
         self.current_ability_key = None;
+        self.current_talent = None;
     }
 
-    /// Detects hero level-ups from GSI and picks the best next ability (`(label, ability_cdn_key)`).
+    fn detect_new_talent_suggestion(&self, state: &NormalizedGameState) -> Option<(usize, String, String)> {
+        let hero_key = crate::meta::normalize_hero_key(&state.hero.name);
+        let data = hero_talent_db().get(&hero_key)?;
+        for (idx, tier) in data.talents.iter().enumerate().take(4) {
+            if state.hero.level < tier.tier {
+                continue;
+            }
+            let (has_special, picked) = talent_ability_status(tier, &state.abilities);
+            let should_prompt = if has_special {
+                !picked && !self.prompted_talent_tiers[idx]
+            } else {
+                !self.prompted_talent_tiers[idx]
+                    && (self.last_level < tier.tier
+                        || (state.hero.ability_points > 0 && suggest_skill_from_db(state).is_none()))
+            };
+            if should_prompt {
+                let rec = build_talent_recommendation(tier, false);
+                return Some((
+                    idx,
+                    format_talent_pill_label(&rec),
+                    format!("__talent__:{}", tier.tier),
+                ));
+            }
+        }
+        None
+    }
+
+    /// Detects hero level-ups (including PreGame fountain lvl 1) and picks the best skill or talent immediately.
     pub fn evaluate(&mut self, state: &NormalizedGameState) -> Option<(String, String)> {
         if !state.map.matchid.is_empty() && state.map.matchid != self.last_match_id {
             self.last_match_id = state.map.matchid.clone();
@@ -1345,15 +1693,59 @@ impl SkillAdvisor {
             return None;
         }
 
-        let rec = pick_skill_suggestion(state);
+        self.current_talent =
+            hero_talent_recommendation(&state.hero.name, state.hero.level, &state.abilities);
+
+        let talent_pick = self.detect_new_talent_suggestion(state);
+        let skill_pick = pick_skill_suggestion(state).or_else(|| suggest_skill_from_db(state));
+
         let gained_point = state.hero.level > self.last_level
             || state.hero.ability_points > self.last_ability_points;
-        self.last_level = state.hero.level;
-        self.last_ability_points = state.hero.ability_points;
-        self.current_recommendation = rec.as_ref().map(|(lbl, _)| lbl.clone());
-        self.current_ability_key = rec.as_ref().map(|(_, k)| k.clone());
+        let should_reassert_fountain = !gained_point
+            && state.phase() == MatchPhase::PreGame
+            && state.hero.level == 1
+            && state.hero.ability_points > 0
+            && !self.fountain_walkout_reprompted
+            && state.map.clock_time >= -55
+            && self
+                .last_prompt_at
+                .is_some_and(|t| t.elapsed() >= std::time::Duration::from_secs(9));
 
-        gained_point.then_some(rec).flatten()
+        if let Some((tier_idx, label, ab_key)) = talent_pick {
+            self.current_recommendation = Some(label.clone());
+            self.current_ability_key = Some(ab_key.clone());
+            if gained_point || state.hero.ability_points > 0 {
+                self.last_level = state.hero.level;
+                self.last_ability_points = state.hero.ability_points;
+                self.prompted_talent_tiers[tier_idx] = true;
+                self.last_prompt_at = Some(std::time::Instant::now());
+                return Some((label, ab_key));
+            }
+            return None;
+        }
+
+        if let Some((lbl, k)) = skill_pick {
+            self.current_recommendation = Some(lbl.clone());
+            self.current_ability_key = Some(k.clone());
+            self.last_level = state.hero.level;
+            self.last_ability_points = state.hero.ability_points;
+            if gained_point || should_reassert_fountain {
+                if should_reassert_fountain {
+                    self.fountain_walkout_reprompted = true;
+                }
+                self.last_prompt_at = Some(std::time::Instant::now());
+                return Some((lbl, k));
+            }
+            return None;
+        }
+
+        // Only update levels once ability points stabilize; avoid dropping an initial level-up
+        // if an ultra-early PreGame packet arrived without abilities populated yet.
+        if !state.abilities.is_empty() && state.hero.ability_points == 0 {
+            self.last_level = state.hero.level;
+            self.last_ability_points = state.hero.ability_points;
+        }
+        None
     }
 }
 
@@ -1634,7 +2026,7 @@ fn evaluate_buyback(state: &NormalizedGameState) -> BuybackStatus {
             ready: true,
             gold_needed: 0,
             cooldown: 0,
-            label: format!("Выкуп ОК · {cost}з"),
+            label: format!("Выкуп · {cost}з"),
         }
     } else {
         let needed = cost - gold;
@@ -1735,13 +2127,15 @@ pub fn compute_map_timers_for_role(
         });
     }
 
-    if policy.lotus {
+    if policy.lotus && clock < 900 {
         let lotus_left = next_interval_from(clock, 180, 180);
-        items.push(MapTimerItem {
-            label: "Лотосы".to_string(),
-            seconds_left: lotus_left,
-            highlight: lotus_left <= 25,
-        });
+        if clock + lotus_left < 900 {
+            items.push(MapTimerItem {
+                label: "Лотосы".to_string(),
+                seconds_left: lotus_left,
+                highlight: lotus_left <= 25,
+            });
+        }
     }
 
     if policy.wisdom {
@@ -1965,21 +2359,34 @@ fn pick_primary_tip(
     }
 
     let sec_in_min = clock % 60;
-    if (100..=960).contains(&clock)
-        && (43..=53).contains(&sec_in_min)
-        && (role.is_support() || role == Role::Offlane)
-    {
-        let wait_s = 53 - sec_in_min;
-        return CoachTip {
-            category: AlertCategory::Stack,
-            headline: if wait_s > 0 {
-                format!("Стак кемпа на :53 (через {})", format_seconds_ru(wait_s))
-            } else {
-                "Отводи крипов из кемпа прямо сейчас".to_string()
-            },
-            detail: "Ударь нейтралов на :53–:55 и отбеги от границы лагеря.".to_string(),
-            severity: TipSeverity::Timing,
-        };
+    if (104..=960).contains(&clock) && (role.is_support() || role == Role::Offlane) {
+        if clock < 120 && (45..=55).contains(&sec_in_min) {
+            let wait_s = 55 - sec_in_min;
+            return CoachTip {
+                category: AlertCategory::Stack,
+                headline: if wait_s > 0 {
+                    format!("Первый стак на :55 (через {})", format_seconds_ru(wait_s))
+                } else {
+                    "Первый стак — ударь крипов прямо сейчас (:55)".to_string()
+                },
+                detail: "На 1:55 ударь нейтралов и отбеги от границы кемпа — остальные стаки на :53."
+                    .to_string(),
+                severity: TipSeverity::Timing,
+            };
+        }
+        if clock >= 120 && (43..=53).contains(&sec_in_min) {
+            let wait_s = 53 - sec_in_min;
+            return CoachTip {
+                category: AlertCategory::Stack,
+                headline: if wait_s > 0 {
+                    format!("Стак кемпа на :53 (через {})", format_seconds_ru(wait_s))
+                } else {
+                    "Отводи крипов из кемпа прямо сейчас".to_string()
+                },
+                detail: "Ударь нейтралов на :53 и отбеги от границы лагеря.".to_string(),
+                severity: TipSeverity::Timing,
+            };
+        }
     }
 
     if role.is_support()
@@ -2302,6 +2709,7 @@ impl MatchSimulator {
                 name: "item_trusty_shovel".to_string(),
                 ..Default::default()
             }),
+            neutral_enhancement: None,
             abilities: vec![
                 GsiAbility {
                     name: "juggernaut_blade_fury".to_string(),
@@ -2755,5 +3163,193 @@ mod tests {
                 .any(|a| a.title.contains("смок") && a.title.contains("Anti-Mage")),
             "Missing support smoke callout: {smoke_alerts:?}"
         );
+
+        // 3b. Standard 2-1-2 laning must NEVER trigger a smoke gank alert!
+        let mut disp_212 = NotificationDispatch::default();
+        let clusters_212 = vec![
+            (Some("axe".to_string()), 0.14, 0.22),
+            (Some("lion".to_string()), 0.16, 0.20),
+            (Some("zeus".to_string()), 0.50, 0.50),
+            (Some("antimage".to_string()), 0.85, 0.88),
+            (Some("crystal_maiden".to_string()), 0.83, 0.86),
+        ];
+        let snaps_212 = vec![
+            TrackedEnemySnapshot {
+                hero_key: "zeus".to_string(),
+                hero_name: "Zeus".to_string(),
+                is_visible: true,
+                missing_secs: 0,
+                last_seen_secs_ago: 0,
+                u: 0.50,
+                v: 0.50,
+                is_dead: false,
+            },
+            TrackedEnemySnapshot {
+                hero_key: "antimage".to_string(),
+                hero_name: "Anti-Mage".to_string(),
+                is_visible: true,
+                missing_secs: 0,
+                last_seen_secs_ago: 0,
+                u: 0.85,
+                v: 0.88,
+                is_dead: false,
+            },
+        ];
+        let no_smoke_212 = disp_212.collect_tactical_vision_alerts(
+            &sup_state,
+            Role::Support4,
+            &prefs,
+            &snaps_212,
+            &clusters_212,
+        );
+        assert!(
+            !no_smoke_212.iter().any(|a| a.title.contains("смок")),
+            "2-1-2 laning falsely fired smoke alert: {no_smoke_212:?}"
+        );
+    }
+
+    #[test]
+    fn stack_timings_lotus_15m_cutoff_and_clean_buyback_label() {
+        let mut disp = NotificationDispatch::default();
+        let prefs = AlertPrefs::default();
+        let rosh = RoshanTracker::default();
+        let mut sim = MatchSimulator::default();
+
+        // First stack timing (minute 1) prompts :55
+        sim.start_match(107); // 1:47
+        let st1 = sim.build_state(Role::Support5);
+        let a1 = disp.collect_alerts(&st1, Role::Support5, &rosh, &prefs);
+        assert!(
+            a1.iter().any(|a| a.category == AlertCategory::Stack && a.title.contains(":55")),
+            "First stack at 1:47 should target :55: {a1:?}"
+        );
+
+        // Subsequent stack timing (minute 3) prompts :53
+        sim.start_match(225); // 3:45
+        let st2 = sim.build_state(Role::Support5);
+        let a2 = disp.collect_alerts(&st2, Role::Support5, &rosh, &prefs);
+        assert!(
+            a2.iter().any(|a| a.category == AlertCategory::Stack && a.title.contains(":53")),
+            "Subsequent stack at 3:45 should target :53: {a2:?}"
+        );
+
+        // Lotuses disabled starting at/toward minute 15 (14:40 -> next lotus 15:00 and >= 15:00)
+        sim.start_match(880); // 14:40 (20s before 15:00)
+        let st1440 = sim.build_state(Role::Support5);
+        assert!(
+            !disp
+                .collect_alerts(&st1440, Role::Support5, &rosh, &prefs)
+                .iter()
+                .any(|a| a.category == AlertCategory::Lotus),
+            "Should not prompt 15:00 lotus pool"
+        );
+        sim.start_match(900); // 15:00
+        let st1500 = sim.build_state(Role::Support5);
+        assert!(
+            !disp
+                .collect_alerts(&st1500, Role::Support5, &rosh, &prefs)
+                .iter()
+                .any(|a| a.category == AlertCategory::Lotus),
+            "Should not prompt lotus at 15:00"
+        );
+        assert!(
+            !compute_map_timers_for_role(900, true, Role::Support5)
+                .iter()
+                .any(|t| t.label == "Лотосы"),
+            "HUD timer should hide Lotuses at 15:00+"
+        );
+
+        // Buyback ready label must NOT contain "ОК"
+        let snap = evaluate_match(&st1500, Role::Carry, &rosh);
+        assert!(!snap.buyback.label.contains("ОК"), "Found ОК in `{}`", snap.buyback.label);
+    }
+
+    #[test]
+    fn all_128_heroes_have_skills_and_4_talent_tiers() {
+        let db = hero_talent_db();
+        for h in heroes::ALL_HEROES {
+            let entry = db
+                .get(h.key)
+                .unwrap_or_else(|| panic!("Missing hero {} in hero_talents.json", h.key));
+            assert!(
+                entry.skills.len() >= 3,
+                "Hero {} has too few skills: {:?}",
+                h.key,
+                entry.skills
+            );
+            assert_eq!(
+                entry.talents.len(),
+                4,
+                "Hero {} should have 4 talent tiers, got {}",
+                h.key,
+                entry.talents.len()
+            );
+            for (idx, tier) in entry.talents.iter().enumerate() {
+                assert_eq!(tier.tier, [10, 15, 20, 25][idx]);
+                assert!(tier.best == "L" || tier.best == "R");
+                assert!(!tier.left.text.is_empty() || !tier.right.text.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn instant_pregame_fountain_skill_up_and_talent_winrate_advice() {
+        let mut advisor = SkillAdvisor::default();
+
+        // 1) PreGame fountain lvl 1 fires IMMEDIATELY on first packet (zero delay)
+        let mut st = NormalizedGameState::default();
+        st.map.matchid = "pregame_instant_test".to_string();
+        st.map.game_state = "DOTA_GAMERULES_STATE_PRE_GAME".to_string();
+        st.map.clock_time = -68;
+        st.hero.name = "npc_dota_hero_antimage".to_string();
+        st.hero.level = 1;
+        st.hero.ability_points = 1;
+
+        let first = advisor.evaluate(&st);
+        assert!(
+            first.is_some(),
+            "PreGame fountain lvl 1 must trigger skill suggestion immediately"
+        );
+        let (lbl1, key1) = first.unwrap();
+        assert!(!lbl1.is_empty(), "Expected non-empty PreGame lvl 1 skill, got {lbl1}");
+        assert!(!key1.is_empty());
+
+        // Also test any of the 123 DB-driven heroes (not hardcoded in pick_skill_suggestion)
+        let mut st_db = st.clone();
+        st_db.hero.name = "npc_dota_hero_dazzle".to_string();
+        let mut db_advisor = SkillAdvisor::default();
+        let (d_lbl, d_key) = db_advisor
+            .evaluate(&st_db)
+            .expect("Dazzle PreGame lvl 1 must fire immediately from hero_talents.json");
+        assert!(d_lbl.starts_with('['), "Expected slot tag `[Q/W/E]`, got {d_lbl}");
+        assert!(!d_key.is_empty());
+
+        // Calling again right away returns None (no spam)
+        assert!(advisor.evaluate(&st).is_none());
+
+        // 2) Level 10 immediately recommends a Talent with winrate %
+        st.map.game_state = "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string();
+        st.map.clock_time = 650;
+        st.hero.level = 10;
+        st.hero.ability_points = 1;
+        let lvl10 = advisor.evaluate(&st);
+        assert!(lvl10.is_some(), "Level 10 must trigger talent recommendation immediately");
+        let (t_lbl, t_key) = lvl10.unwrap();
+        assert!(t_lbl.starts_with("Талант 10:"), "Got `{t_lbl}`");
+        assert!(t_key == "__talent__:10");
+
+        // Embedded OpenDota stats check (e.g. Earthshaker tier 10 & Antimage tier 15)
+        let rec_es = hero_talent_recommendation("earthshaker", 10, &[]).expect("es talent rec");
+        assert_eq!(rec_es.tier, 10);
+        assert!(rec_es.best_wr.is_some(), "Expected real OpenDota winrate on Earthshaker tier 10");
+        assert!(
+            rec_es.best_wr.unwrap() >= rec_es.alt_wr.unwrap_or(0.0),
+            "Recommended talent should have highest winrate: {rec_es:?}"
+        );
+
+        let rec_am15 = hero_talent_recommendation("antimage", 15, &[]).expect("am 15 rec");
+        assert_eq!(rec_am15.tier, 15);
+        assert!(rec_am15.best_wr.is_some());
+        assert!(rec_am15.best_wr.unwrap() >= rec_am15.alt_wr.unwrap_or(0.0));
     }
 }

@@ -495,6 +495,8 @@ pub fn resolve_embedded_clip(narrator: VoiceNarrator, raw_text: &str) -> Option<
         || lower.contains("заканчивается мана")
         || lower.contains("мало маны")
         || lower.contains("не хватает маны")
+        || lower.contains("первый стак")
+        || lower.contains(":55")
     {
         return None;
     }
@@ -549,7 +551,9 @@ pub fn format_tts_line(narrator: VoiceNarrator, raw_text: &str) -> String {
         .replace("Skadi", "Скади")
         .replace("Dust", "Даст")
         .replace("Sentry", "Сентри")
-        .replace(" з.", " золота");
+        .replace(" з.", " золота")
+        .replace(":55", "пятьдесят пятой секунде")
+        .replace(":53", "пятьдесят третьей секунде");
 
     // Natural Cyrillic phonetics for all Dota 2 heroes so WinRT Irina/Pavel pronounce every callout cleanly.
     const HERO_PHONETICS: &[(&str, &str, &str)] = &[

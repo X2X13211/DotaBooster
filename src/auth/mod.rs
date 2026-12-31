@@ -1,8 +1,22 @@
+use image::GenericImageView;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_AUTH_URL: &str = "https://dotabooster.online";
+pub const TELEGRAM_URL: &str = "https://t.me/dota_booster";
+pub const BUG_REPORT_CATEGORIES: [&str; 7] = [
+    "Оверлей в игре",
+    "Миникарта и вижен",
+    "Подбор и драфт",
+    "Сборки и предметы",
+    "Озвучка и таймеры",
+    "Вход и подписка",
+    "Другое",
+];
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GITHUB_RELEASES_API: &str =
     "https://api.github.com/repos/X2X13211/DotaBooster_Releases/releases/latest";
@@ -79,12 +93,81 @@ impl SubscriptionInfo {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReferralSummary {
+    pub code: String,
+    pub link: String,
+    pub invited_count: u32,
+    pub rewarded_days: u32,
+}
+
+pub fn is_valid_signed_ref_code(code: &str) -> bool {
+    let trimmed = code.trim();
+    if trimmed.len() < 24 || trimmed.len() > 64 {
+        return false;
+    }
+    let Some((login, hash_part)) = trimmed.rsplit_once('-') else {
+        return false;
+    };
+    let login_ok = (3..=24).contains(&login.len())
+        && login
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));
+    let hash_ok = hash_part.len() == 20 && hash_part.bytes().all(|b| b.is_ascii_hexdigit());
+    login_ok && hash_ok
+}
+
+fn extract_ref_code_from_url(link: &str) -> &str {
+    let trimmed = link.trim();
+    if let Some(idx) = trimmed.find("ref=") {
+        let rest = &trimmed[idx + 4..];
+        rest.split(['&', '#']).next().unwrap_or("").trim()
+    } else {
+        trimmed
+    }
+}
+
+impl ReferralSummary {
+    pub fn has_signed_code(&self) -> bool {
+        if is_valid_signed_ref_code(&self.code) {
+            return true;
+        }
+        let from_link = extract_ref_code_from_url(&self.link);
+        is_valid_signed_ref_code(from_link)
+    }
+
+    pub fn resolved_link(&self) -> String {
+        let base = auth_base_url();
+        let clean_code = self.code.trim();
+        let code_from_link = extract_ref_code_from_url(&self.link);
+        let code = if is_valid_signed_ref_code(clean_code) {
+            clean_code
+        } else if is_valid_signed_ref_code(code_from_link) {
+            code_from_link
+        } else {
+            return String::new();
+        };
+        let clean_link = self.link.trim();
+        if !clean_link.is_empty() && clean_link.contains("tab=pricing") && is_valid_signed_ref_code(code_from_link) {
+            return clean_link.to_string();
+        }
+        format!("{base}/?tab=pricing&ref={}", url_encode_component(code))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthSession {
     pub username: String,
     pub email: String,
     pub session_token: String,
+    pub referral: ReferralSummary,
     pub subscription: SubscriptionInfo,
+}
+
+#[derive(Debug, Clone)]
+pub struct SubscriptionSyncResult {
+    pub subscription: SubscriptionInfo,
+    pub referral: ReferralSummary,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,6 +209,7 @@ struct RegisterRequest<'a> {
     username: &'a str,
     email: &'a str,
     password: &'a str,
+    referral_code: &'a str,
 }
 
 #[derive(Deserialize)]
@@ -138,6 +222,14 @@ struct ApiAuthResponse {
     email: String,
     #[serde(default)]
     session_token: String,
+    #[serde(default)]
+    referral_code: String,
+    #[serde(default)]
+    referral_link: String,
+    #[serde(default)]
+    referrals_count: u32,
+    #[serde(default)]
+    referrals_rewarded: u32,
     #[serde(default)]
     detail: String,
     #[serde(default)]
@@ -178,6 +270,14 @@ struct ApiSubscriptionResponse {
     expires_at: u64,
     #[serde(default)]
     features: Vec<String>,
+    #[serde(default)]
+    referral_code: String,
+    #[serde(default)]
+    referral_link: String,
+    #[serde(default)]
+    referrals_count: u32,
+    #[serde(default)]
+    referrals_rewarded: u32,
     #[serde(default)]
     detail: String,
 }
@@ -281,6 +381,12 @@ fn parse_auth_response(status: u32, body: &[u8], fallback_user: &str) -> Result<
                     username: uname,
                     email: resp.email.trim().to_string(),
                     session_token: resp.session_token.trim().to_string(),
+                    referral: ReferralSummary {
+                        code: resp.referral_code.trim().to_string(),
+                        link: resp.referral_link.trim().to_string(),
+                        invited_count: resp.referrals_count,
+                        rewarded_days: resp.referrals_rewarded,
+                    },
                     subscription: resp.subscription.unwrap_or_default(),
                 });
             }
@@ -343,7 +449,8 @@ pub fn validate_registration_fields(
         return Err("Укажите корректную почту".to_string());
     }
 
-    if password.chars().count() < 6 || password.chars().count() > 64 {
+    let char_len = password.chars().count();
+    if !(6..=64).contains(&char_len) || password.len() > 72 {
         return Err("Пароль должен содержать от 6 до 64 символов".to_string());
     }
     if password != confirm_password {
@@ -351,6 +458,14 @@ pub fn validate_registration_fields(
     }
 
     Ok((clean_user.to_string(), clean_email.to_string()))
+}
+
+pub fn normalize_referral_input(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    trimmed.chars().take(96).collect()
 }
 
 pub fn login_with_credentials(
@@ -364,6 +479,9 @@ pub fn login_with_credentials(
     }
     if password.is_empty() {
         return Err("Введите пароль".to_string());
+    }
+    if password.len() > 72 {
+        return Err("Пароль слишком длинный (макс. 72 байта)".to_string());
     }
 
     let parsed = parse_auth_url(base_url)?;
@@ -473,9 +591,11 @@ pub fn register_with_credentials(
     email: &str,
     password: &str,
     confirm_password: &str,
+    referral_code: &str,
 ) -> Result<AuthSession, String> {
     let (clean_user, clean_email) =
         validate_registration_fields(username, email, password, confirm_password)?;
+    let clean_ref = normalize_referral_input(referral_code);
 
     let parsed = parse_auth_url(base_url)?;
     let endpoint = format!("{}/api/register", parsed.base_path);
@@ -483,6 +603,7 @@ pub fn register_with_credentials(
         username: &clean_user,
         email: &clean_email,
         password,
+        referral_code: &clean_ref,
     })
     .map_err(|_| "Не удалось подготовить запрос".to_string())?;
 
@@ -490,10 +611,16 @@ pub fn register_with_credentials(
     parse_auth_response(status, &body, &clean_user)
 }
 
-pub fn fetch_subscription_status(base_url: &str, username: &str) -> Result<SubscriptionInfo, String> {
+pub fn fetch_subscription_sync(
+    base_url: &str,
+    username: &str,
+) -> Result<SubscriptionSyncResult, String> {
     let clean_user = username.trim();
     if clean_user.is_empty() {
-        return Ok(SubscriptionInfo::default());
+        return Ok(SubscriptionSyncResult {
+            subscription: SubscriptionInfo::default(),
+            referral: ReferralSummary::default(),
+        });
     }
     let parsed = parse_auth_url(base_url)?;
     let endpoint = format!(
@@ -517,24 +644,37 @@ pub fn fetch_subscription_status(base_url: &str, username: &str) -> Result<Subsc
     if !parsed_resp.ok && !parsed_resp.detail.trim().is_empty() {
         return Err(parsed_resp.detail);
     }
-    Ok(SubscriptionInfo {
-        tier: parsed_resp.tier,
-        plan_name: parsed_resp.plan_name,
-        active: parsed_resp.active,
-        days_left: parsed_resp.days_left,
-        expires_at: parsed_resp.expires_at,
-        features: parsed_resp.features,
+    Ok(SubscriptionSyncResult {
+        subscription: SubscriptionInfo {
+            tier: parsed_resp.tier,
+            plan_name: parsed_resp.plan_name,
+            active: parsed_resp.active,
+            days_left: parsed_resp.days_left,
+            expires_at: parsed_resp.expires_at,
+            features: parsed_resp.features,
+        },
+        referral: ReferralSummary {
+            code: parsed_resp.referral_code.trim().to_string(),
+            link: parsed_resp.referral_link.trim().to_string(),
+            invited_count: parsed_resp.referrals_count,
+            rewarded_days: parsed_resp.referrals_rewarded,
+        },
     })
+}
+
+#[allow(dead_code)]
+pub fn fetch_subscription_status(base_url: &str, username: &str) -> Result<SubscriptionInfo, String> {
+    fetch_subscription_sync(base_url, username).map(|r| r.subscription)
 }
 
 pub fn spawn_subscription_check(
     username: String,
     ctx: eframe::egui::Context,
-) -> mpsc::Receiver<Result<SubscriptionInfo, String>> {
+) -> mpsc::Receiver<Result<SubscriptionSyncResult, String>> {
     let (tx, rx) = mpsc::channel();
     let url = auth_base_url();
     std::thread::spawn(move || {
-        let res = fetch_subscription_status(&url, &username);
+        let res = fetch_subscription_sync(&url, &username);
         let _ = tx.send(res);
         ctx.request_repaint();
     });
@@ -561,6 +701,7 @@ pub fn spawn_register_request(
     email: String,
     password: String,
     confirm_password: String,
+    referral_code: String,
     ctx: eframe::egui::Context,
 ) -> mpsc::Receiver<Result<AuthSession, String>> {
     let (tx, rx) = mpsc::channel();
@@ -572,7 +713,568 @@ pub fn spawn_register_request(
             &email,
             &password,
             &confirm_password,
+            &referral_code,
         );
+        let _ = tx.send(res);
+        ctx.request_repaint();
+    });
+    rx
+}
+
+#[derive(Serialize)]
+struct ReferralGenerateRequest<'a> {
+    token: &'a str,
+    nonce: &'a str,
+}
+
+#[derive(Deserialize)]
+struct ReferralGenerateResponse {
+    #[serde(default)]
+    ok: bool,
+    #[serde(default)]
+    referral_code: String,
+    #[serde(default)]
+    referral_link: String,
+    #[serde(default)]
+    referrals_count: u32,
+    #[serde(default)]
+    referrals_rewarded: u32,
+    #[serde(default)]
+    detail: String,
+}
+
+static NONCE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+pub fn generate_random_hex8() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x9E37_79B9_7F4A_7C15);
+    let seq = NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id() as u64;
+    let mut x = nanos ^ seq.wrapping_mul(0xBF58_476D_1CE4_E5B9) ^ (pid << 17);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^= x >> 31;
+    format!("{:08x}", (x as u32) ^ ((x >> 32) as u32))
+}
+
+pub fn generate_referral_link(
+    base_url: &str,
+    session_token: &str,
+    nonce: &str,
+) -> Result<ReferralSummary, String> {
+    let tok = session_token.trim();
+    if tok.is_empty() {
+        return Err("Войдите в аккаунт для создания реферальной ссылки".to_string());
+    }
+    let parsed = parse_auth_url(base_url)?;
+    let endpoint = format!("{}/api/referral/generate", parsed.base_path);
+    let payload = serde_json::to_vec(&ReferralGenerateRequest { token: tok, nonce })
+        .map_err(|_| "Не удалось подготовить запрос".to_string())?;
+    let (status, body) = winhttp_request_json("POST", &parsed, &endpoint, Some(&payload))?;
+    let parsed_resp = serde_json::from_slice::<ReferralGenerateResponse>(&body).ok();
+    if !(200..300).contains(&status) {
+        if status == 404 {
+            return Err("Генерация ссылки на сервере пока недоступна".to_string());
+        }
+        if status == 401 {
+            return Err("Сессия истекла — войдите в аккаунт заново".to_string());
+        }
+        let msg = parsed_resp
+            .map(|r| r.detail)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("Ошибка генерации ссылки (HTTP {status})"));
+        return Err(msg);
+    }
+    let resp = parsed_resp.ok_or_else(|| "Некорректный ответ сервера".to_string())?;
+    if !resp.ok {
+        let msg = if resp.detail.trim().is_empty() {
+            "Не удалось сгенерировать ссылку".to_string()
+        } else {
+            resp.detail
+        };
+        return Err(msg);
+    }
+    Ok(ReferralSummary {
+        code: resp.referral_code.trim().to_string(),
+        link: resp.referral_link.trim().to_string(),
+        invited_count: resp.referrals_count,
+        rewarded_days: resp.referrals_rewarded,
+    })
+}
+
+pub fn spawn_generate_referral(
+    session_token: String,
+    ctx: eframe::egui::Context,
+) -> mpsc::Receiver<Result<ReferralSummary, String>> {
+    let (tx, rx) = mpsc::channel();
+    let url = auth_base_url();
+    let nonce = generate_random_hex8();
+    std::thread::spawn(move || {
+        let res = generate_referral_link(&url, &session_token, &nonce);
+        let _ = tx.send(res);
+        ctx.request_repaint();
+    });
+    rx
+}
+
+#[derive(Clone)]
+pub struct PreparedBugScreenshot {
+    pub name: String,
+    pub data_url: String,
+    pub thumb_rgba: Vec<u8>,
+    pub thumb_w: u32,
+    pub thumb_h: u32,
+}
+
+pub fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = *chunk.get(1).unwrap_or(&0) as usize;
+        let b2 = *chunk.get(2).unwrap_or(&0) as usize;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[(triple >> 18) & 0x3F] as char);
+        out.push(TABLE[(triple >> 12) & 0x3F] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(triple >> 6) & 0x3F] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[triple & 0x3F] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+pub fn prepare_bug_screenshot(path: &Path) -> Result<PreparedBugScreenshot, String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|_| "Не удалось открыть выбранный скриншот".to_string())?;
+    if meta.len() > 25 * 1024 * 1024 {
+        return Err("Файл слишком большой (максимум 25 МБ)".to_string());
+    }
+    let raw = std::fs::read(path)
+        .map_err(|_| "Не удалось прочитать файл скриншота".to_string())?;
+    let img = image::load_from_memory(&raw)
+        .map_err(|_| "Поддерживаются только изображения PNG, JPG и WEBP".to_string())?;
+    encode_prepared_bug_image(
+        path.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("screenshot.png")
+            .to_string(),
+        img,
+    )
+}
+
+fn encode_prepared_bug_image(
+    name: String,
+    img: image::DynamicImage,
+) -> Result<PreparedBugScreenshot, String> {
+    let (orig_w, orig_h) = img.dimensions();
+    if orig_w == 0 || orig_h == 0 {
+        return Err("Пустое изображение".to_string());
+    }
+    let base_img = if orig_w > 1280 || orig_h > 1280 {
+        img.resize(1280, 1280, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+
+    let thumb_img = base_img.resize_to_fill(128, 80, image::imageops::FilterType::Triangle);
+    let thumb_rgba8 = thumb_img.into_rgba8();
+    let (thumb_w, thumb_h) = thumb_rgba8.dimensions();
+
+    let mut chosen_jpeg: Option<Vec<u8>> = None;
+    for scale in [1.0_f32, 0.8, 0.62] {
+        let candidate = if (scale - 1.0).abs() < f32::EPSILON {
+            base_img.to_rgb8()
+        } else {
+            let (bw, bh) = base_img.dimensions();
+            let nw = ((bw as f32) * scale).round().max(1.0) as u32;
+            let nh = ((bh as f32) * scale).round().max(1.0) as u32;
+            base_img
+                .resize(nw, nh, image::imageops::FilterType::Triangle)
+                .to_rgb8()
+        };
+        let (cw, ch) = candidate.dimensions();
+        for quality in [84_u8, 70, 56, 42] {
+            let mut buf = Vec::new();
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(
+                Cursor::new(&mut buf),
+                quality,
+            );
+            enc.encode(
+                candidate.as_raw(),
+                cw,
+                ch,
+                image::ExtendedColorType::Rgb8,
+            )
+            .map_err(|_| "Не удалось сжать скриншот".to_string())?;
+            if buf.len() <= 340 * 1024 {
+                chosen_jpeg = Some(buf);
+                break;
+            }
+        }
+        if chosen_jpeg.is_some() {
+            break;
+        }
+    }
+
+    let jpeg_bytes =
+        chosen_jpeg.ok_or_else(|| "Скриншот не поместился в лимит размера".to_string())?;
+    let data_url = format!("data:image/jpeg;base64,{}", encode_base64(&jpeg_bytes));
+    Ok(PreparedBugScreenshot {
+        name,
+        data_url,
+        thumb_rgba: thumb_rgba8.into_raw(),
+        thumb_w,
+        thumb_h,
+    })
+}
+
+pub fn spawn_prepare_bug_screenshot(
+    path: PathBuf,
+    ctx: eframe::egui::Context,
+) -> mpsc::Receiver<Result<PreparedBugScreenshot, String>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let res = prepare_bug_screenshot(&path);
+        let _ = tx.send(res);
+        ctx.request_repaint();
+    });
+    rx
+}
+
+#[cfg(windows)]
+fn read_clipboard_dib_bytes() -> Option<Vec<u8>> {
+    const CF_DIB: u32 = 8;
+    #[link(name = "user32")]
+    extern "system" {
+        fn IsClipboardFormatAvailable(format: u32) -> i32;
+        fn OpenClipboard(hwnd_new_owner: isize) -> i32;
+        fn GetClipboardData(u_format: u32) -> isize;
+        fn CloseClipboard() -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalSize(h_mem: isize) -> usize;
+        fn GlobalLock(h_mem: isize) -> *const u8;
+        fn GlobalUnlock(h_mem: isize) -> i32;
+    }
+    unsafe {
+        if IsClipboardFormatAvailable(CF_DIB) == 0 || OpenClipboard(0) == 0 {
+            return None;
+        }
+        let h_mem = GetClipboardData(CF_DIB);
+        let mut out = None;
+        if h_mem != 0 {
+            let sz = GlobalSize(h_mem);
+            let ptr = GlobalLock(h_mem);
+            if !ptr.is_null() && sz >= 40 && sz <= 48 * 1024 * 1024 {
+                out = Some(std::slice::from_raw_parts(ptr, sz).to_vec());
+            }
+            if !ptr.is_null() {
+                GlobalUnlock(h_mem);
+            }
+        }
+        CloseClipboard();
+        out
+    }
+}
+
+#[cfg(windows)]
+fn decode_cf_dib_to_image(dib: &[u8]) -> Result<image::DynamicImage, String> {
+    if dib.len() < 40 {
+        return Err("В буфере обмена нет изображения".to_string());
+    }
+    let bi_size = u32::from_le_bytes(dib[0..4].try_into().unwrap()) as usize;
+    let width_raw = i32::from_le_bytes(dib[4..8].try_into().unwrap());
+    let height_raw = i32::from_le_bytes(dib[8..12].try_into().unwrap());
+    let bpp = u16::from_le_bytes(dib[14..16].try_into().unwrap());
+    let compression = u32::from_le_bytes(dib[16..20].try_into().unwrap());
+    if bi_size < 40 || bi_size > dib.len() || width_raw <= 0 || height_raw == 0 {
+        return Err("Неподдерживаемый формат изображения из буфера обмена".to_string());
+    }
+    let width = width_raw as u32;
+    let height = height_raw.unsigned_abs();
+    if width > 8192 || height > 8192 || !matches!(bpp, 24 | 32) || !matches!(compression, 0 | 3) {
+        return Err("Поддерживается вставка скриншотов 24/32-bit из буфера обмена".to_string());
+    }
+    let top_down = height_raw < 0;
+    let masks_extra = if bi_size == 40 && compression == 3 { 12 } else { 0 };
+    let px_offset = bi_size.saturating_add(masks_extra);
+    let stride = (((width as usize) * (bpp as usize / 8)) + 3) & !3;
+    let needed = px_offset.saturating_add(stride.saturating_mul(height as usize));
+    if needed > dib.len() {
+        return Err("Повреждённые данные изображения в буфере обмена".to_string());
+    }
+
+    let px = &dib[px_offset..];
+    let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
+    let mut any_nonzero_alpha = bpp == 24;
+    for row in 0..height as usize {
+        let src_row = if top_down { row } else { (height as usize) - 1 - row };
+        let src_line = &px[src_row * stride..src_row * stride + (width as usize) * (bpp as usize / 8)];
+        let dst_line = &mut rgba[row * (width as usize) * 4..(row + 1) * (width as usize) * 4];
+        if bpp == 32 {
+            for col in 0..width as usize {
+                let b = src_line[col * 4];
+                let g = src_line[col * 4 + 1];
+                let r = src_line[col * 4 + 2];
+                let a = src_line[col * 4 + 3];
+                if a != 0 {
+                    any_nonzero_alpha = true;
+                }
+                dst_line[col * 4] = r;
+                dst_line[col * 4 + 1] = g;
+                dst_line[col * 4 + 2] = b;
+                dst_line[col * 4 + 3] = a;
+            }
+        } else {
+            for col in 0..width as usize {
+                let b = src_line[col * 3];
+                let g = src_line[col * 3 + 1];
+                let r = src_line[col * 3 + 2];
+                dst_line[col * 4] = r;
+                dst_line[col * 4 + 1] = g;
+                dst_line[col * 4 + 2] = b;
+                dst_line[col * 4 + 3] = 255;
+            }
+        }
+    }
+    if !any_nonzero_alpha {
+        for chunk in rgba.chunks_exact_mut(4) {
+            chunk[3] = 255;
+        }
+    }
+    let img_buf = image::RgbaImage::from_raw(width, height, rgba)
+        .ok_or_else(|| "Не удалось декодировать изображение из буфера".to_string())?;
+    Ok(image::DynamicImage::ImageRgba8(img_buf))
+}
+
+#[cfg(windows)]
+pub fn spawn_prepare_clipboard_bug_screenshot(
+    ctx: eframe::egui::Context,
+) -> Option<mpsc::Receiver<Result<PreparedBugScreenshot, String>>> {
+    let dib = read_clipboard_dib_bytes()?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let res = decode_cf_dib_to_image(&dib)
+            .and_then(|img| encode_prepared_bug_image("clipboard.png".to_string(), img));
+        let _ = tx.send(res);
+        ctx.request_repaint();
+    });
+    Some(rx)
+}
+
+#[cfg(not(windows))]
+pub fn spawn_prepare_clipboard_bug_screenshot(
+    _ctx: eframe::egui::Context,
+) -> Option<mpsc::Receiver<Result<PreparedBugScreenshot, String>>> {
+    None
+}
+
+#[derive(Serialize)]
+struct SupportAlertRequest<'a> {
+    username: &'a str,
+    contact: &'a str,
+    category: &'a str,
+    title: &'a str,
+    description: &'a str,
+    screenshots: &'a [String],
+    app_version: &'a str,
+}
+
+#[derive(Deserialize)]
+struct SupportAlertResponse {
+    #[serde(default)]
+    ok: bool,
+    #[serde(default)]
+    id: u64,
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    detail: String,
+}
+
+pub fn submit_support_alert(
+    base_url: &str,
+    username: &str,
+    contact: &str,
+    category: &str,
+    title: &str,
+    description: &str,
+    screenshots: &[String],
+) -> Result<String, String> {
+    let clean_title = title.trim();
+    let clean_desc = description.trim();
+    if clean_title.chars().count() < 3 {
+        return Err("Укажите заголовок проблемы (минимум 3 символа)".to_string());
+    }
+    if clean_desc.chars().count() < 5 {
+        return Err("Опишите проблему подробнее (минимум 5 символов)".to_string());
+    }
+    let clean_cat = category.trim();
+    if !BUG_REPORT_CATEGORIES.contains(&clean_cat) {
+        return Err("Выберите раздел из списка".to_string());
+    }
+
+    let parsed = parse_auth_url(base_url)?;
+    let endpoint = format!("{}/api/support/alerts", parsed.base_path);
+    let payload = serde_json::to_vec(&SupportAlertRequest {
+        username: username.trim(),
+        contact: contact.trim(),
+        category: clean_cat,
+        title: clean_title,
+        description: clean_desc,
+        screenshots,
+        app_version: APP_VERSION,
+    })
+    .map_err(|_| "Не удалось подготовить заявку".to_string())?;
+
+    let (status, body) = winhttp_request_bytes(
+        "POST",
+        &parsed,
+        &endpoint,
+        Some(&payload),
+        "Content-Type: application/json\r\nAccept: application/json\r\n\0",
+        256 * 1024,
+        15_000,
+    )?;
+    let parsed_resp = serde_json::from_slice::<SupportAlertResponse>(&body).ok();
+    if !(200..300).contains(&status) {
+        let msg = parsed_resp
+            .map(|r| r.detail)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("Ошибка отправки в поддержку (HTTP {status})"));
+        return Err(msg);
+    }
+    let resp = parsed_resp.ok_or_else(|| "Некорректный ответ сервера".to_string())?;
+    if !resp.ok {
+        return Err(if resp.detail.trim().is_empty() {
+            "Не удалось отправить обращение".to_string()
+        } else {
+            resp.detail
+        });
+    }
+    if !resp.message.trim().is_empty() {
+        Ok(resp.message)
+    } else if resp.id > 0 {
+        Ok(format!("Обращение #{} отправлено в поддержку", resp.id))
+    } else {
+        Ok("Обращение отправлено в поддержку".to_string())
+    }
+}
+
+pub fn spawn_submit_support_alert(
+    username: String,
+    contact: String,
+    category: String,
+    title: String,
+    description: String,
+    screenshots: Vec<String>,
+    ctx: eframe::egui::Context,
+) -> mpsc::Receiver<Result<String, String>> {
+    let (tx, rx) = mpsc::channel();
+    let url = auth_base_url();
+    std::thread::spawn(move || {
+        let res = submit_support_alert(
+            &url,
+            &username,
+            &contact,
+            &category,
+            &title,
+            &description,
+            &screenshots,
+        );
+        let _ = tx.send(res);
+        ctx.request_repaint();
+    });
+    rx
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SupportTicketItem {
+    #[serde(default)]
+    pub id: u64,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub status_label: String,
+    #[serde(default)]
+    pub screenshots_count: u32,
+    #[serde(default)]
+    pub created_at: u64,
+}
+
+#[derive(Deserialize)]
+struct MySupportAlertsResponse {
+    #[serde(default)]
+    ok: bool,
+    #[serde(default)]
+    alerts: Vec<SupportTicketItem>,
+    #[serde(default)]
+    detail: String,
+}
+
+pub fn fetch_my_support_alerts(
+    base_url: &str,
+    session_token: &str,
+) -> Result<Vec<SupportTicketItem>, String> {
+    let tok = session_token.trim();
+    if tok.is_empty() {
+        return Err("Войдите в аккаунт заново для загрузки обращений".to_string());
+    }
+    let parsed = parse_auth_url(base_url)?;
+    let endpoint = format!("{}/api/support/my-alerts", parsed.base_path);
+    let payload = serde_json::to_vec(&SessionTokenRequest { token: tok })
+        .map_err(|_| "Не удалось подготовить запрос".to_string())?;
+    let (status, body) = winhttp_request_json("POST", &parsed, &endpoint, Some(&payload))?;
+    let parsed_resp = serde_json::from_slice::<MySupportAlertsResponse>(&body).ok();
+    if !(200..300).contains(&status) {
+        if status == 404 {
+            return Ok(Vec::new());
+        }
+        if status == 401 {
+            return Err("Сессия истекла — войдите в аккаунт заново".to_string());
+        }
+        let msg = parsed_resp
+            .map(|r| r.detail)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("Ошибка загрузки обращений (HTTP {status})"));
+        return Err(msg);
+    }
+    let resp = parsed_resp.ok_or_else(|| "Некорректный ответ сервера".to_string())?;
+    if !resp.ok {
+        return Err(if resp.detail.trim().is_empty() {
+            "Не удалось загрузить обращения".to_string()
+        } else {
+            resp.detail
+        });
+    }
+    Ok(resp.alerts)
+}
+
+pub fn spawn_fetch_my_alerts(
+    session_token: String,
+    ctx: eframe::egui::Context,
+) -> mpsc::Receiver<Result<Vec<SupportTicketItem>, String>> {
+    let (tx, rx) = mpsc::channel();
+    let url = auth_base_url();
+    std::thread::spawn(move || {
+        let res = fetch_my_support_alerts(&url, &session_token);
         let _ = tx.send(res);
         ctx.request_repaint();
     });
@@ -948,19 +1650,37 @@ mod tests {
     fn parses_login_and_register_responses() {
         let ok = parse_auth_response(
             200,
-            r#"{"ok":true,"username":"Invoker_9K","email":"inv@dota.gg","message":"Вход выполнен.","subscription":{"tier":"pro","plan_name":"DotaBooster Pro","active":true,"days_left":30,"expires_at":1900000000,"features":["Всё из тарифа Базовый"]}}"#.as_bytes(),
+            r#"{"ok":true,"username":"Invoker_9K","email":"inv@dota.gg","referral_code":"Invoker_9K-a1b2c3d4e5f60718293a","referral_link":"https://dotabooster.online/?tab=pricing&ref=Invoker_9K-a1b2c3d4e5f60718293a","referrals_count":2,"referrals_rewarded":20,"message":"Вход выполнен.","subscription":{"tier":"pro","plan_name":"DotaBooster Pro","active":true,"days_left":10,"expires_at":1900000000,"features":["Всё из тарифа Базовый"]}}"#.as_bytes(),
             "invoker_9k",
         )
         .unwrap();
         assert_eq!(ok.username, "Invoker_9K");
         assert_eq!(ok.email, "inv@dota.gg");
         assert!(ok.subscription.is_pro());
-        assert_eq!(ok.subscription.days_left, 30);
+        assert_eq!(ok.subscription.days_left, 10);
+        assert_eq!(ok.referral.code, "Invoker_9K-a1b2c3d4e5f60718293a");
+        assert!(ok.referral.has_signed_code());
+        assert_eq!(
+            ok.referral.resolved_link(),
+            "https://dotabooster.online/?tab=pricing&ref=Invoker_9K-a1b2c3d4e5f60718293a"
+        );
+        assert_eq!(ok.referral.invited_count, 2);
+        assert_eq!(ok.referral.rewarded_days, 20);
 
         let url = subscriptions_url_for_user("crimson", "admin", "admin@dotabooster.local");
         assert!(url.contains("source=app"));
         assert!(url.contains("account=admin"));
         assert!(url.contains("email=admin%40dotabooster.local"));
+
+        // Unsigned/legacy bare usernames must never resolve into forgeable referral links
+        let unsigned = ReferralSummary {
+            code: "admin".to_string(),
+            link: "https://dotabooster.online/?ref=admin".to_string(),
+            invited_count: 0,
+            rewarded_days: 0,
+        };
+        assert!(!unsigned.has_signed_code());
+        assert_eq!(unsigned.resolved_link(), "");
 
         let created = parse_auth_response(
             201,
@@ -982,6 +1702,27 @@ mod tests {
     }
 
     #[test]
+    fn encodes_base64_generates_nonce_and_compresses_bug_screenshot() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"Dota"), "RG90YQ==");
+        let n1 = generate_random_hex8();
+        let n2 = generate_random_hex8();
+        assert_eq!(n1.len(), 8);
+        assert!(n1.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(n1, n2);
+
+        let big = image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(1920, 1080, |x, y| {
+            image::Rgba([(x & 255) as u8, (y & 255) as u8, 120, 255])
+        }));
+        let prepared = encode_prepared_bug_image("shot.png".to_string(), big).unwrap();
+        assert!(prepared.data_url.starts_with("data:image/jpeg;base64,"));
+        assert!(prepared.data_url.len() <= 470_000);
+        assert_eq!(prepared.thumb_w, 128);
+        assert_eq!(prepared.thumb_h, 80);
+        assert_eq!(prepared.thumb_rgba.len(), 128 * 80 * 4);
+    }
+
+    #[test]
     fn parses_semver_and_compares_versions() {
         assert_eq!(parse_semver_tuple("v0.3.1"), Some((0, 3, 1)));
         assert_eq!(parse_semver_tuple("0.4"), Some((0, 4, 0)));
@@ -1000,5 +1741,8 @@ mod tests {
         assert!(validate_registration_fields("valid_user", "a@b.com", "12345", "12345").is_err());
         assert!(validate_registration_fields("valid_user", "a@b.com", "secret123", "other123").is_err());
         assert!(validate_registration_fields("valid_user", "a@b.com", "secret123", "secret123").is_ok());
+        // Over 72 UTF-8 bytes must be rejected before hitting bcrypt
+        let cyrillic_40 = "ф".repeat(40);
+        assert!(validate_registration_fields("valid_user", "a@b.com", &cyrillic_40, &cyrillic_40).is_err());
     }
 }

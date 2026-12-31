@@ -519,77 +519,86 @@ fn build_board_threat_cards_for_matchup(my_hero: &str, enemies: &[String]) -> Ve
     for ek in enemies {
         let hero_name = format_hero_name(ek);
         let (mut title, mut tag) = match ek.as_str() {
-            "necrolyte" => (format!("{hero_name}: Коса и хил"), "Vessel / BKB"),
-            "lion" => (format!("{hero_name}: Хекс и палец"), "BKB / Lotus"),
-            "dazzle" => (format!("{hero_name}: Грейв и хил"), "Vessel / Фокус"),
-            "oracle" => (format!("{hero_name}: Ульт-сейв"), "Фокус / Nullifier"),
-            "phantom_assassin" => (format!("{hero_name}: Крит и миссы"), "MKB / Break"),
-            "phantom_lancer" => (format!("{hero_name}: Иллюзии"), "Mjollnir / AoE"),
-            "bristleback" => (format!("{hero_name}: Спина и хил"), "Silver / Vessel"),
-            "legion_commander" => (format!("{hero_name}: Дуэль"), "Linken's / Сейв"),
-            "doom_bringer" => (format!("{hero_name}: Ульт Дума"), "Linken's / Lotus"),
-            "pudge" => (format!("{hero_name}: Хук и ульт"), "Сквозь BKB"),
-            "axe" => (format!("{hero_name}: Агр Акса"), "Eul / Сейв"),
-            "storm_spirit" => (format!("{hero_name}: Влёт Шторма"), "Orchid / BKB"),
-            "zuus" => (format!("{hero_name}: Маг. урон"), "BKB / Pipe"),
-            "skywrath_mage" => (format!("{hero_name}: Сало и прокаст"), "Force / BKB"),
-            "slark" => (format!("{hero_name}: Эскейп и пакт"), "Force / Hex"),
-            "huskar" => (format!("{hero_name}: Хил и агрессия"), "Spirit Vessel"),
-            "viper" => (format!("{hero_name}: Яд и Break"), "BKB / Force"),
-            "juggernaut" => (format!("{hero_name}: Omnislash"), "Ghost / Eul"),
-            "ursa" => (format!("{hero_name}: Физ-бёрст"), "Ghost / Force"),
-            "antimage" => (format!("{hero_name}: Сжигает ману"), "Контроль / BKB"),
-            "enigma" => (format!("{hero_name}: Black Hole"), "Спред / Сбивка"),
-            "faceless_void" => (format!("{hero_name}: Купол"), "Aeon / Спред"),
-            "magnataur" => (format!("{hero_name}: RP и ввоз"), "Позиционка / BKB"),
-            "earthshaker" => (format!("{hero_name}: Эхо-слэм"), "Спред / BKB"),
-            "sand_king" => (format!("{hero_name}: Инициация"), "BKB / Сентри"),
-            "tinker" => (format!("{hero_name}: Спам и миссы"), "Blink / BKB"),
-            "obsidian_destroyer" => (format!("{hero_name}: Чистый урон"), "BKB / Hex"),
-            "silencer" => (format!("{hero_name}: Глобал сало"), "BKB / Lotus / Manta"),
-            "medusa" => (format!("{hero_name}: Мана-щит"), "Halberd / Diffus"),
-            "templar_assassin" => (format!("{hero_name}: Физ-бёрст"), "Ghost / Броня"),
-            "sven" | "monkey_king" | "marci" | "kez" => {
-                (format!("{hero_name}: Высокий урон"), "Ghost / Halberd")
-            }
-            "riki" | "bounty_hunter" | "clinkz" | "nyx_assassin" | "mirana" => {
-                (format!("{hero_name}: Невидимость"), "Dust / Sentry")
-            }
-            "naga_siren" | "chaos_knight" | "terrorblade" | "meepo" | "broodmother" => {
-                (format!("{hero_name}: Иллюзии/саммон"), "Mjollnir / AoE")
-            }
-            "alchemist" | "morphling" | "life_stealer" | "abaddon" | "shredder" | "dragon_knight" => {
-                (format!("{hero_name}: Сильный реген"), "Vessel / Skadi")
-            }
-            "sniper" | "drow_ranger" | "muerta" => {
-                (format!("{hero_name}: Дальний урон"), "Blink / Врыв")
-            }
-            "batrider" | "bane" | "spirit_breaker" | "bloodseeker" => {
-                (format!("{hero_name}: Фокус в 1 цель"), "Linken's / Lotus")
-            }
-            "witch_doctor" | "crystal_maiden" | "shadow_shaman" | "warlock" => {
-                (format!("{hero_name}: Каст-ульт"), "Сбивка / BKB")
-            }
-            "leshrac" | "lina" | "invoker" | "queenofpain" | "puck" | "death_prophet" => {
-                (format!("{hero_name}: Маг-темп"), "BKB / Pipe")
-            }
+            "necrolyte" => (format!("{hero_name}: лечится и добивает ультой"), "Vessel / BKB"),
+            "lion" => (format!("{hero_name}: два оглушения и сильная ульта"), "BKB / Lotus"),
+            "dazzle" => (format!("{hero_name}: не даёт врагу умереть"), "Бей первым"),
+            "oracle" => (format!("{hero_name}: спасает союзника ультой"), "Бей первым"),
+            "phantom_assassin" => (format!("{hero_name}: огромные криты и уклонение"), "Нужен MKB"),
+            "phantom_lancer" => (format!("{hero_name}: создаёт кучу копий"), "Урон по области"),
+            "bristleback" => (format!("{hero_name}: мало урона в спину и хил"), "Silver / хил-рез"),
+            "legion_commander" => (format!("{hero_name}: вызывает 1 на 1 в дуэль"), "Linken's / защита"),
+            "doom_bringer" => (format!("{hero_name}: выключает скиллы и лечение"), "Linken's / Lotus"),
+            "pudge" => (format!("{hero_name}: притягивает крюком в толпу"), "Следи за картой"),
+            "axe" => (format!("{hero_name}: заставляет бить его в броню"), "Eul's / отойди"),
+            "storm_spirit" => (format!("{hero_name}: мгновенно прилетает издали"), "Orchid / BKB"),
+            "zuus" => (format!("{hero_name}: бьёт молниями по всей карте"), "BKB / Pipe"),
+            "skywrath_mage" => (format!("{hero_name}: запрещает магию и сжигает"), "Force / BKB"),
+            "slark" => (format!("{hero_name}: убегает и быстро лечится"), "Force / Hex"),
+            "huskar" => (format!("{hero_name}: очень сильно лечится в бою"), "Spirit Vessel"),
+            "viper" => (format!("{hero_name}: сильно замедляет ядом"), "BKB / Force"),
+            "juggernaut" => (format!("{hero_name}: неуязвим во время ульты"), "Ghost / Eul's"),
+            "ursa" => (format!("{hero_name}: мгновенно рвёт вблизи"), "Ghost / Force"),
+            "antimage" => (format!("{hero_name}: сжигает ману и упрыгивает"), "Контроль / BKB"),
+            "enigma" => (format!("{hero_name}: стягивает всех в чёрную дыру"), "Не стой в куче"),
+            "faceless_void" => (format!("{hero_name}: замораживает всех в куполе"), "Не стой в куче"),
+            "magnataur" => (format!("{hero_name}: стягивает ультой и увозит"), "Не стой в куче"),
+            "earthshaker" => (format!("{hero_name}: взрывной удар по толпе"), "Не стой в куче"),
+            "sand_king" => (format!("{hero_name}: прячется в песке и оглушает"), "BKB / Sentry"),
+            "night_stalker" => (format!("{hero_name}: очень опасен ночью"), "Держись с командой"),
+            "tinker" => (format!("{hero_name}: постоянно бьёт и слепит"), "Blink / BKB"),
+            "obsidian_destroyer" => (format!("{hero_name}: огромный чистый урон с руки"), "BKB / Hex"),
+            "silencer" => (format!("{hero_name}: отключает магию всей команде"), "BKB / Manta"),
+            "medusa" => (format!("{hero_name}: прочный щит от маны"), "Halberd / Diffus"),
+            "templar_assassin" => (format!("{hero_name}: блокирует удары и бьёт сильно"), "Ghost / броня"),
+            "sven" | "monkey_king" | "marci" | "kez" => (
+                format!("{hero_name}: очень высокий урон с руки"),
+                "Ghost / Halberd",
+            ),
+            "riki" | "bounty_hunter" | "clinkz" | "nyx_assassin" | "mirana" => (
+                format!("{hero_name}: нападает из невидимости"),
+                "Dust / Sentry",
+            ),
+            "naga_siren" | "chaos_knight" | "terrorblade" | "meepo" | "broodmother" => (
+                format!("{hero_name}: много копий или существ"),
+                "Mjollnir / AoE",
+            ),
+            "alchemist" | "morphling" | "life_stealer" | "abaddon" | "shredder" | "dragon_knight" => (
+                format!("{hero_name}: быстро восстанавливает HP"),
+                "Vessel / Skadi",
+            ),
+            "sniper" | "drow_ranger" | "muerta" => (
+                format!("{hero_name}: больно стреляет издалека"),
+                "Blink к нему",
+            ),
+            "batrider" | "bane" | "spirit_breaker" | "bloodseeker" => (
+                format!("{hero_name}: надолго ловит одну цель"),
+                "Linken's / Lotus",
+            ),
+            "witch_doctor" | "crystal_maiden" | "shadow_shaman" | "warlock" => (
+                format!("{hero_name}: опасная ульта, нужно сбить"),
+                "Оглушение / BKB",
+            ),
+            "leshrac" | "lina" | "invoker" | "queenofpain" | "puck" | "death_prophet" => (
+                format!("{hero_name}: быстрый магический урон"),
+                "BKB / Pipe",
+            ),
             _ => {
                 let (problem, role_tag) = find_catalog_hero(ek)
                     .map(|c| match c.style {
                         BuildStyle::CarryCleave | BuildStyle::CarryProc => {
-                            ("Физ-урон в драке", "Ghost / Halberd")
+                            ("большой урон с руки", "Ghost / броня")
                         }
-                        BuildStyle::CarryIllusion => ("Иллюзии / давление", "Mjollnir / Crimson"),
-                        BuildStyle::CarryRanged => ("Урон с дистанции", "Blink / Gap-close"),
-                        BuildStyle::MidMagicCast => ("Магический прокаст", "BKB / Pipe"),
-                        BuildStyle::MidTempoBottle => ("Мобильный ганг", "Orchid / TP"),
-                        BuildStyle::MidRightClick => ("Темповый физурон", "BKB / Ghost"),
-                        BuildStyle::OfflaneInitiator => ("Врыв в команду", "Позиционка / BKB"),
-                        BuildStyle::OfflaneAuraTank => ("Живучесть и ауры", "Vessel / Skadi"),
-                        BuildStyle::SupportRoam4 => ("Ротации и ганги", "Вижн / TP"),
-                        BuildStyle::SupportBackline5 => ("Сейв и контроль", "Фокус саппорта"),
+                        BuildStyle::CarryIllusion => ("много копий-иллюзий", "Mjollnir / AoE"),
+                        BuildStyle::CarryRanged => ("бьёт с большой дистанции", "Blink к нему"),
+                        BuildStyle::MidMagicCast => ("сильный урон скиллами", "BKB / Pipe"),
+                        BuildStyle::MidTempoBottle => ("быстро прыгает по линиям", "Orchid / TP"),
+                        BuildStyle::MidRightClick => ("опасно бьёт с руки", "BKB / Ghost"),
+                        BuildStyle::OfflaneInitiator => ("прыгает и оглушает врагов", "Держи дистанцию"),
+                        BuildStyle::OfflaneAuraTank => ("очень живучий впереди", "Vessel / Skadi"),
+                        BuildStyle::SupportRoam4 => ("часто нападает с других линий", "Ставь варды"),
+                        BuildStyle::SupportBackline5 => ("лечит и защищает своих", "Бей первым"),
                     })
-                    .unwrap_or(("Контроль и урон", "BKB / Позиционка"));
+                    .unwrap_or(("сильный контроль и урон", "BKB / защита"));
                 (format!("{hero_name}: {problem}"), role_tag)
             }
         };

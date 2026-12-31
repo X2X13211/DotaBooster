@@ -6,7 +6,7 @@
   <meta name="robots" content="noindex, nofollow" />
   <title>DotaBooster — Оплата подписки</title>
   <link rel="icon" type="image/png" href="/static/db_avatar.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=4" />
+  <link rel="stylesheet" href="/static/styles.css?v=14" />
 </head>
 <body>
   <canvas id="bg-canvas" aria-hidden="true"></canvas>
@@ -18,13 +18,6 @@
     <section class="checkout-card" aria-labelledby="checkout-heading">
       <div class="plan-top-line"></div>
       <div class="checkout-inner">
-        <a id="back-link" href="/" class="back-link">
-          <svg class="back-arrow" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M10.5 3.5L5.5 8L10.5 12.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-          <span>Назад к подпискам</span>
-        </a>
-
         <h1 id="checkout-heading" class="checkout-title">Оплата подписки Pro</h1>
 
         <div class="order-summary">
@@ -50,6 +43,8 @@
               type="text"
               autocomplete="username"
               placeholder="Логин или почта"
+              minlength="3"
+              maxlength="120"
               required
             />
           </div>
@@ -62,6 +57,7 @@
               type="email"
               autocomplete="email"
               placeholder="Введите почту для чека"
+              minlength="5"
               maxlength="120"
               required
             />
@@ -75,7 +71,8 @@
                 name="promo_code"
                 type="text"
                 placeholder="Введите промокод"
-                maxlength="32"
+                minlength="3"
+                maxlength="24"
               />
               <button id="apply-promo-btn" type="button" class="promo-inline-btn">Применить</button>
             </div>
@@ -85,13 +82,22 @@
           <button id="pay-btn" type="submit" class="plan-btn plan-btn-primary">
             Оплатить 299 ₽
           </button>
+
+          <div class="checkout-back-wrap">
+            <a id="back-link" href="/" class="back-link">
+              <svg class="back-arrow" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M10.5 3.5L5.5 8L10.5 12.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <span>Назад к подпискам</span>
+            </a>
+          </div>
         </form>
       </div>
     </section>
   </main>
 
   <script type="module" src="/static/scene.js?v=4"></script>
-  <script src="/static/checkout.js?v=4"></script>
+  <script src="/static/checkout.js?v=6"></script>
   <script src="/static/metrika-consent.js?v=4"></script>
 </body>
 </html>

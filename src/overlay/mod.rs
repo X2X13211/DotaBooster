@@ -303,6 +303,8 @@ pub struct CoachBoardData {
     pub advice_detail: String,
     pub skill_hint: String,
     pub skill_icon: Option<Arc<DecodedIcon>>,
+    pub talent_title: String,
+    pub talent_detail: String,
     pub build_stage_tag: String,
     pub build_items: Vec<BoardBuildItem>,
     pub neutral_title: String,
@@ -407,10 +409,15 @@ impl OverlayController {
     }
 
     pub fn show_skill_pill(&self, skill_name: &str, icon: Option<Arc<DecodedIcon>>) {
+        let label = if skill_name.starts_with("Талант") || skill_name.starts_with("Прокачай:") {
+            skill_name.to_string()
+        } else {
+            format!("Прокачай: {skill_name}")
+        };
         let _ = self.tx.send(OverlayCmd::ShowSkillPill(
-            format!("Прокачай: {skill_name}"),
+            label,
             icon,
-            Duration::from_secs(8),
+            Duration::from_secs(12),
         ));
     }
 
@@ -513,14 +520,15 @@ mod win32_overlay {
         GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect, IsIconic,
         IsWindowVisible, PeekMessageW, RegisterClassExW, SetWindowPos, ShowWindow,
         TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, MSG, PM_REMOVE, SM_CXSCREEN,
-        SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
+        SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW,
+        SW_HIDE,
         SW_SHOWNOACTIVATE, ULW_ALPHA, WM_HOTKEY, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
         WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
     const LOGICAL_W: f32 = 548.0;
-    const BOARD_W: f32 = 860.0;
-    const BOARD_H: f32 = 340.0;
+    const BOARD_W: f32 = 940.0;
+    const BOARD_H: f32 = 344.0;
     const BUILD_W: f32 = 382.0;
     const DOCK_W: f32 = 42.0;
     const DOCK_H: f32 = 118.0;
@@ -927,6 +935,8 @@ mod win32_overlay {
         let mut last_menu_topmost = Instant::now();
         let mut last_draft_topmost = Instant::now();
 
+        let mut prev_dota_fg = false;
+
         loop {
             let mut msg: MSG = unsafe { std::mem::zeroed() };
             while unsafe { PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) } != 0 {
@@ -1299,6 +1309,9 @@ mod win32_overlay {
                 }
             }
 
+            let dota_fg = is_dota_foreground();
+            let became_dota_fg = dota_fg && !prev_dota_fg;
+            prev_dota_fg = dota_fg;
             let dpi = unsafe { GetDpiForSystem() }.max(96) as f32;
             let scale = (dpi / 96.0).clamp(1.0, 2.5) * user_scale;
             let win_alpha = (user_opacity * 255.0).round().clamp(40.0, 255.0) as u8;
@@ -1323,7 +1336,8 @@ mod win32_overlay {
                     last_hud_pulse_redraw = Instant::now();
                     hud_dirty = true;
                 }
-                let need_topmost = !toast_shown || last_toast_topmost.elapsed() >= Duration::from_secs(2);
+                let need_topmost =
+                    !toast_shown || became_dota_fg || last_toast_topmost.elapsed() >= Duration::from_secs(2);
                 let need_redraw = hud_dirty
                     || toast_or_skill_active
                     || prev_toast_or_skill != toast_or_skill_active
@@ -1373,7 +1387,7 @@ mod win32_overlay {
                     }
                 } else {
                     let need_topmost =
-                        !board_shown || last_board_topmost.elapsed() >= Duration::from_secs(2);
+                        !board_shown || became_dota_fg || last_board_topmost.elapsed() >= Duration::from_secs(2);
                     if board_dirty || !board_shown || need_topmost {
                         if board_dirty || !board_shown {
                             board_dirty = false;
@@ -1430,7 +1444,7 @@ mod win32_overlay {
                     }
                 } else {
                     let need_topmost =
-                        !build_shown || last_build_topmost.elapsed() >= Duration::from_secs(2);
+                        !build_shown || became_dota_fg || last_build_topmost.elapsed() >= Duration::from_secs(2);
                     if build_dirty || !build_shown || need_topmost {
                         build_dirty = false;
                         let col_count = build_win_data.items.len().clamp(1, 5);
@@ -1483,7 +1497,7 @@ mod win32_overlay {
                     }
                 } else {
                     let need_topmost =
-                        !minimap_shown || last_minimap_topmost.elapsed() >= Duration::from_secs(2);
+                        !minimap_shown || became_dota_fg || last_minimap_topmost.elapsed() >= Duration::from_secs(2);
                     let ward_animating = !minimap_data.enemy_wards.is_empty();
                     if minimap_dirty || !minimap_shown || need_topmost || ward_animating {
                         minimap_dirty = false;
@@ -1559,7 +1573,7 @@ mod win32_overlay {
                         }
                     }
                     let need_topmost =
-                        !dock_shown || last_dock_topmost.elapsed() >= Duration::from_secs(2);
+                        !dock_shown || became_dota_fg || last_dock_topmost.elapsed() >= Duration::from_secs(2);
                     let dock_scale = (dpi / 96.0).clamp(1.0, 2.5);
                     if dock_dirty || !dock_shown || need_topmost {
                         dock_dirty = false;
@@ -1588,7 +1602,6 @@ mod win32_overlay {
             }
 
             // 6. Clickable In-Game Dota 2 Main Menu Role Pill Bar
-            let dota_fg = is_dota_foreground();
             let gsi_live = menu_data.live_dot[1] > 150;
             let show_menu = !hwnd_menu.is_null()
                 && menu_data.visible
@@ -3068,7 +3081,7 @@ mod win32_overlay {
                         screen_y,
                         canvas.w as i32,
                         canvas.h as i32,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
                     );
                 } else if refresh_topmost {
                     SetWindowPos(
@@ -3078,7 +3091,7 @@ mod win32_overlay {
                         0,
                         0,
                         0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
                     );
                 }
 
@@ -3433,8 +3446,8 @@ mod win32_overlay {
             let alpha = (elapsed / 0.18).clamp(0.0, 1.0).min(((total - elapsed) / 0.35).clamp(0.0, 1.0));
             let a_u8 = (alpha * 255.0).round() as u8;
 
-            let pill_w = 294.0 * scale;
-            let pill_h = 36.0 * scale;
+            let pill_w = 436.0 * scale;
+            let pill_h = 38.0 * scale;
             let pill_x = pad + (card_w - pill_w) * 0.5;
             let sk_bg = lerp_rgba(
                 c32_rgba(pal.sidebar_bg, (242.0 * alpha) as u8),
@@ -4269,7 +4282,7 @@ mod win32_overlay {
             );
         }
 
-        let skill_block_y = col_top + col_h - 68.0 * scale;
+        let skill_block_y = col_top + col_h - 140.0 * scale;
         c.draw_text(
             fonts.bold(),
             "ПРОКАЧКА",
@@ -4283,14 +4296,14 @@ mod win32_overlay {
             c1_x + 12.0 * scale,
             pill_y,
             col_w - 24.0 * scale,
-            36.0 * scale,
+            34.0 * scale,
             8.0 * scale,
             [36, 33, 42, 255],
         );
         if let Some(ref ic) = data.skill_icon {
             let fsz = 24.0 * scale;
             let fx = c1_x + 18.0 * scale;
-            let fy = pill_y + (36.0 * scale - fsz) * 0.5;
+            let fy = pill_y + (34.0 * scale - fsz) * 0.5;
             c.fill_rounded_rect(fx, fy, fsz, fsz, 5.5 * scale, [204, 150, 62, 255]);
             c.blit_icon_rounded(
                 fx + 1.0 * scale,
@@ -4304,8 +4317,8 @@ mod win32_overlay {
         } else {
             c.fill_circle(
                 c1_x + 30.0 * scale,
-                pill_y + 18.0 * scale,
-                9.0 * scale,
+                pill_y + 17.0 * scale,
+                8.5 * scale,
                 [232, 146, 38, 255],
             );
         }
@@ -4313,11 +4326,66 @@ mod win32_overlay {
             fonts.bold(),
             &data.skill_hint,
             c1_x + 48.0 * scale,
-            pill_y + 18.0 * scale,
-            12.2 * scale,
+            pill_y + 17.0 * scale,
+            12.0 * scale,
             [242, 240, 245, 255],
             col_w - 60.0 * scale,
         );
+
+        let talent_label_y = pill_y + 44.0 * scale;
+        c.draw_text(
+            fonts.bold(),
+            "ТАЛАНТ (МАКС. ВИНРЕЙТ)",
+            c1_x + 12.0 * scale,
+            talent_label_y,
+            10.2 * scale,
+            [149, 143, 158, 255],
+        );
+        let talent_card_y = talent_label_y + 14.0 * scale;
+        c.fill_rounded_rect(
+            c1_x + 12.0 * scale,
+            talent_card_y,
+            col_w - 24.0 * scale,
+            60.0 * scale,
+            8.0 * scale,
+            [32, 42, 37, 255],
+        );
+        c.stroke_rounded_rect(
+            c1_x + 12.0 * scale,
+            talent_card_y,
+            col_w - 24.0 * scale,
+            60.0 * scale,
+            8.0 * scale,
+            1.0 * scale,
+            [72, 186, 122, 145],
+        );
+        let t_title = if data.talent_title.is_empty() {
+            "Загрузка талантов героя..."
+        } else {
+            data.talent_title.as_str()
+        };
+        c.draw_text_clipped(
+            fonts.bold(),
+            t_title,
+            c1_x + 20.0 * scale,
+            talent_card_y + 18.0 * scale,
+            11.8 * scale,
+            [116, 232, 158, 255],
+            col_w - 40.0 * scale,
+        );
+        if !data.talent_detail.is_empty() {
+            c.draw_text_wrapped(
+                fonts.regular(),
+                &data.talent_detail,
+                c1_x + 20.0 * scale,
+                talent_card_y + 34.0 * scale,
+                14.0 * scale,
+                10.6 * scale,
+                [214, 210, 224, 255],
+                col_w - 40.0 * scale,
+                2,
+            );
+        }
 
         // COLUMN 2: СБОРКА + НЕЙТРАЛКА
         let mut y2 = col_top + 18.0 * scale;
@@ -4552,24 +4620,29 @@ mod win32_overlay {
                     );
                     text_x = c3_x + 42.0 * scale;
                 }
-                let title_w = (c3_x + col_w - 72.0 * scale - text_x).max(40.0 * scale);
+                let tag_px = 9.5 * scale;
+                let tag_w = c
+                    .measure_text(fonts.bold(), &th.tag, tag_px)
+                    .min(118.0 * scale)
+                    .max(42.0 * scale);
+                let title_w = (c3_x + col_w - tag_w - 22.0 * scale - text_x).max(40.0 * scale);
                 c.draw_text_clipped(
                     fonts.regular(),
                     &th.title,
                     text_x,
                     y3 + 11.0 * scale,
-                    11.0 * scale,
+                    10.8 * scale,
                     [242, 240, 245, 255],
                     title_w,
                 );
                 c.draw_text_clipped(
                     fonts.bold(),
                     &th.tag,
-                    c3_x + col_w - 66.0 * scale,
+                    c3_x + col_w - 15.0 * scale - tag_w,
                     y3 + 11.0 * scale,
-                    9.8 * scale,
+                    tag_px,
                     [230, 172, 78, 255],
-                    54.0 * scale,
+                    tag_w + 2.0 * scale,
                 );
                 y3 += 24.5 * scale;
             }
@@ -5349,7 +5422,7 @@ mod win32_overlay {
                     timer1_hot: true,
                     timer2_label: "Мудрость 1:28".to_string(),
                     timer2_hot: false,
-                    status_pill: "Выкуп ОК · 210з".to_string(),
+                    status_pill: "Выкуп · 210з".to_string(),
                     status_ready: true,
                     kda_label: "КДА 3 / 0 / 2".to_string(),
                     cs_label: "Крипы 34/6 · 495 GPM".to_string(),

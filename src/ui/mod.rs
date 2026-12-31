@@ -6,10 +6,13 @@ use crate::audio::{
 };
 use crate::auth::{
     clear_saved_auth_session, load_saved_auth_session, logout_with_token, open_url_in_browser,
-    save_saved_auth_session, spawn_install_release_update, spawn_login_request,
-    spawn_register_request, spawn_release_check, spawn_session_resume, spawn_subscription_check,
-    subscriptions_url_for_user, validate_registration_fields, AuthSession, ReleaseUpdateInfo,
-    SubscriptionInfo, APP_VERSION,
+    save_saved_auth_session, spawn_fetch_my_alerts, spawn_generate_referral,
+    spawn_install_release_update, spawn_login_request, spawn_prepare_bug_screenshot,
+    spawn_prepare_clipboard_bug_screenshot, spawn_register_request, spawn_release_check,
+    spawn_session_resume, spawn_submit_support_alert, spawn_subscription_check,
+    subscriptions_url_for_user, validate_registration_fields, AuthSession, PreparedBugScreenshot,
+    ReferralSummary, ReleaseUpdateInfo, SubscriptionInfo, SubscriptionSyncResult,
+    SupportTicketItem, APP_VERSION, BUG_REPORT_CATEGORIES, TELEGRAM_URL,
 };
 use crate::coach::build::{
     analyze_live_build, evaluate_starting_gold_advice, resolve_role_build_stages, LiveBuildPlan,
@@ -30,8 +33,7 @@ use crate::coach::{
 use crate::gsi::server::{SharedGsiState, DEFAULT_GSI_PORT, GSI_AUTH_TOKEN};
 use crate::gsi::types::{format_hero_name, format_item_name, MatchPhase, NormalizedGameState};
 use crate::meta::{
-    format_time_ago, normalize_hero_key, normalize_item_key, DecodedIcon, MetaService,
-    RuneIconKind, SyncStatus,
+    normalize_hero_key, normalize_item_key, DecodedIcon, MetaService, RuneIconKind, SyncStatus,
 };
 use crate::overlay::{
     BoardBuildItem, BoardThreatItem, BuildCounterPin, BuildWindowData, BuildWindowItem,
@@ -52,8 +54,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use visuals::{
-    build_banner_bg_shape, build_nick_badge_texture, draw_account_icon, draw_account_row_icon,
-    draw_ban_icon, draw_chevron_icon, draw_crimson_slider, draw_eye_icon,
+    blend_color, build_banner_bg_shape, build_nick_badge_texture, draw_account_icon,
+    draw_account_row_icon, draw_ban_icon, draw_chevron_icon, draw_crimson_slider, draw_eye_icon,
     draw_heart_icon, draw_hero_pool_tile, draw_map_legend_icon, draw_minimap_showcase_card,
     draw_pace_gauge, draw_profile_avatar, draw_pts_toggle, draw_role_icon, draw_screen_preview,
     draw_segmented_bar, draw_segmented_choices, draw_setting_icon, draw_sidebar_icon,
@@ -76,7 +78,14 @@ enum NavTab {
     Match,
     MyHeroes,
     Settings,
+    BugReport,
     Account,
+}
+
+struct AttachedBugShot {
+    name: String,
+    data_url: String,
+    thumb_tex: egui::TextureHandle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,6 +197,26 @@ struct LiveCoachCore {
     latest_draft_overlay_keys: Vec<String>,
     pending_toggle_favs: Vec<(Role, String)>,
     draft_matchups_warmed: Option<(String, Role)>,
+}
+
+fn format_talent_board_card(rec: Option<crate::coach::TalentRecommendation>) -> (String, String) {
+    let Some(tr) = rec else {
+        return (String::new(), String::new());
+    };
+    let check = if tr.already_picked { " ✓" } else { "" };
+    let title = if let Some(wr) = tr.best_wr {
+        format!("Тир {} · {}: {:.1}% WR{}", tr.tier, tr.best_side_label, wr, check)
+    } else {
+        format!("Тир {} · {} (реком.){}", tr.tier, tr.best_side_label, check)
+    };
+    let alt_label = if tr.is_left { "Прав" } else { "Лев" };
+    let best_short_lbl = if tr.is_left { "Лев" } else { "Прав" };
+    let cmp = match (tr.best_wr, tr.alt_wr) {
+        (Some(b), Some(a)) => format!("{best_short_lbl}: {b:.1}% vs {alt_label}: {a:.1}%"),
+        (Some(b), None) => format!("{best_short_lbl}: {b:.1}% WR (пики: {})", tr.best_picks),
+        _ => format!("Выбор по матчам: {best_short_lbl}"),
+    };
+    (title, format!("{} | {cmp}", tr.best_text))
 }
 
 impl LiveCoachCore {
@@ -412,9 +441,21 @@ impl LiveCoachCore {
             }
         }
 
-        if self.alert_prefs.hero_alerts && state.phase() == MatchPhase::InProgress {
+        if self.alert_prefs.hero_alerts
+            && matches!(state.phase(), MatchPhase::PreGame | MatchPhase::InProgress)
+        {
+            let hkey = crate::meta::normalize_hero_key(&state.hero.name);
+            if let Some(ht_data) = crate::coach::hero_talent_db().get(&hkey) {
+                for sk in &ht_data.skills {
+                    let _ = self.meta.request_ability_icon(&sk.key);
+                }
+            }
             if let Some((skill_name, ability_key)) = self.skill_advisor.evaluate(state) {
-                let ab_icon = self.meta.request_ability_icon_sync(&ability_key);
+                let ab_icon = if ability_key.starts_with("__talent__:") {
+                    self.meta.request_hero_icon(&state.hero.name)
+                } else {
+                    self.meta.request_ability_icon(&ability_key)
+                };
                 self.overlay.show_skill_pill(&skill_name, ab_icon);
             }
         }
@@ -518,7 +559,7 @@ impl LiveCoachCore {
             });
             return;
         };
-        if !st.is_in_match() || st.phase() == MatchPhase::Drafting {
+        if !st.is_in_match() || matches!(st.phase(), MatchPhase::Drafting | MatchPhase::PostGame) {
             self.overlay.update_hud(OverlayHudSnapshot {
                 visible: false,
                 in_match: false,
@@ -677,6 +718,13 @@ impl LiveCoachCore {
 
             let hero_display = format_hero_name(&preview_st.hero.name);
             let (def_sk_name, def_sk_key) = hero_default_skill(&active_key);
+            if let Some(hero_entry) = crate::coach::heroes::find_catalog_hero(&active_key) {
+                self.meta
+                    .ensure_hero_talent_winrates(hero_entry.id, hero_entry.key);
+            }
+            let (preview_talent_title, preview_talent_detail) = format_talent_board_card(
+                crate::coach::hero_talent_recommendation(&active_key, 1, &[]),
+            );
             let is_drafting = state
                 .map(|st| st.phase() == MatchPhase::Drafting)
                 .unwrap_or(false);
@@ -691,6 +739,8 @@ impl LiveCoachCore {
                 advice_detail: String::new(),
                 skill_hint: format!("Начни с: {def_sk_name}"),
                 skill_icon: self.meta.request_ability_icon(def_sk_key),
+                talent_title: preview_talent_title,
+                talent_detail: preview_talent_detail,
                 build_stage_tag: preview_build
                     .as_ref()
                     .map(|b| b.stage.short_tag().to_string())
@@ -728,18 +778,50 @@ impl LiveCoachCore {
         };
 
         let (def_sk_name, def_sk_key) = hero_default_skill(&st.hero.name);
+        // Prewarm hero skill icons & live talent winrates cleanly so level-up pills and board cards stay instant.
+        let hero_key_norm = crate::meta::normalize_hero_key(&st.hero.name);
+        if let Some(hero_entry) = crate::coach::heroes::find_catalog_hero(&hero_key_norm) {
+            self.meta
+                .ensure_hero_talent_winrates(hero_entry.id, hero_entry.key);
+        }
+        if let Some(ht_data) = crate::coach::hero_talent_db().get(&hero_key_norm) {
+            for sk in &ht_data.skills {
+                let _ = self.meta.request_ability_icon(&sk.key);
+            }
+        }
+        let fallback_rec = crate::coach::suggest_skill_from_db(st);
         let skill_hint = self
             .skill_advisor
             .current_recommendation
             .as_deref()
-            .map(|sk| format!("Прокачай: {sk}"))
+            .map(|sk| {
+                if sk.starts_with("Талант") {
+                    sk.to_string()
+                } else {
+                    format!("Прокачай: {sk}")
+                }
+            })
+            .or_else(|| fallback_rec.as_ref().map(|(lbl, _)| format!("Прокачай: {lbl}")))
             .unwrap_or_else(|| format!("Далее: {def_sk_name}"));
-        let skill_icon = self
+        let resolved_ab_key = self
             .skill_advisor
             .current_ability_key
             .as_deref()
-            .and_then(|k| self.meta.request_ability_icon(k))
+            .or_else(|| fallback_rec.as_ref().map(|(_, k)| k.as_str()));
+        let skill_icon = resolved_ab_key
+            .and_then(|k| {
+                if k.starts_with("__talent__:") {
+                    self.meta.request_hero_icon(&st.hero.name)
+                } else {
+                    self.meta.request_ability_icon(k)
+                }
+            })
             .or_else(|| self.meta.request_ability_icon(def_sk_key));
+        let (talent_title, talent_detail) = format_talent_board_card(
+            self.skill_advisor.current_talent.clone().or_else(|| {
+                crate::coach::hero_talent_recommendation(&st.hero.name, st.hero.level, &st.abilities)
+            }),
+        );
 
         let build_items = build
             .map(|b| {
@@ -768,10 +850,20 @@ impl LiveCoachCore {
 
         let tier = current_neutral_tier(st.map.clock_time);
         let neutral_title = format!("НЕЙТРАЛКА · ТИР {tier}");
+        let enh_suffix = st.neutral_enhancement.as_ref().map(|e| {
+            let clean = e.name.strip_prefix("item_enhancement_").unwrap_or(&e.name);
+            format!(" (+{})", format_item_name(clean))
+        });
         let neutral_detail = st
             .neutral_item
             .as_ref()
-            .map(|n| format!("Экипировано: {}", format_item_name(&n.name)))
+            .map(|n| {
+                format!(
+                    "Экипировано: {}{}",
+                    format_item_name(&n.name),
+                    enh_suffix.as_deref().unwrap_or("")
+                )
+            })
             .unwrap_or_else(|| format!("Свободный слот — скрафти тир {tier}"));
 
         let pace_summary = if s.pace.show_cs_benchmark {
@@ -827,6 +919,8 @@ impl LiveCoachCore {
             advice_detail: s.tip.detail.clone(),
             skill_hint,
             skill_icon,
+            talent_title,
+            talent_detail,
             build_stage_tag: build
                 .as_ref()
                 .map(|b| b.stage.short_tag().to_string())
@@ -1316,7 +1410,7 @@ impl LiveCoachCore {
             });
 
         if let Some(ref st) = current_state {
-            if st.is_in_match() {
+            if st.is_in_match() && st.phase() != MatchPhase::PostGame {
                 self.dispatch_live_alerts(st, live_build.as_ref(), &enemies_5v5);
             }
         }
@@ -1443,6 +1537,7 @@ struct LoginState {
     email: String,
     password: String,
     confirm_password: String,
+    referral_code: String,
     show_password: bool,
     show_confirm_password: bool,
     error_msg: Option<String>,
@@ -1475,6 +1570,7 @@ impl LoginState {
             email: String::new(),
             password: String::new(),
             confirm_password: String::new(),
+            referral_code: String::new(),
             show_password: false,
             show_confirm_password: false,
             error_msg: None,
@@ -1529,6 +1625,10 @@ impl LoginState {
             self.set_error("Введите пароль");
             return;
         }
+        if self.password.len() > 72 {
+            self.set_error("Пароль слишком длинный (макс. 72 байта)");
+            return;
+        }
         self.clear_notices();
         self.pending_kind = Some(AuthScreenMode::Login);
         self.pending_auth = Some(spawn_login_request(
@@ -1558,6 +1658,7 @@ impl LoginState {
             self.email.trim().to_string(),
             self.password.clone(),
             self.confirm_password.clone(),
+            self.referral_code.trim().to_string(),
             ctx.clone(),
         ));
     }
@@ -1688,8 +1789,9 @@ pub struct DotaBusterApp {
     auth_username: String,
     auth_email: String,
     auth_session_token: String,
+    referral: ReferralSummary,
     subscription: SubscriptionInfo,
-    sub_check_rx: Option<mpsc::Receiver<Result<SubscriptionInfo, String>>>,
+    sub_check_rx: Option<mpsc::Receiver<Result<SubscriptionSyncResult, String>>>,
     last_sub_check: Option<Instant>,
     update_check_rx: Option<mpsc::Receiver<Result<ReleaseUpdateInfo, String>>>,
     available_update: Option<ReleaseUpdateInfo>,
@@ -1718,7 +1820,6 @@ pub struct DotaBusterApp {
     voice_narrator: VoiceNarrator,
     voice_rate_pct: i32,
     voice_volume_pct: i32,
-    subtitles_enabled: bool,
     sound_cues_enabled: bool,
     map_wards_enabled: bool,
     map_farm_route_enabled: bool,
@@ -1759,6 +1860,27 @@ pub struct DotaBusterApp {
     nick_badge_textures: HashMap<NickBadge, egui::TextureHandle>,
     avatar_photo_tex: Option<egui::TextureHandle>,
     avatar_picker_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
+    ref_gen_rx: Option<mpsc::Receiver<Result<ReferralSummary, String>>>,
+    ref_error: Option<String>,
+    bug_category_idx: usize,
+    bug_cat_menu_open: bool,
+    bug_title: String,
+    bug_description: String,
+    bug_shots: Vec<AttachedBugShot>,
+    bug_picker_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
+    bug_prep_rx: Option<mpsc::Receiver<Result<PreparedBugScreenshot, String>>>,
+    bug_submit_rx: Option<mpsc::Receiver<Result<String, String>>>,
+    my_alerts: Vec<SupportTicketItem>,
+    my_alerts_rx: Option<mpsc::Receiver<Result<Vec<SupportTicketItem>, String>>>,
+    my_alerts_error: Option<String>,
+    last_alerts_check: Option<Instant>,
+    prev_tab: NavTab,
+    tab_entered_at: Instant,
+    home_anim_at: Instant,
+    meta_anim_at: Instant,
+    draft_anim_at: Instant,
+    acct_custom_anim_at: Instant,
+    my_heroes_anim_at: Instant,
     auto_switched_to_draft: bool,
     auto_switched_to_match: bool,
     sim_active: bool,
@@ -1768,6 +1890,7 @@ pub struct DotaBusterApp {
     pending_actions: Vec<CoachAction>,
 
     feedback_msg: Option<(String, bool)>,
+    feedback_shown_at: Option<Instant>,
 }
 
 impl Drop for DotaBusterApp {
@@ -1829,9 +1952,10 @@ impl DotaBusterApp {
             coach_core,
             worker_stop,
             steam_diag,
-            auth_username: session.username,
+            auth_username: session.username.clone(),
             auth_email: session.email,
             auth_session_token: session.session_token,
+            referral: session.referral,
             subscription: session.subscription,
             sub_check_rx: None,
             last_sub_check: Some(Instant::now()),
@@ -1861,7 +1985,6 @@ impl DotaBusterApp {
             voice_rate_pct: voice_prefs.rate_pct,
             voice_volume_pct: voice_prefs.volume_pct,
             voice_preview_due: None,
-            subtitles_enabled: true,
             sound_cues_enabled: true,
             map_wards_enabled: true,
             map_farm_route_enabled: true,
@@ -1903,6 +2026,27 @@ impl DotaBusterApp {
             nick_badge_textures: HashMap::new(),
             avatar_photo_tex: load_saved_avatar_texture(ctx),
             avatar_picker_rx: None,
+            ref_gen_rx: None,
+            ref_error: None,
+            bug_category_idx: 0,
+            bug_cat_menu_open: false,
+            bug_title: String::new(),
+            bug_description: String::new(),
+            bug_shots: Vec::new(),
+            bug_picker_rx: None,
+            bug_prep_rx: None,
+            bug_submit_rx: None,
+            my_alerts: Vec::new(),
+            my_alerts_rx: None,
+            my_alerts_error: None,
+            last_alerts_check: None,
+            prev_tab: NavTab::Home,
+            tab_entered_at: Instant::now(),
+            home_anim_at: Instant::now(),
+            meta_anim_at: Instant::now(),
+            draft_anim_at: Instant::now(),
+            acct_custom_anim_at: Instant::now(),
+            my_heroes_anim_at: Instant::now(),
             auto_switched_to_draft: false,
             auto_switched_to_match: false,
             sim_active: false,
@@ -1910,7 +2054,18 @@ impl DotaBusterApp {
             item_textures: HashMap::new(),
             pending_actions: Vec::new(),
             feedback_msg: None,
+            feedback_shown_at: None,
         }
+    }
+
+    fn set_feedback(&mut self, msg: impl Into<String>, is_error: bool) {
+        self.feedback_msg = Some((msg.into(), is_error));
+        self.feedback_shown_at = Some(Instant::now());
+    }
+
+    fn clear_feedback(&mut self) {
+        self.feedback_msg = None;
+        self.feedback_shown_at = None;
     }
 
     fn select_role(&mut self, new_role: Role) {
@@ -1920,6 +2075,8 @@ impl DotaBusterApp {
         let prev = self.role;
         self.role = new_role;
         self.selected_pool_hero = None;
+        self.home_anim_at = Instant::now();
+        self.draft_anim_at = Instant::now();
         if new_role == Role::Mid {
             self.lotus_before_mid = self.alert_prefs.lotus;
             self.alert_prefs.lotus = false;
@@ -2099,8 +2256,13 @@ impl eframe::App for DotaBusterApp {
 
         if let Some(ref rx) = self.sub_check_rx {
             match rx.try_recv() {
-                Ok(Ok(sub)) => {
-                    self.subscription = sub;
+                Ok(Ok(sync_res)) => {
+                    self.subscription = sync_res.subscription;
+                    if self.ref_gen_rx.is_none()
+                        && (!sync_res.referral.code.is_empty() || !sync_res.referral.link.is_empty())
+                    {
+                        self.referral = sync_res.referral;
+                    }
                     self.sub_check_rx = None;
                 }
                 Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => {
@@ -2132,7 +2294,7 @@ impl eframe::App for DotaBusterApp {
                 Ok(Err(err)) => {
                     self.updating_now = false;
                     self.update_install_rx = None;
-                    self.feedback_msg = Some((err, true));
+                    self.set_feedback(err, true);
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.updating_now = false;
@@ -2178,6 +2340,164 @@ impl eframe::App for DotaBusterApp {
             }
         }
 
+        if let Some(ref rx) = self.ref_gen_rx {
+            match rx.try_recv() {
+                Ok(Ok(summary)) => {
+                    self.ref_error = None;
+                    let resolved = summary.resolved_link();
+                    if !resolved.is_empty() {
+                        ctx.copy_text(resolved);
+                        self.invite_copied_until =
+                            Some(Instant::now() + Duration::from_millis(1600));
+                    }
+                    self.referral = summary;
+                    self.ref_gen_rx = None;
+                }
+                Ok(Err(err)) => {
+                    self.ref_error = Some(err.clone());
+                    if !self.referral.has_signed_code() {
+                        self.set_feedback(err, true);
+                    }
+                    self.ref_gen_rx = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    let err = "Запрос генерации ссылки прерван".to_string();
+                    self.ref_error = Some(err.clone());
+                    if !self.referral.has_signed_code() {
+                        self.set_feedback(err, true);
+                    }
+                    self.ref_gen_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        if let Some(ref rx) = self.bug_picker_rx {
+            match rx.try_recv() {
+                Ok(Some(path)) => {
+                    if self.bug_shots.len() < 4 && self.bug_prep_rx.is_none() {
+                        self.bug_prep_rx = Some(spawn_prepare_bug_screenshot(path, ctx.clone()));
+                    }
+                    self.bug_picker_rx = None;
+                }
+                Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {
+                    self.bug_picker_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        if let Some(ref rx) = self.bug_prep_rx {
+            match rx.try_recv() {
+                Ok(Ok(prep)) => {
+                    if self.bug_shots.len() < 4 {
+                        let cimg = egui::ColorImage::from_rgba_unmultiplied(
+                            [prep.thumb_w as usize, prep.thumb_h as usize],
+                            &prep.thumb_rgba,
+                        );
+                        let tex_id = format!(
+                            "bug_shot_{}_{}",
+                            self.bug_shots.len(),
+                            prep.data_url.len()
+                        );
+                        let thumb_tex =
+                            ctx.load_texture(tex_id, cimg, egui::TextureOptions::LINEAR);
+                        self.bug_shots.push(AttachedBugShot {
+                            name: prep.name,
+                            data_url: prep.data_url,
+                            thumb_tex,
+                        });
+                    }
+                    self.bug_prep_rx = None;
+                }
+                Ok(Err(err)) => {
+                    self.set_feedback(err, true);
+                    self.bug_prep_rx = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.bug_prep_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        if let Some(ref rx) = self.bug_submit_rx {
+            match rx.try_recv() {
+                Ok(Ok(_)) => {
+                    self.bug_title.clear();
+                    self.bug_description.clear();
+                    self.bug_shots.clear();
+                    self.set_feedback("Обращение отправлено", false);
+                    self.bug_submit_rx = None;
+                    if !self.auth_session_token.trim().is_empty() && self.my_alerts_rx.is_none() {
+                        self.last_alerts_check = Some(Instant::now());
+                        self.my_alerts_rx = Some(spawn_fetch_my_alerts(
+                            self.auth_session_token.clone(),
+                            ctx.clone(),
+                        ));
+                    }
+                }
+                Ok(Err(err)) => {
+                    self.set_feedback(err, true);
+                    self.bug_submit_rx = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.set_feedback("Не удалось отправить заявку", true);
+                    self.bug_submit_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        if let Some(ref rx) = self.my_alerts_rx {
+            match rx.try_recv() {
+                Ok(Ok(items)) => {
+                    self.my_alerts = items;
+                    self.my_alerts_error = None;
+                    self.my_alerts_rx = None;
+                }
+                Ok(Err(err)) => {
+                    self.my_alerts_error = Some(err);
+                    self.my_alerts_rx = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.my_alerts_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        let alerts_stale = self
+            .last_alerts_check
+            .map(|t| t.elapsed() >= Duration::from_secs(6))
+            .unwrap_or(true);
+        if self.tab == NavTab::BugReport
+            && self.my_alerts_rx.is_none()
+            && !self.auth_session_token.trim().is_empty()
+            && (focus_regained || alerts_stale)
+        {
+            self.last_alerts_check = Some(Instant::now());
+            self.my_alerts_rx = Some(spawn_fetch_my_alerts(
+                self.auth_session_token.clone(),
+                ctx.clone(),
+            ));
+        }
+
+        if self.tab == NavTab::BugReport && self.bug_shots.len() < 4 && self.bug_prep_rx.is_none()
+        {
+            if let Some(path) =
+                ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()))
+            {
+                self.bug_prep_rx = Some(spawn_prepare_bug_screenshot(path, ctx.clone()));
+            } else if ctx.input(|i| {
+                (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(egui::Key::V)
+            }) {
+                if let Some(rx) = spawn_prepare_clipboard_bug_screenshot(ctx.clone()) {
+                    self.bug_prep_rx = Some(rx);
+                }
+            }
+        }
+
         if self.sim_active {
             ctx.request_repaint_after(Duration::from_millis(250));
         } else {
@@ -2185,6 +2505,19 @@ impl eframe::App for DotaBusterApp {
         }
 
         self.handle_tab_auto_switch(current_state.as_ref());
+
+        if self.tab != self.prev_tab {
+            self.prev_tab = self.tab;
+            let now = Instant::now();
+            self.tab_entered_at = now;
+            self.home_anim_at = now;
+            self.meta_anim_at = now;
+            self.draft_anim_at = now;
+            self.acct_custom_anim_at = now;
+            if self.tab == NavTab::MyHeroes {
+                self.my_heroes_anim_at = now;
+            }
+        }
 
         let in_match = current_state
             .as_ref()
@@ -2285,6 +2618,9 @@ impl eframe::App for DotaBusterApp {
                                                             ctx,
                                                             current_state.as_ref(),
                                                         );
+                                                    }
+                                                    NavTab::BugReport => {
+                                                        self.render_bug_report_tab(ui, ctx);
                                                     }
                                                     NavTab::Account => {
                                                         self.render_account_tab(ui, ctx);
@@ -2413,6 +2749,8 @@ impl eframe::App for DotaBusterApp {
                 core.step();
             }
         }
+
+        self.render_app_top_toast(ctx);
 
         if !self.mini_mode {
             let outline = ctx.layer_painter(egui::LayerId::new(
@@ -2664,7 +3002,14 @@ impl DotaBusterApp {
                     ui.add(egui::Label::new(rich).wrap_mode(egui::TextWrapMode::Extend));
                     if let Some((b_txt, b_col)) = badge {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            status_chip(ui, b_txt, b_col);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(b_txt)
+                                        .font(heading_font(11.5))
+                                        .color(b_col),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend),
+                            );
                         });
                     }
                 },
@@ -2695,6 +3040,7 @@ impl DotaBusterApp {
             ),
             (NavTab::MyHeroes, SidebarIcon::MyHeroes, "Мои герои", None),
             (NavTab::Settings, SidebarIcon::Settings, "Настройки", None),
+            (NavTab::BugReport, SidebarIcon::Bug, "Нашел баг ?", None),
         ];
 
         ui.spacing_mut().item_spacing.y = 4.0;
@@ -2710,6 +3056,9 @@ impl DotaBusterApp {
                 |painter, c, col| draw_sidebar_icon(painter, c, icon, col),
             ) {
                 self.tab = tab_id;
+                if tab_id != NavTab::BugReport {
+                    self.bug_cat_menu_open = false;
+                }
             }
         }
 
@@ -2852,6 +3201,8 @@ impl DotaBusterApp {
     ) {
         let cfg_ready = self.steam_diag.is_cfg_ready();
         let panel_bottom = ui.ctx().screen_rect().bottom() - 26.0;
+        let tab_elapsed = self.tab_entered_at.elapsed().as_secs_f32();
+        let pool_elapsed = self.home_anim_at.elapsed().as_secs_f32();
 
         ui.columns(2, |cols| {
             let (left_col, right_col) = cols.split_at_mut(1);
@@ -2875,12 +3226,13 @@ impl DotaBusterApp {
                 } else {
                     palette::border()
                 };
-                let banner_resp = egui::Frame::NONE
-                    .fill(banner_fill)
-                    .stroke(Stroke::new(1.0_f32, banner_stroke))
-                    .corner_radius(CornerRadius::same(14))
-                    .inner_margin(egui::Margin::symmetric(16, 14))
-                    .show(ui, |ui| {
+                stagger_reveal(ui, tab_elapsed, 0, 0.032, |ui| {
+                    let banner_resp = egui::Frame::NONE
+                        .fill(banner_fill)
+                        .stroke(Stroke::new(1.0_f32, banner_stroke))
+                        .corner_radius(CornerRadius::same(14))
+                        .inner_margin(egui::Margin::symmetric(16, 14))
+                        .show(ui, |ui| {
                         let avail_w = ui.available_width();
                         ui.set_width(avail_w);
                         let banner_h = 106.0;
@@ -2986,17 +3338,15 @@ impl DotaBusterApp {
                                                                             );
                                                                     }
                                                                 }
-                                                                self.feedback_msg = Some((
+                                                                self.set_feedback(
                                                                     format!(
                                                                         "Конфиг записан: {}",
                                                                         path.display()
                                                                     ),
                                                                     false,
-                                                                ));
+                                                                );
                                                             }
-                                                            Err(e) => {
-                                                                self.feedback_msg = Some((e, true))
-                                                            }
+                                                            Err(e) => self.set_feedback(e, true),
                                                         }
                                                     }
                                                 },
@@ -3077,17 +3427,16 @@ impl DotaBusterApp {
                                                                                 );
                                                                         }
                                                                     }
-                                                                    self.feedback_msg = Some((
+                                                                    self.set_feedback(
                                                                         format!(
                                                                             "Конфиг записан: {}",
                                                                             path.display()
                                                                         ),
                                                                         false,
-                                                                    ));
+                                                                    );
                                                                 }
                                                                 Err(e) => {
-                                                                    self.feedback_msg =
-                                                                        Some((e, true))
+                                                                    self.set_feedback(e, true)
                                                                 }
                                                             }
                                                         }
@@ -3101,213 +3450,250 @@ impl DotaBusterApp {
                         );
                     })
                     .response;
-                if !banner_in_match && !is_pro {
-                    draw_top_accent_line(ui.painter(), banner_resp.rect, palette::crimson());
-                }
+                    if !banner_in_match && !is_pro {
+                        draw_top_accent_line(ui.painter(), banner_resp.rect, palette::crimson());
+                    }
+                });
 
                 let pool_min_inner = (panel_bottom - ui.cursor().top() - 28.0).max(500.0);
-                card_frame()
-                    .show(ui, |ui| {
-                        let avail_w = ui.available_width();
-                        ui.set_width(avail_w);
-                        let pool = role_pool_heroes(self.role);
-                        let rows: Vec<&[&HeroProfile]> = pool.chunks(5).collect();
-                        let row_count = rows.len().max(1);
-                        let grid_h =
-                            HERO_POOL_TILE_H * (row_count as f32) + 8.0 * ((row_count - 1) as f32);
-                        let inner_h = pool_min_inner.max(34.0 + grid_h);
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(avail_w, inner_h),
-                            egui::Layout::top_down(egui::Align::Min),
-                            |ui| {
-                                ui.set_width(avail_w);
-                                ui.set_height(inner_h);
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "ГЕРОИ НА {}",
-                                            self.role.label().to_uppercase()
-                                        ))
-                                        .size(11.0)
-                                        .color(palette::muted()),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if pill_button(ui, "Вся мета →", false).clicked() {
-                                                self.tab = NavTab::Meta;
-                                            }
-                                        },
-                                    );
-                                });
-                                let extra_y = ((inner_h - (34.0 + grid_h)).max(0.0) * 0.45).round();
-                                ui.add_space(6.0 + extra_y);
-
-                                for (row_idx, chunk) in rows.iter().enumerate() {
-                                    ui.columns(5, |hcols| {
-                                        for (idx, hero) in chunk.iter().enumerate() {
-                                            let flat_idx = row_idx * 5 + idx;
-                                            let is_sel = self
-                                                .selected_pool_hero
-                                                .map(|h| h.id == hero.id)
-                                                .unwrap_or(flat_idx == 0);
-                                            let hmodel = hero_model_tex(
-                                                &hcols[idx],
-                                                &self.meta,
-                                                &mut self.item_textures,
-                                                hero.id,
-                                            );
-                                            let hportrait = if hmodel.is_none() {
-                                                hero_icon_tex(
-                                                    &hcols[idx],
-                                                    &self.meta,
-                                                    &mut self.item_textures,
-                                                    hero.id,
-                                                )
-                                            } else {
-                                                None
-                                            };
-                                            if draw_hero_pool_tile(
-                                                &mut hcols[idx],
-                                                hero,
-                                                hmodel,
-                                                hportrait,
-                                                is_sel,
-                                            )
-                                            .clicked()
-                                            {
-                                                self.selected_pool_hero = Some(hero);
-                                            }
-                                        }
+                stagger_reveal(ui, tab_elapsed, 1, 0.032, |ui| {
+                    card_frame()
+                        .show(ui, |ui| {
+                            let avail_w = ui.available_width();
+                            ui.set_width(avail_w);
+                            let pool = role_pool_heroes(self.role);
+                            let rows: Vec<&[&HeroProfile]> = pool.chunks(5).collect();
+                            let row_count = rows.len().max(1);
+                            let grid_h =
+                                HERO_POOL_TILE_H * (row_count as f32) + 8.0 * ((row_count - 1) as f32);
+                            let inner_h = pool_min_inner.max(34.0 + grid_h);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(avail_w, inner_h),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui.set_width(avail_w);
+                                    ui.set_height(inner_h);
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "ГЕРОИ НА {}",
+                                                self.role.label().to_uppercase()
+                                            ))
+                                            .size(11.0)
+                                            .color(palette::muted()),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if pill_button(ui, "Вся мета →", false).clicked() {
+                                                    self.tab = NavTab::Meta;
+                                                }
+                                            },
+                                        );
                                     });
-                                    if row_idx + 1 < rows.len() {
-                                        ui.add_space(8.0);
+                                    let extra_y = ((inner_h - (34.0 + grid_h)).max(0.0) * 0.45).round();
+                                    ui.add_space(6.0 + extra_y);
+
+                                    for (row_idx, chunk) in rows.iter().enumerate() {
+                                        stagger_reveal(ui, pool_elapsed, row_idx, 0.025, |ui| {
+                                            ui.columns(5, |hcols| {
+                                                for (idx, hero) in chunk.iter().enumerate() {
+                                                    let flat_idx = row_idx * 5 + idx;
+                                                    let is_sel = self
+                                                        .selected_pool_hero
+                                                        .map(|h| h.id == hero.id)
+                                                        .unwrap_or(flat_idx == 0);
+                                                    let hmodel = hero_model_tex(
+                                                        &hcols[idx],
+                                                        &self.meta,
+                                                        &mut self.item_textures,
+                                                        hero.id,
+                                                    );
+                                                    let hportrait = if hmodel.is_none() {
+                                                        hero_icon_tex(
+                                                            &hcols[idx],
+                                                            &self.meta,
+                                                            &mut self.item_textures,
+                                                            hero.id,
+                                                        )
+                                                    } else {
+                                                        None
+                                                    };
+                                                    if draw_hero_pool_tile(
+                                                        &mut hcols[idx],
+                                                        hero,
+                                                        hmodel,
+                                                        hportrait,
+                                                        is_sel,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        self.selected_pool_hero = Some(hero);
+                                                    }
+                                                }
+                                            });
+                                        });
+                                        if row_idx + 1 < rows.len() {
+                                            ui.add_space(8.0);
+                                        }
                                     }
-                                }
-                            },
-                        );
-                    })
-                    .response
-                    .rect
-                    .bottom()
+                                },
+                            );
+                        })
+                        .response
+                        .rect
+                        .bottom()
+                })
             };
 
             // RIGHT COLUMN: Role Switch + Top 20 Meta stretched to exact left_bottom
             {
                 let ui = right_ui;
                 ui.spacing_mut().item_spacing.y = 6.0;
-                card_frame().show(ui, |ui| {
-                    let avail_w = ui.available_width();
-                    ui.set_width(avail_w);
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(avail_w, 106.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_width(avail_w);
-                            ui.set_height(106.0);
-                            ui.label(
-                                RichText::new("РОЛЬ НА ИГРУ")
-                                    .size(11.0)
-                                    .color(palette::muted()),
-                            );
-                            ui.add_space(5.0);
-
-                            ui.columns(5, |rcols| {
-                                for (idx, r) in Role::ALL.iter().enumerate() {
-                                    let ui = &mut rcols[idx];
-                                    let selected = self.role == *r;
-                                    let fill = if selected {
-                                        palette::toggle_on_bg()
-                                    } else {
-                                        palette::card_alt()
-                                    };
-                                    let cutout_bg = fill;
-                                    let border = if selected {
-                                        palette::crimson()
-                                    } else {
-                                        palette::border()
-                                    };
-                                    let fg = if selected {
-                                        palette::crimson()
-                                    } else {
-                                        blend_color(palette::muted(), palette::text(), 0.28)
-                                    };
-
-                                    let resp = egui::Frame::NONE
-                                        .fill(fill)
-                                        .stroke(Stroke::new(1.0_f32, border))
-                                        .corner_radius(CornerRadius::same(8))
-                                        .inner_margin(egui::Margin::symmetric(2, 5))
-                                        .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.vertical_centered(|ui| {
-                                                let (ir, _) = ui.allocate_exact_size(
-                                                    Vec2::splat(20.0),
-                                                    egui::Sense::hover(),
-                                                );
-                                                draw_role_icon(
-                                                    ui.painter(),
-                                                    ir.center(),
-                                                    *r,
-                                                    fg,
-                                                    cutout_bg,
-                                                );
-                                                ui.add_space(2.0);
-                                                ui.label(
-                                                    RichText::new(r.label())
-                                                        .size(11.0)
-                                                        .color(if selected {
-                                                            palette::text()
-                                                        } else {
-                                                            palette::muted()
-                                                        }),
-                                                );
-                                            });
-                                        })
-                                        .response
-                                        .interact(egui::Sense::click());
-                                    if resp.clicked() {
-                                        self.select_role(*r);
-                                    }
-                                }
-                            });
-
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
+                stagger_reveal(ui, tab_elapsed, 1, 0.032, |ui| {
+                    card_frame().show(ui, |ui| {
+                        let avail_w = ui.available_width();
+                        ui.set_width(avail_w);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(avail_w, 106.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_width(avail_w);
+                                ui.set_height(106.0);
                                 ui.label(
-                                    RichText::new("Уведомления в самой игре")
-                                        .font(heading_font(13.0))
-                                        .color(palette::text()),
+                                    RichText::new("РОЛЬ НА ИГРУ")
+                                        .size(11.0)
+                                        .color(palette::muted()),
                                 );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        let _ = draw_pts_toggle(ui, &mut self.overlay_toasts);
-                                    },
-                                );
-                            });
-                        },
-                    );
+                                ui.add_space(5.0);
+
+                                ui.columns(5, |rcols| {
+                                    for (idx, r) in Role::ALL.iter().enumerate() {
+                                        let ui = &mut rcols[idx];
+                                        let selected = self.role == *r;
+                                        let anim_id = ui.make_persistent_id(("home_role_tile", *r as u8));
+                                        let (was_hov, was_prs) = ui.ctx().data(|d| {
+                                            d.get_temp::<(bool, bool)>(anim_id).unwrap_or((false, false))
+                                        });
+                                        let (fill, border, txt_col, fg) = capsule_palette_anim(
+                                            ui.ctx(),
+                                            anim_id,
+                                            selected,
+                                            was_hov,
+                                            was_prs,
+                                        );
+
+                                        let resp = egui::Frame::NONE
+                                            .fill(fill)
+                                            .stroke(Stroke::new(1.0_f32, border))
+                                            .corner_radius(CornerRadius::same(10))
+                                            .inner_margin(egui::Margin::symmetric(2, 5))
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.vertical_centered(|ui| {
+                                                    let (ir, _) = ui.allocate_exact_size(
+                                                        Vec2::splat(20.0),
+                                                        egui::Sense::hover(),
+                                                    );
+                                                    draw_role_icon(
+                                                        ui.painter(),
+                                                        ir.center(),
+                                                        *r,
+                                                        fg,
+                                                        fill,
+                                                    );
+                                                    ui.add_space(2.0);
+                                                    ui.label(
+                                                        RichText::new(r.label())
+                                                            .size(11.0)
+                                                            .color(txt_col),
+                                                    );
+                                                });
+                                            })
+                                            .response
+                                            .interact(egui::Sense::click())
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        ui.ctx().data_mut(|d| {
+                                            d.insert_temp(
+                                                anim_id,
+                                                (resp.hovered(), resp.is_pointer_button_down_on()),
+                                            )
+                                        });
+                                        if resp.clicked() {
+                                            self.select_role(*r);
+                                        }
+                                    }
+                                });
+
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("Уведомления в самой игре")
+                                            .font(heading_font(13.0))
+                                            .color(palette::text()),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let _ = draw_pts_toggle(ui, &mut self.overlay_toasts);
+                                        },
+                                    );
+                                });
+                            },
+                        );
+                    });
                 });
 
                 let meta_min_inner = (left_bottom - ui.cursor().top() - 28.0).max(200.0);
-                card_frame().show(ui, |ui| {
+                stagger_reveal(ui, tab_elapsed, 2, 0.032, |ui| {
+                    card_frame().show(ui, |ui| {
                     let avail_w = ui.available_width();
                     ui.set_width(avail_w);
                     ui.set_min_height(meta_min_inner);
                     let card_top = ui.cursor().top();
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("ТОП МЕТЫ")
-                                .size(11.0)
-                                .color(palette::muted()),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if pill_button(ui, "Обновить", false).clicked() {
-                                self.meta.refresh_now();
-                            }
-                        });
-                    });
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(avail_w, 22.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.label(
+                                RichText::new("ТОП МЕТЫ")
+                                    .size(11.0)
+                                    .color(palette::muted()),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let ref_id = ui.make_persistent_id("home_top_meta_refresh");
+                                let (was_hov, was_prs) = ui.ctx().data(|d| {
+                                    d.get_temp::<(bool, bool)>(ref_id).unwrap_or((false, false))
+                                });
+                                let hov_t = smooth_anim_t(ui.ctx(), ref_id.with("h"), was_hov, 18.0);
+                                let prs_t = smooth_anim_t(ui.ctx(), ref_id.with("p"), was_prs, 24.0);
+                                let ref_col = blend_color(
+                                    blend_color(palette::muted(), Color32::WHITE, hov_t),
+                                    palette::crimson(),
+                                    prs_t,
+                                );
+                                let ref_resp = ui
+                                    .add(
+                                        egui::Label::new(
+                                            RichText::new("Обновить")
+                                                .font(heading_font(11.6))
+                                                .color(ref_col),
+                                        )
+                                        .sense(egui::Sense::click()),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                ui.ctx().data_mut(|d| {
+                                    d.insert_temp(
+                                        ref_id,
+                                        (ref_resp.hovered(), ref_resp.is_pointer_button_down_on()),
+                                    )
+                                });
+                                if ref_resp.clicked() {
+                                    self.meta.refresh_now();
+                                }
+                            });
+                        },
+                    );
                     ui.add_space(6.0);
 
                     let top_heroes: Vec<(u32, String, String, f32)> = self
@@ -3400,6 +3786,7 @@ impl DotaBusterApp {
                             }
                         }
                     }
+                    });
                 });
             }
         });
@@ -3408,33 +3795,37 @@ impl DotaBusterApp {
     fn render_meta_tab(&mut self, ui: &mut egui::Ui) {
         self.meta.ensure_hero_details(self.selected_meta_hero_id);
         ui.spacing_mut().item_spacing.y = 6.0;
+        let tab_elapsed = self.tab_entered_at.elapsed().as_secs_f32();
+        let meta_elapsed = self.meta_anim_at.elapsed().as_secs_f32();
 
-        card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("МЕТА И СБОРКИ")
-                        .font(heading_font(13.5))
-                        .color(palette::text()),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if accent_button(ui, "Обновить", false).clicked() {
-                        self.meta.refresh_now();
-                    }
-                    if let Ok(SyncStatus::Error(err)) = self.meta.db.lock().map(|d| d.status.clone())
-                    {
-                        ui.label(RichText::new(err).size(11.5).color(palette::red()));
-                    }
+        stagger_reveal(ui, tab_elapsed, 0, 0.032, |ui| {
+            card_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("МЕТА И СБОРКИ")
+                            .font(heading_font(13.5))
+                            .color(palette::text()),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let Ok(SyncStatus::Error(err)) = self.meta.db.lock().map(|d| d.status.clone())
+                        {
+                            ui.label(RichText::new(err).size(11.5).color(palette::red()));
+                        }
+                    });
                 });
-            });
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                for rf in MetaRoleFilter::ALL {
-                    if pill_button(ui, rf.label(), self.meta_role_filter == rf).clicked() {
-                        self.meta_role_filter = rf;
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    for rf in MetaRoleFilter::ALL {
+                        if pill_button(ui, rf.label(), self.meta_role_filter == rf).clicked() {
+                            if self.meta_role_filter != rf {
+                                self.meta_role_filter = rf;
+                                self.meta_anim_at = Instant::now();
+                            }
+                        }
                     }
-                }
-                stylish_search_box(ui, &mut self.meta_search, "Поиск героя...", 210.0);
+                    stylish_search_box(ui, &mut self.meta_search, "Поиск героя...", 210.0);
+                });
             });
         });
 
@@ -3471,6 +3862,8 @@ impl DotaBusterApp {
 
             // RIGHT FIRST: Selected Hero Build Breakdown stretched down to panel_bottom
             right_ui.spacing_mut().item_spacing.y = 5.0;
+            let right_col_w = right_ui.available_width();
+            let right_inner_w = (right_col_w - 28.0).max(200.0);
             let right_bottom = {
                 let ui = right_ui;
                 let selected_role = self.meta_build_role;
@@ -3493,122 +3886,135 @@ impl DotaBusterApp {
                 });
 
                 if let Some((hero, (start, early, mid, late, situational))) = detail {
-                    hero_card_frame().show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            hero_icon_widget(
-                                ui,
-                                &self.meta,
-                                &mut self.item_textures,
-                                &hero.key,
-                                Vec2::new(50.0, 28.0),
-                            );
-                            ui.label(
-                                RichText::new(&hero.name)
-                                    .font(heading_font(20.0))
-                                    .color(palette::text()),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    status_chip(
+                    stagger_reveal(ui, tab_elapsed, 1, 0.032, |ui| {
+                        hero_card_frame().show(ui, |ui| {
+                            ui.set_width(right_inner_w);
+                            ui.set_max_width(right_inner_w);
+                            ui.horizontal(|ui| {
+                                hero_icon_widget(
+                                    ui,
+                                    &self.meta,
+                                    &mut self.item_textures,
+                                    &hero.key,
+                                    Vec2::new(50.0, 28.0),
+                                );
+                                ui.label(
+                                    RichText::new(&hero.name)
+                                        .font(heading_font(20.0))
+                                        .color(palette::text()),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(format!("WR {:.1}%", hero.high_wr))
+                                                .font(heading_font(12.8))
+                                                .color(palette::green()),
+                                        );
+                                    },
+                                );
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                for r in Role::ALL {
+                                    if unified_capsule_button_compact(
                                         ui,
-                                        &format!("WR {:.1}%", hero.high_wr),
-                                        palette::green(),
-                                    );
-                                },
-                            );
-                        });
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.5;
-                            ui.spacing_mut().button_padding = Vec2::new(8.0, 4.0);
-                            ui.label(
-                                RichText::new("Позиция:")
-                                    .size(11.0)
-                                    .color(palette::muted()),
-                            );
-                            for r in Role::ALL {
-                                if pill_button(ui, r.label(), self.meta_build_role == r).clicked() {
-                                    self.meta_build_role = r;
+                                        ui.make_persistent_id(("meta_build_role", r as u8)),
+                                        r.label(),
+                                        self.meta_build_role == r,
+                                        13.5,
+                                        |painter, c, fg, bg| {
+                                            draw_role_icon(painter, c, r, fg, bg);
+                                        },
+                                    )
+                                    .clicked()
+                                    {
+                                        self.meta_build_role = r;
+                                    }
                                 }
-                            }
+                            });
                         });
                     });
 
                     let build_min_inner = (panel_bottom - ui.cursor().top() - 28.0).max(200.0);
-                    card_frame()
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.set_min_height(build_min_inner);
-                            ui.label(
-                                RichText::new("АКТУАЛЬНАЯ СБОРКА ПО СТАДИЯМ")
-                                    .size(11.0)
-                                    .color(palette::muted()),
-                            );
-                            ui.add_space(8.0);
+                    stagger_reveal(ui, tab_elapsed, 2, 0.032, |ui| {
+                        card_frame()
+                            .show(ui, |ui| {
+                                ui.set_width(right_inner_w);
+                                ui.set_max_width(right_inner_w);
+                                ui.set_min_height(build_min_inner);
+                                ui.label(
+                                    RichText::new("АКТУАЛЬНАЯ СБОРКА ПО СТАДИЯМ")
+                                        .size(11.0)
+                                        .color(palette::muted()),
+                                );
+                                ui.add_space(8.0);
 
-                            render_build_stage_with_icons(
-                                ui,
-                                &self.meta,
-                                &mut self.item_textures,
-                                "Старт",
-                                &start,
-                                true,
-                            );
-                            render_build_stage_with_icons(
-                                ui,
-                                &self.meta,
-                                &mut self.item_textures,
-                                "Ранняя игра",
-                                &early,
-                                true,
-                            );
-                            render_build_stage_with_icons(
-                                ui,
-                                &self.meta,
-                                &mut self.item_textures,
-                                "Мидгейм",
-                                &mid,
-                                !late.is_empty(),
-                            );
-                            render_build_stage_with_icons(
-                                ui,
-                                &self.meta,
-                                &mut self.item_textures,
-                                "Поздняя игра",
-                                &late,
-                                !situational.is_empty(),
-                            );
-                            render_build_stage_with_icons(
-                                ui,
-                                &self.meta,
-                                &mut self.item_textures,
-                                "Ситуативные предметы",
-                                &situational,
-                                false,
-                            );
-                        })
-                        .response
-                        .rect
-                        .bottom()
+                                render_build_stage_with_icons(
+                                    ui,
+                                    &self.meta,
+                                    &mut self.item_textures,
+                                    "Старт",
+                                    &start,
+                                    true,
+                                );
+                                render_build_stage_with_icons(
+                                    ui,
+                                    &self.meta,
+                                    &mut self.item_textures,
+                                    "Ранняя игра",
+                                    &early,
+                                    true,
+                                );
+                                render_build_stage_with_icons(
+                                    ui,
+                                    &self.meta,
+                                    &mut self.item_textures,
+                                    "Мидгейм",
+                                    &mid,
+                                    !late.is_empty(),
+                                );
+                                render_build_stage_with_icons(
+                                    ui,
+                                    &self.meta,
+                                    &mut self.item_textures,
+                                    "Поздняя игра",
+                                    &late,
+                                    !situational.is_empty(),
+                                );
+                                render_build_stage_with_icons(
+                                    ui,
+                                    &self.meta,
+                                    &mut self.item_textures,
+                                    "Ситуативные предметы",
+                                    &situational,
+                                    false,
+                                );
+                            })
+                            .response
+                            .rect
+                            .bottom()
+                    })
                 } else {
                     let build_min_inner = (panel_bottom - ui.cursor().top() - 28.0).max(200.0);
-                    card_frame()
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.set_min_height(build_min_inner);
-                            ui.label(
-                                RichText::new(
-                                    "Выберите героя слева, чтобы увидеть актуальную сборку.",
-                                )
-                                .size(12.5)
-                                .color(palette::muted()),
-                            );
-                        })
-                        .response
-                        .rect
-                        .bottom()
+                    stagger_reveal(ui, tab_elapsed, 1, 0.032, |ui| {
+                        card_frame()
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.set_min_height(build_min_inner);
+                                ui.label(
+                                    RichText::new(
+                                        "Выберите героя слева, чтобы увидеть актуальную сборку.",
+                                    )
+                                    .size(12.5)
+                                    .color(palette::muted()),
+                                );
+                            })
+                            .response
+                            .rect
+                            .bottom()
+                    })
                 }
             };
 
@@ -3617,49 +4023,51 @@ impl DotaBusterApp {
                 let ui = left_ui;
                 let target_outer_h = (right_bottom - ui.cursor().top()).max(220.0);
                 let inner_h = (target_outer_h - 28.0).max(192.0);
-                card_frame_scroll().show(ui, |ui| {
-                    let avail_w = ui.available_width();
-                    ui.set_width(avail_w);
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(avail_w, inner_h),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_width(avail_w);
-                            ui.set_height(inner_h);
-                            if filtered_heroes.is_empty() {
-                                ui.label(
-                                    RichText::new("Нет данных или идёт загрузка...")
-                                        .size(12.5)
-                                        .color(palette::muted()),
-                                );
-                            } else {
-                                egui::ScrollArea::vertical()
-                                    .id_salt("meta_hero_scroll")
-                                    .min_scrolled_height(inner_h)
-                                    .max_height(inner_h)
-                                    .auto_shrink([false, false])
-                                    .show(ui, |ui| {
-                                        for (idx, (hid, hkey, name, wr, picks, _pro, roles)) in
-                                            filtered_heroes.iter().enumerate()
-                                        {
-                                            let selected = self.selected_meta_hero_id == *hid;
-                                            let resp = egui::Frame::NONE
-                                                .fill(if selected {
-                                                    palette::card_hero()
-                                                } else {
-                                                    palette::card_alt()
-                                                })
-                                                .stroke(Stroke::new(
-                                                    1.0_f32,
-                                                    if selected {
-                                                        palette::crimson()
-                                                    } else {
-                                                        palette::border()
-                                                    },
-                                                ))
-                                                .corner_radius(CornerRadius::same(7))
-                                                .inner_margin(egui::Margin::symmetric(9, 6))
-                                                .show(ui, |ui| {
+                stagger_reveal(ui, tab_elapsed, 1, 0.032, |ui| {
+                    card_frame_scroll().show(ui, |ui| {
+                        let avail_w = ui.available_width();
+                        ui.set_width(avail_w);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(avail_w, inner_h),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_width(avail_w);
+                                ui.set_height(inner_h);
+                                if filtered_heroes.is_empty() {
+                                    ui.label(
+                                        RichText::new("Нет данных или идёт загрузка...")
+                                            .size(12.5)
+                                            .color(palette::muted()),
+                                    );
+                                } else {
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("meta_hero_scroll")
+                                        .min_scrolled_height(inner_h)
+                                        .max_height(inner_h)
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            for (idx, (hid, hkey, name, wr, picks, _pro, roles)) in
+                                                filtered_heroes.iter().enumerate()
+                                            {
+                                                let selected = self.selected_meta_hero_id == *hid;
+                                                stagger_reveal(ui, meta_elapsed, idx, 0.011, |ui| {
+                                                    let row_id = ui.make_persistent_id(("meta_hero_row", *hid));
+                                                    let (was_hov, was_prs) = ui.ctx().data(|d| {
+                                                        d.get_temp::<(bool, bool)>(row_id).unwrap_or((false, false))
+                                                    });
+                                                    let (row_fill, row_border, _, _) = capsule_palette_anim(
+                                                        ui.ctx(),
+                                                        row_id,
+                                                        selected,
+                                                        was_hov,
+                                                        was_prs,
+                                                    );
+                                                    let resp = egui::Frame::NONE
+                                                        .fill(row_fill)
+                                                        .stroke(Stroke::new(1.0_f32, row_border))
+                                                        .corner_radius(CornerRadius::same(7))
+                                                        .inner_margin(egui::Margin::symmetric(9, 6))
+                                                        .show(ui, |ui| {
                                                     let row_w = ui.available_width();
                                                     ui.set_width(row_w);
                                                     ui.allocate_ui_with_layout(
@@ -3736,13 +4144,21 @@ impl DotaBusterApp {
                                                     );
                                                 })
                                                 .response
-                                                .interact(egui::Sense::click());
-                                            if resp.clicked() {
-                                                self.selected_meta_hero_id = *hid;
-                                                self.meta_build_role =
-                                                    primary_role_for_hero(hkey);
-                                                self.meta.ensure_hero_details(*hid);
-                                            }
+                                                .interact(egui::Sense::click())
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                                    ui.ctx().data_mut(|d| {
+                                                        d.insert_temp(
+                                                            row_id,
+                                                            (resp.hovered(), resp.is_pointer_button_down_on()),
+                                                        )
+                                                    });
+                                                    if resp.clicked() {
+                                                        self.selected_meta_hero_id = *hid;
+                                                        self.meta_build_role =
+                                                            primary_role_for_hero(hkey);
+                                                        self.meta.ensure_hero_details(*hid);
+                                                    }
+                                                });
                                             ui.add_space(4.0);
                                         }
                                     });
@@ -3750,11 +4166,15 @@ impl DotaBusterApp {
                         },
                     );
                 });
+                });
             }
         });
     }
 
     fn render_draft_tab(&mut self, ui: &mut egui::Ui, state: Option<&NormalizedGameState>) {
+        let tab_elapsed = self.tab_entered_at.elapsed().as_secs_f32();
+        let draft_elapsed = self.draft_anim_at.elapsed().as_secs_f32();
+
         let gsi_allies = state
             .map(|s| s.draft.allied_picks.clone())
             .unwrap_or_default();
@@ -3796,48 +4216,46 @@ impl DotaBusterApp {
             // LEFT: 5v5 Team Builder
             {
                 let ui = &mut cols[0];
-                left_bottom = card_frame_scroll().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    egui::Frame::NONE
-                        .inner_margin(egui::Margin {
-                            left: 0,
-                            right: 10,
-                            top: 0,
-                            bottom: 0,
-                        })
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new("СОСТАВЫ И ДРАФТ")
-                                        .size(11.0)
-                                        .color(palette::muted()),
-                                );
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if pill_button(ui, "Тост драфта", false).clicked() {
-                                        self.pending_actions.push(CoachAction::ShowCustomToast(OverlayToast {
-                                            category_tag: AlertCategory::Draft.badge().to_string(),
-                                            title: advice.strategy_headline.clone(),
-                                            severity: TipSeverity::Timing,
-                                            duration: Duration::from_secs(6),
-                                            icon: None,
-                                            sound: None,
-                                        }));
-                                    }
-                                    if pill_button(ui, "Тест драфта", false).clicked() {
-                                        self.pending_actions.push(CoachAction::StartDraftSim);
+                left_bottom = stagger_reveal(ui, tab_elapsed, 0, 0.032, |ui| {
+                    card_frame_scroll().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        egui::Frame::NONE
+                            .inner_margin(egui::Margin {
+                                left: 0,
+                                right: 10,
+                                top: 0,
+                                bottom: 0,
+                            })
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("СОСТАВЫ И ДРАФТ")
+                                            .size(11.0)
+                                            .color(palette::muted()),
+                                    );
+                                });
+
+                                ui.add_space(6.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    for r in Role::ALL {
+                                        if unified_capsule_button_compact(
+                                            ui,
+                                            ui.make_persistent_id(("draft_role", r as u8)),
+                                            r.label(),
+                                            self.role == r,
+                                            13.5,
+                                            |painter, c, fg, bg| {
+                                                draw_role_icon(painter, c, r, fg, bg);
+                                            },
+                                        )
+                                        .clicked()
+                                        {
+                                            self.select_role(r);
+                                        }
                                     }
                                 });
-                            });
-
-                            ui.add_space(6.0);
-                            ui.horizontal_wrapped(|ui| {
-                                for r in Role::ALL {
-                                    if pill_button(ui, r.label(), self.role == r).clicked() {
-                                        self.select_role(r);
-                                    }
-                                }
-                            });
 
                             ui.add_space(10.0);
 
@@ -4052,7 +4470,8 @@ impl DotaBusterApp {
                 })
                 .response
                 .rect
-                .bottom();
+                .bottom()
+                });
             }
 
             // RIGHT: Ranked Hero Picks aligned to exact bottom edge of Left column
@@ -4061,7 +4480,8 @@ impl DotaBusterApp {
                 let target_outer_h = (left_bottom - ui.cursor().top()).max(260.0);
                 let total_inner_h = (target_outer_h - 28.0).max(232.0);
 
-                card_frame_scroll().show(ui, |ui| {
+                stagger_reveal(ui, tab_elapsed, 1, 0.032, |ui| {
+                    card_frame_scroll().show(ui, |ui| {
                     let avail_w = ui.available_width();
                     ui.set_width(avail_w);
                     let inner_top = ui.cursor().top();
@@ -4111,19 +4531,32 @@ impl DotaBusterApp {
                                     let n_recs = advice.recommendations.len();
                                     for (idx, rec) in advice.recommendations.iter().enumerate() {
                                         let highlight = idx == 0 && !combined_enemies.is_empty();
-                                        egui::Frame::NONE
-                                            .fill(palette::card_alt())
-                                            .stroke(Stroke::new(
-                                                1.0_f32,
-                                                if highlight {
-                                                    palette::gold()
-                                                } else {
-                                                    palette::border()
-                                                },
-                                            ))
-                                            .corner_radius(CornerRadius::same(8))
-                                            .inner_margin(egui::Margin::symmetric(10, 7))
-                                            .show(ui, |ui| {
+                                        stagger_reveal(ui, draft_elapsed, idx, 0.022, |ui| {
+                                            let rec_id = ui.make_persistent_id(("draft_rec_row", rec.hero.id.as_str()));
+                                            let was_hov = ui
+                                                .ctx()
+                                                .data(|d| d.get_temp::<bool>(rec_id).unwrap_or(false));
+                                            let hov_t = smooth_anim_t(ui.ctx(), rec_id.with("h"), was_hov, 18.0);
+                                            let rec_fill = blend_color(
+                                                palette::card_alt(),
+                                                blend_color(palette::hover(), palette::toggle_on_bg(), 0.25),
+                                                hov_t,
+                                            );
+                                            let rec_border = if highlight {
+                                                palette::crimson()
+                                            } else {
+                                                blend_color(
+                                                    palette::border(),
+                                                    blend_color(palette::subtle(), palette::crimson(), 0.58),
+                                                    hov_t,
+                                                )
+                                            };
+                                            let resp = egui::Frame::NONE
+                                                .fill(rec_fill)
+                                                .stroke(Stroke::new(1.0_f32, rec_border))
+                                                .corner_radius(CornerRadius::same(8))
+                                                .inner_margin(egui::Margin::symmetric(10, 7))
+                                                .show(ui, |ui| {
                                                 let row_w = ui.available_width();
                                                 ui.set_width(row_w);
                                                 ui.allocate_ui_with_layout(
@@ -4180,7 +4613,10 @@ impl DotaBusterApp {
                                                         );
                                                     },
                                                 );
-                                            });
+                                            })
+                                            .response;
+                                            ui.ctx().data_mut(|d| d.insert_temp(rec_id, resp.hovered()));
+                                        });
                                         if idx + 1 < n_recs {
                                             ui.add_space(5.0);
                                         }
@@ -4189,11 +4625,14 @@ impl DotaBusterApp {
                         },
                     );
                 });
+                });
             }
         });
     }
 
     fn render_overlay_tab(&mut self, ui: &mut egui::Ui) {
+        let tab_elapsed = self.tab_entered_at.elapsed().as_secs_f32();
+
         ui.columns(2, |cols| {
             // LEFT: 3 quick overlay settings cards (Screen 3)
             {
@@ -4201,7 +4640,8 @@ impl DotaBusterApp {
                 ui.spacing_mut().item_spacing.y = 12.0;
 
                 // Card 1: Подсказки, Размер, Видимость, Клавиша
-                pts_setting_card_frame().show(ui, |ui| {
+                stagger_reveal(ui, tab_elapsed, 0, 0.032, |ui| {
+                    pts_setting_card_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     pts_setting_toggle_row(
                         ui,
@@ -4234,7 +4674,7 @@ impl DotaBusterApp {
                         SettingIcon::Keyboard,
                         false,
                         "Клавиша",
-                        Some("Держи и нажми на совет, чтобы скрыть"),
+                        None,
                         |ui| {
                             if animated_rounded_choice_button(ui, self.board_hotkey.label()).clicked()
                             {
@@ -4242,22 +4682,26 @@ impl DotaBusterApp {
                             }
                         },
                     );
+                    });
                 });
 
                 // Card 2: Командный тренер
-                pts_setting_card_frame().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    pts_setting_toggle_row(
-                        ui,
-                        SettingIcon::Users,
-                        "Командный тренер",
-                        None,
-                        &mut self.team_coach_enabled,
-                    );
+                stagger_reveal(ui, tab_elapsed, 1, 0.032, |ui| {
+                    pts_setting_card_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        pts_setting_toggle_row(
+                            ui,
+                            SettingIcon::Users,
+                            "Командный тренер",
+                            None,
+                            &mut self.team_coach_enabled,
+                        );
+                    });
                 });
 
                 // Card 3: Сборка над инвентарём + Подсказка по нейтралкам
-                pts_setting_card_frame().show(ui, |ui| {
+                stagger_reveal(ui, tab_elapsed, 2, 0.032, |ui| {
+                    pts_setting_card_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     pts_setting_toggle_row(
                         ui,
@@ -4274,13 +4718,15 @@ impl DotaBusterApp {
                         None,
                         &mut self.neutral_tips_enabled,
                     );
+                    });
                 });
             }
 
             // RIGHT: Event alerts card (Screen 4)
             {
                 let ui = &mut cols[1];
-                pts_setting_card_frame().show(ui, |ui| {
+                stagger_reveal(ui, tab_elapsed, 1, 0.032, |ui| {
+                    pts_setting_card_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.label(
@@ -4311,11 +4757,11 @@ impl DotaBusterApp {
                     let lotus_desc = if !policy.lotus {
                         "Автоматически отключено для мидера (лотосы на боковых линиях)"
                     } else {
-                        "Напоминание о созревании лотосов на краях линии (3:00+)"
+                        "Напоминание о созревании лотосов на краях линии (3:00–12:00)"
                     };
                     toggle_row(
                         ui,
-                        "Лотосы (каждые 3:00)",
+                        "Лотосы (3:00–12:00)",
                         lotus_desc,
                         &mut self.alert_prefs.lotus,
                     );
@@ -4333,7 +4779,7 @@ impl DotaBusterApp {
                     );
                     toggle_row(
                         ui,
-                        "Терзатель (15:00) и стаки (:53)",
+                        "Терзатель (15:00) и стаки (1:55, :53)",
                         "Напоминание за 30 секунд до Терзателя и окно стака для саппорта",
                         &mut self.alert_prefs.tormentor,
                     );
@@ -4345,6 +4791,7 @@ impl DotaBusterApp {
                         &mut self.alert_prefs.hero_alerts,
                     );
                     self.alert_prefs.draft_alerts = self.alert_prefs.hero_alerts;
+                    });
                 });
             }
         });
@@ -4352,7 +4799,8 @@ impl DotaBusterApp {
         ui.add_space(6.0);
 
         // BOTTOM FULL-WIDTH STRETCHED PREVIEW CARD (Screen 5 stretched across full width)
-        card_frame().show(ui, |ui| {
+        stagger_reveal(ui, tab_elapsed, 3, 0.032, |ui| {
+            card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.columns(2, |pcols| {
                 {
@@ -4382,7 +4830,7 @@ impl DotaBusterApp {
                     let _ = draw_screen_preview(ui, &mut self.overlay_pos);
                     ui.add_space(6.0);
 
-                    let pill_font = FontId::proportional(11.5);
+                    let pill_font = heading_font(11.6);
                     let gap_x = ui.spacing().item_spacing.x;
                     let total_btn_w: f32 = OverlayPosition::ALL
                         .iter()
@@ -4417,6 +4865,7 @@ impl DotaBusterApp {
                 }
             });
         });
+        });
     }
 
     fn render_match_tab(
@@ -4426,176 +4875,107 @@ impl DotaBusterApp {
         snap: Option<&CoachSnapshot>,
         build: Option<&LiveBuildPlan>,
     ) {
+        let tab_elapsed = self.tab_entered_at.elapsed().as_secs_f32();
+
         let Some((st, s)) = state.zip(snap) else {
-            ui.spacing_mut().item_spacing.y = 8.0;
-
-            // TOP FULL-WIDTH BANNER: stretched across full width, no redundant "РАДАР МАТЧА И СБОРКА" subtitle
-            hero_card_frame().show(ui, |ui| {
-                let avail_w = ui.available_width();
-                ui.set_width(avail_w);
-                ui.label(
-                    RichText::new("Сейчас матч не запущен")
-                        .font(heading_font(21.0))
-                        .color(palette::text()),
-                );
-                ui.add_space(4.0);
-                wrapped_text(
-                    ui,
-                    "Как только начнётся игра в Dota 2, здесь автоматически появятся таймеры карты, статус выкупа, темп фарма и сборка.",
-                    12.5,
-                    palette::muted(),
-                );
-                ui.add_space(12.0);
-                ui.horizontal_wrapped(|ui| {
-                    if accent_button(ui, "Запустить тест матча", true).clicked() {
-                        self.pending_actions.push(CoachAction::StartMatchSim(158));
-                    }
-                    if pill_button(ui, "Настроить пики в драфте →", false).clicked() {
-                        self.tab = NavTab::Draft;
-                    }
-                });
-            });
-
-            // BOTTOM ROW: Timing Cheat Sheet with Dota 2 icons (Left) + Match Alerts Summary (Right)
-            ui.columns(2, |cols| {
-                {
-                    let ui = &mut cols[0];
-                    card_frame().show(ui, |ui| {
-                        let avail_w = ui.available_width();
-                        ui.set_width(avail_w);
-                        ui.label(
-                            RichText::new("ШПАРГАЛКА ТАЙМИНГОВ КАРТЫ")
-                                .size(11.0)
-                                .color(palette::muted()),
+            // Centered animated waiting spinner
+            stagger_reveal(ui, tab_elapsed, 0, 0.032, |ui| {
+                let avail = ui.available_size();
+                let wait_h = avail.y.max(360.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(avail.x, wait_h),
+                    egui::Layout::top_down(egui::Align::Center),
+                    |ui| {
+                        ui.add_space((wait_h - 86.0).max(24.0) * 0.44);
+                        ui.ctx().request_repaint();
+                        let t = ui.input(|i| i.time) as f32;
+                        let (spin_rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(48.0), egui::Sense::hover());
+                        let p = ui.painter();
+                        let c = spin_rect.center();
+                        let r = 18.0_f32;
+                        let cr = palette::crimson();
+                        p.circle_stroke(
+                            c,
+                            r + 4.5,
+                            Stroke::new(
+                                1.0_f32,
+                                Color32::from_rgba_unmultiplied(cr.r(), cr.g(), cr.b(), 22),
+                            ),
                         );
-                        ui.add_space(8.0);
-                        let rows = [
-                            ("bottle_bounty", "Руны богатства", "0:00, далее каждые 4:00"),
-                            ("bottle_water", "Руны воды", "2:00 и 4:00 (река)"),
-                            ("famango", "Пруды лотосов", "3:00, далее каждые 3:00"),
-                            ("bottle_doubledamage", "Руны усиления", "с 6:00 каждые 2:00"),
-                            ("tome_of_knowledge", "Руна мудрости", "с 7:00 каждые 7:00"),
-                            ("aghanims_shard", "Терзатель", "15:00"),
-                            ("aegis", "Рошан / Аегис", "Alt + R → 5:00 Аегис, респ 5–8 м"),
-                        ];
-                        for (idx, (icon_key, name, time_txt)) in rows.iter().enumerate() {
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(avail_w, 22.0),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    item_icon_widget(
-                                        ui,
-                                        &self.meta,
-                                        &mut self.item_textures,
-                                        icon_key,
-                                        Vec2::new(24.0, 18.0),
-                                    );
-                                    ui.label(RichText::new(*name).size(12.5).color(palette::text()));
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.label(
-                                                RichText::new(*time_txt)
-                                                    .size(12.0)
-                                                    .color(palette::muted()),
-                                            );
-                                        },
-                                    );
-                                },
-                            );
-                            if idx + 1 < rows.len() {
-                                ui.add_space(4.0);
-                            }
+                        p.circle_stroke(
+                            c,
+                            r,
+                            Stroke::new(
+                                2.6_f32,
+                                Color32::from_rgba_unmultiplied(cr.r(), cr.g(), cr.b(), 46),
+                            ),
+                        );
+                        // Primary rotating arc with dynamic sweep
+                        let start_angle = t * 3.1;
+                        let sweep = 1.65 + 0.65 * (t * 2.1).sin();
+                        let steps = 22usize;
+                        let mut arc_pts = Vec::with_capacity(steps + 1);
+                        for i in 0..=steps {
+                            let frac = i as f32 / steps as f32;
+                            let a = start_angle + frac * sweep;
+                            arc_pts.push(egui::Pos2::new(c.x + r * a.cos(), c.y + r * a.sin()));
                         }
-                    });
-                }
-
-                {
-                    let ui = &mut cols[1];
-                    card_frame().show(ui, |ui| {
-                        ui.set_width(ui.available_width());
+                        p.add(egui::Shape::line(arc_pts.clone(), Stroke::new(3.0_f32, cr)));
+                        if let Some(&tip) = arc_pts.last() {
+                            p.circle_filled(tip, 2.2, palette::text());
+                        }
+                        // Inner counter-rotating subtle arc
+                        let inner_r = 10.5_f32;
+                        let inner_start = -t * 2.2;
+                        let inner_steps = 12usize;
+                        let mut inner_pts = Vec::with_capacity(inner_steps + 1);
+                        for i in 0..=inner_steps {
+                            let frac = i as f32 / inner_steps as f32;
+                            let a = inner_start + frac * 1.35;
+                            inner_pts.push(egui::Pos2::new(
+                                c.x + inner_r * a.cos(),
+                                c.y + inner_r * a.sin(),
+                            ));
+                        }
+                        p.add(egui::Shape::line(
+                            inner_pts,
+                            Stroke::new(
+                                1.8_f32,
+                                Color32::from_rgba_unmultiplied(cr.r(), cr.g(), cr.b(), 150),
+                            ),
+                        ));
+                        ui.add_space(12.0);
                         ui.label(
-                            RichText::new("ВСПЛЫВАЮЩИЕ УВЕДОМЛЕНИЯ В МАТЧЕ")
-                                .size(11.0)
+                            RichText::new("Ожидание игры...")
+                                .font(heading_font(15.0))
                                 .color(palette::muted()),
                         );
-                        ui.add_space(8.0);
-                        ui.horizontal_wrapped(|ui| {
-                            let policy = RoleAlertPolicy::for_role(self.role);
-                            status_chip(
-                                ui,
-                                if policy.any_rune() {
-                                    "Руны (мид)"
-                                } else {
-                                    "Руны (откл для роли)"
-                                },
-                                if self.alert_prefs.runes && policy.any_rune() {
-                                    palette::green()
-                                } else {
-                                    palette::subtle()
-                                },
-                            );
-                            status_chip(
-                                ui,
-                                if !policy.lotus {
-                                    "Лотосы (мид: откл)"
-                                } else {
-                                    "Лотосы"
-                                },
-                                if self.alert_prefs.lotus && policy.lotus {
-                                    palette::green()
-                                } else {
-                                    palette::subtle()
-                                },
-                            );
-                            status_chip(
-                                ui,
-                                "Мудрость",
-                                if self.alert_prefs.wisdom {
-                                    palette::green()
-                                } else {
-                                    palette::subtle()
-                                },
-                            );
-                            status_chip(
-                                ui,
-                                "Рошан",
-                                if self.alert_prefs.roshan {
-                                    palette::green()
-                                } else {
-                                    palette::subtle()
-                                },
-                            );
-                            status_chip(
-                                ui,
-                                "Сборка",
-                                if self.alert_prefs.hero_alerts {
-                                    palette::green()
-                                } else {
-                                    palette::subtle()
-                                },
-                            );
-                        });
-                        ui.add_space(10.0);
-                        ui.horizontal_wrapped(|ui| {
-                            if pill_button(ui, "Настроить оверлей →", false).clicked() {
-                                self.tab = NavTab::Overlay;
-                            }
-                        });
-                    });
-                }
+                    },
+                );
             });
             return;
         };
 
         // Top quick role & simulation controls
-        ui.horizontal_wrapped(|ui| {
-            for r in Role::ALL {
-                if pill_button(ui, r.short_label(), self.role == r).clicked() {
-                    self.select_role(r);
+        stagger_reveal(ui, tab_elapsed, 0, 0.032, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for r in Role::ALL {
+                    if unified_capsule_button(
+                        ui,
+                        ui.make_persistent_id(("match_role", r as u8)),
+                        r.short_label(),
+                        self.role == r,
+                        15.0,
+                        |painter, c, fg, bg| {
+                            draw_role_icon(painter, c, r, fg, bg);
+                        },
+                    )
+                    .clicked()
+                    {
+                        self.select_role(r);
+                    }
                 }
-            }
             if st.is_simulated {
                 if self.role == Role::Mid {
                     if pill_button(ui, "01:38 Руна воды", false).clicked() {
@@ -4632,6 +5012,7 @@ impl DotaBusterApp {
             {
                 self.board_visible = !self.board_visible;
             }
+            });
         });
 
         ui.add_space(10.0);
@@ -4646,7 +5027,8 @@ impl DotaBusterApp {
                     TipSeverity::Timing => palette::gold(),
                     TipSeverity::Neutral => palette::green(),
                 };
-                hero_card_frame().show(ui, |ui| {
+                stagger_reveal(ui, tab_elapsed, 1, 0.032, |ui| {
+                    hero_card_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         status_chip(ui, s.tip.category.badge(), accent);
@@ -4673,12 +5055,14 @@ impl DotaBusterApp {
                     );
                     ui.add_space(2.0);
                     wrapped_text(ui, &s.tip.detail, 12.5, palette::muted());
+                    });
                 });
 
                 ui.add_space(10.0);
 
                 if let Some(plan) = build {
-                    card_frame().show(ui, |ui| {
+                    stagger_reveal(ui, tab_elapsed, 2, 0.032, |ui| {
+                        card_frame().show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             ui.label(
@@ -4841,6 +5225,7 @@ impl DotaBusterApp {
                             ui.add_space(3.0);
                             wrapped_text(ui, &format!("• {note}"), 11.5, palette::subtle());
                         }
+                        });
                     });
                 }
             }
@@ -4848,7 +5233,8 @@ impl DotaBusterApp {
             // RIGHT: 2x2 Timers + Roshan + Hero Economy/HP/Items
             {
                 let ui = &mut cols[1];
-                card_frame().show(ui, |ui| {
+                stagger_reveal(ui, tab_elapsed, 1, 0.032, |ui| {
+                    card_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(
@@ -4902,11 +5288,13 @@ impl DotaBusterApp {
                         ui.add_space(8.0);
                         status_chip(ui, rosh_txt, palette::gold());
                     }
+                    });
                 });
 
                 ui.add_space(10.0);
 
-                card_frame().show(ui, |ui| {
+                stagger_reveal(ui, tab_elapsed, 2, 0.032, |ui| {
+                    card_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         hero_icon_widget(
@@ -5056,11 +5444,13 @@ impl DotaBusterApp {
                             inv_chips.push((Some("tpscroll".to_string()), txt, None));
                         }
                         if let Some(ref neut) = st.neutral_item {
-                            inv_chips.push((
-                                Some(neut.name.clone()),
-                                format_item_name(&neut.name),
-                                None,
-                            ));
+                            let label = if let Some(ref enh) = st.neutral_enhancement {
+                                let clean = enh.name.strip_prefix("item_enhancement_").unwrap_or(&enh.name);
+                                format!("{} (+{})", format_item_name(&neut.name), format_item_name(clean))
+                            } else {
+                                format_item_name(&neut.name)
+                            };
+                            inv_chips.push((Some(neut.name.clone()), label, None));
                         }
                         render_item_chip_flow(
                             ui,
@@ -5070,6 +5460,7 @@ impl DotaBusterApp {
                             false,
                         );
                     }
+                    });
                 });
             }
         });
@@ -5081,127 +5472,290 @@ impl DotaBusterApp {
         ctx: &egui::Context,
         _state: Option<&NormalizedGameState>,
     ) {
-        // Single clean 2-column Bento layout (Minimap + Voice on Left; Map Controls + Legend + Meta on Right)
-        ui.columns(2, |cols| {
-            // LEFT COLUMN: Minimap visual + Voice Settings (Screenshot #10 card removed)
-            {
-                let ui = &mut cols[0];
+        let tab_elapsed = self.tab_entered_at.elapsed().as_secs_f32();
+
+        // Top row: Minimap preview + Voice on Left; Wards + Map Size + Map Legend aligned to same bottom edge on Right
+        let row1_left_bottom = ui.columns(2, |cols| {
+            let (left_col, right_col) = cols.split_at_mut(1);
+            let left_ui = &mut left_col[0];
+            let right_ui = &mut right_col[0];
+
+            let left_bottom = {
+                let ui = left_ui;
                 ui.spacing_mut().item_spacing.y = 6.0;
-                pts_setting_card_frame().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    draw_minimap_showcase_card(
-                        ui,
-                        self.minimap_on_left,
-                        self.minimap_large,
-                        self.map_wards_enabled,
-                        self.map_farm_route_enabled,
-                    );
+                stagger_reveal(ui, tab_elapsed, 0, 0.032, |ui| {
+                    pts_setting_card_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        draw_minimap_showcase_card(
+                            ui,
+                            self.minimap_on_left,
+                            self.minimap_large,
+                            self.map_wards_enabled,
+                            self.map_farm_route_enabled,
+                        );
+                    });
                 });
 
-                pts_setting_card_frame().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let mut voice_on = self.audio_mode == AudioMode::Voice;
-                    if pts_setting_toggle_row(
-                        ui,
-                        SettingIcon::Speaker,
-                        "Голос",
-                        Some("Тренер говорит советы вслух"),
-                        &mut voice_on,
-                    ) {
-                        self.audio_mode = if voice_on {
-                            AudioMode::Voice
-                        } else if self.sound_cues_enabled {
-                            AudioMode::Chime
-                        } else {
-                            AudioMode::Muted
-                        };
-                    }
-                    ui.add_space(8.0);
-                    pts_setting_row(
-                        ui,
-                        SettingIcon::Lines,
-                        false,
-                        "Сколько говорить",
-                        Some("Опасность, что забрать и куда идти дальше"),
-                        |_| {},
-                    );
-                    ui.add_space(6.0);
-                    draw_segmented_choices(
-                        ui,
-                        &[
-                            (VoiceVerbosity::Quiet, "Тихий"),
-                            (VoiceVerbosity::Normal, "Обычный"),
-                            (VoiceVerbosity::Detailed, "Подробный"),
-                        ],
-                        &mut self.voice_verbosity,
-                    );
+                stagger_reveal(ui, tab_elapsed, 1, 0.032, |ui| {
+                    pts_setting_card_frame()
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            let mut voice_on = self.audio_mode == AudioMode::Voice;
+                            if pts_setting_toggle_row(
+                                ui,
+                                SettingIcon::Speaker,
+                                "Голос",
+                                Some("Тренер говорит советы вслух"),
+                                &mut voice_on,
+                            ) {
+                                self.audio_mode = if voice_on {
+                                    AudioMode::Voice
+                                } else if self.sound_cues_enabled {
+                                    AudioMode::Chime
+                                } else {
+                                    AudioMode::Muted
+                                };
+                            }
+                            ui.add_space(8.0);
+                            pts_setting_row(
+                                ui,
+                                SettingIcon::Lines,
+                                false,
+                                "Сколько говорить",
+                                Some("Опасность, что забрать и куда идти дальше"),
+                                |_| {},
+                            );
+                            ui.add_space(6.0);
+                            draw_segmented_choices(
+                                ui,
+                                &[
+                                    (VoiceVerbosity::Quiet, "Тихий"),
+                                    (VoiceVerbosity::Normal, "Обычный"),
+                                    (VoiceVerbosity::Detailed, "Подробный"),
+                                ],
+                                &mut self.voice_verbosity,
+                            );
+                        })
+                        .response
+                        .rect
+                        .bottom()
+                })
+            };
+
+            {
+                let ui = right_ui;
+                ui.spacing_mut().item_spacing.y = 6.0;
+
+                stagger_reveal(ui, tab_elapsed, 1, 0.032, |ui| {
+                    pts_setting_card_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        pts_setting_toggle_row(
+                            ui,
+                            SettingIcon::WardTarget,
+                            "Варды",
+                            Some("Куда поставить свои и где искать чужие"),
+                            &mut self.map_wards_enabled,
+                        );
+                        ui.add_space(8.0);
+                        pts_setting_toggle_row(
+                            ui,
+                            SettingIcon::FarmRoute,
+                            "Маршрут фарма",
+                            Some("Самый выгодный путь по лагерям и линиям"),
+                            &mut self.map_farm_route_enabled,
+                        );
+                    });
                 });
 
-                pts_setting_card_frame().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    pts_setting_row(
-                        ui,
-                        SettingIcon::WaveBars,
-                        false,
-                        "Диктор",
-                        Some("Пример прозвучит сразу после выбора"),
-                        |_| {},
-                    );
-                    ui.add_space(6.0);
-                    if draw_segmented_choices(
-                        ui,
-                        &[
-                            (VoiceNarrator::Gryaznulka, "Грязнулька"),
-                            (VoiceNarrator::Altushka, "Альтушка"),
-                            (VoiceNarrator::Anime, "Аниме"),
-                        ],
-                        &mut self.voice_narrator,
-                    ) {
-                        self.audio_mode = AudioMode::Voice;
-                        self.sound_cues_enabled = true;
-                        self.voice_preview_due = None;
-                        self.pending_actions.push(CoachAction::PlayVoiceSample(
-                            self.voice_narrator,
-                            self.voice_rate_pct,
-                            self.voice_volume_pct,
-                        ));
-                    }
-
-                    ui.add_space(8.0);
-                    let rate_changed = pts_setting_slider_row(
-                        ui,
-                        SettingIcon::Speed,
-                        "Скорость",
-                        &mut self.voice_rate_pct,
-                        50,
-                        150,
-                    );
-                    ui.add_space(8.0);
-                    let vol_changed = pts_setting_slider_row(
-                        ui,
-                        SettingIcon::Speaker,
-                        "Громкость",
-                        &mut self.voice_volume_pct,
-                        0,
-                        100,
-                    );
-                    if rate_changed || vol_changed {
-                        self.voice_preview_due =
-                            Some(Instant::now() + Duration::from_millis(240));
-                        ctx.request_repaint_after(Duration::from_millis(250));
-                    }
+                stagger_reveal(ui, tab_elapsed, 2, 0.032, |ui| {
+                    pts_setting_card_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        pts_setting_row_reserved(
+                            ui,
+                            SettingIcon::MapFold,
+                            false,
+                            "Где миникарта",
+                            None,
+                            182.0,
+                            |ui| {
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(182.0, 34.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        draw_segmented_choices(
+                                            ui,
+                                            &[(true, "Слева"), (false, "Справа")],
+                                            &mut self.minimap_on_left,
+                                        );
+                                    },
+                                );
+                            },
+                        );
+                        ui.add_space(8.0);
+                        pts_setting_row_reserved(
+                            ui,
+                            SettingIcon::Resize,
+                            false,
+                            "Размер миникарты",
+                            None,
+                            182.0,
+                            |ui| {
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(182.0, 34.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        draw_segmented_choices(
+                                            ui,
+                                            &[(false, "Обычная"), (true, "Большая")],
+                                            &mut self.minimap_large,
+                                        );
+                                    },
+                                );
+                            },
+                        );
+                    });
                 });
 
+                let legend_min_inner = (left_bottom - ui.cursor().top() - 24.0).max(118.0);
+                stagger_reveal(ui, tab_elapsed, 3, 0.032, |ui| {
+                    pts_setting_card_frame()
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.set_min_height(legend_min_inner);
+                            ui.label(
+                                RichText::new("Метки на миникарте")
+                                    .size(12.0)
+                                    .color(palette::muted()),
+                            );
+                            ui.add_space(8.0);
+                            let leg_w = ui.available_width();
+                            ui.horizontal_top(|ui| {
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new((leg_w * 0.58).max(160.0), 0.0),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.y = 5.0;
+                                        let left_items = [
+                                            (MapMarkerKind::ObsAlly, "Поставь обсервер"),
+                                            (MapMarkerKind::ObsEnemy, "Обсервер врага"),
+                                            (
+                                                MapMarkerKind::LikelyWard,
+                                                "Здесь враги часто ставят вард",
+                                            ),
+                                            (MapMarkerKind::GankTarget, "Цель для ганга"),
+                                        ];
+                                        for (kind, text) in left_items {
+                                            minimap_legend_row(ui, kind, text);
+                                        }
+                                    },
+                                );
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new((leg_w * 0.42).max(120.0), 0.0),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.y = 5.0;
+                                        let right_items = [
+                                            (MapMarkerKind::SentryAlly, "Поставь сентри"),
+                                            (MapMarkerKind::SentryEnemy, "Сентри врага"),
+                                            (MapMarkerKind::FarmLine, "Маршрут фарма"),
+                                        ];
+                                        for (kind, text) in right_items {
+                                            minimap_legend_row(ui, kind, text);
+                                        }
+                                    },
+                                );
+                            });
+                        })
+                        .response
+                        .rect
+                        .bottom()
+                })
+                .max(left_bottom)
+            }
+        });
+
+        let _ = row1_left_bottom;
+        ui.add_space(6.0);
+
+        // Bottom row: Narrator/Speed/Volume on Left (Screenshot 4) + Signals/OnTop/MiniWindow symmetrically aligned on Right (Screenshot 3)
+        ui.columns(2, |cols| {
+            let (left_col, right_col) = cols.split_at_mut(1);
+            let left_ui = &mut left_col[0];
+            let right_ui = &mut right_col[0];
+
+            let row2_left_h = stagger_reveal(left_ui, tab_elapsed, 2, 0.032, |ui| {
+                pts_setting_card_frame()
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        pts_setting_row(
+                            ui,
+                            SettingIcon::WaveBars,
+                            false,
+                            "Диктор",
+                            Some("Пример прозвучит сразу после выбора"),
+                            |_| {},
+                        );
+                        ui.add_space(6.0);
+                        if draw_segmented_choices(
+                            ui,
+                            &[
+                                (VoiceNarrator::Gryaznulka, "Грязнулька"),
+                                (VoiceNarrator::Altushka, "Альтушка"),
+                                (VoiceNarrator::Anime, "Аниме"),
+                            ],
+                            &mut self.voice_narrator,
+                        ) {
+                            self.audio_mode = AudioMode::Voice;
+                            self.sound_cues_enabled = true;
+                            self.voice_preview_due = None;
+                            self.pending_actions.push(CoachAction::PlayVoiceSample(
+                                self.voice_narrator,
+                                self.voice_rate_pct,
+                                self.voice_volume_pct,
+                            ));
+                        }
+
+                        ui.add_space(8.0);
+                        let rate_changed = pts_setting_slider_row(
+                            ui,
+                            SettingIcon::Speed,
+                            "Скорость",
+                            &mut self.voice_rate_pct,
+                            50,
+                            150,
+                        );
+                        ui.add_space(8.0);
+                        let vol_changed = pts_setting_slider_row(
+                            ui,
+                            SettingIcon::Speaker,
+                            "Громкость",
+                            &mut self.voice_volume_pct,
+                            0,
+                            100,
+                        );
+                        if rate_changed || vol_changed {
+                            self.voice_preview_due =
+                                Some(Instant::now() + Duration::from_millis(240));
+                            ctx.request_repaint_after(Duration::from_millis(250));
+                        }
+                    })
+                    .response
+                    .rect
+                    .height()
+            });
+
+            let target_inner_h = (row2_left_h - 24.0).max(128.0);
+            let row_gap = ((target_inner_h - 3.0 * 36.0) / 3.0).clamp(10.0, 22.0);
+            let v_pad = ((target_inner_h - (3.0 * 36.0 + 2.0 * row_gap)) * 0.5).max(0.0);
+
+            stagger_reveal(right_ui, tab_elapsed, 3, 0.032, |ui| {
                 pts_setting_card_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    pts_setting_toggle_row(
-                        ui,
-                        SettingIcon::Subtitles,
-                        "Субтитры",
-                        Some("Слова тренера на экране, пока он говорит"),
-                        &mut self.subtitles_enabled,
-                    );
-                    ui.add_space(8.0);
+                    ui.set_min_height(target_inner_h);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    if v_pad > 0.5 {
+                        ui.add_space(v_pad);
+                    }
                     if pts_setting_toggle_row(
                         ui,
                         SettingIcon::Bell,
@@ -5223,30 +5777,7 @@ impl DotaBusterApp {
                             ));
                         }
                     }
-                    ui.add_space(8.0);
-                    let mut quiet_on = self.audio_mode == AudioMode::Muted;
-                    if pts_setting_toggle_row(
-                        ui,
-                        SettingIcon::VolumeOff,
-                        "Тихо",
-                        Some("Отключить все звуки и голосовые подсказки"),
-                        &mut quiet_on,
-                    ) {
-                        if quiet_on {
-                            self.audio_mode = AudioMode::Muted;
-                        } else {
-                            self.audio_mode = if self.sound_cues_enabled {
-                                AudioMode::Chime
-                            } else {
-                                AudioMode::Voice
-                            };
-                            self.pending_actions.push(CoachAction::NotifyAudio(
-                                CueTone::Info,
-                                "Звук включён".to_string(),
-                            ));
-                        }
-                    }
-                    ui.add_space(8.0);
+                    ui.add_space(row_gap);
                     let mut pin_top = self.always_on_top;
                     if pts_setting_toggle_row(
                         ui,
@@ -5257,7 +5788,7 @@ impl DotaBusterApp {
                     ) {
                         self.set_always_on_top(ctx, pin_top);
                     }
-                    ui.add_space(8.0);
+                    ui.add_space(row_gap);
                     let mut mini_on = self.mini_mode;
                     if pts_setting_toggle_row(
                         ui,
@@ -5269,167 +5800,7 @@ impl DotaBusterApp {
                         self.set_mini_mode(ctx, mini_on);
                     }
                 });
-            }
-
-            // RIGHT COLUMN: Map Controls + Legend + Dota 2 GSI Connection + OpenDota Meta + Hotkeys
-            {
-                let ui = &mut cols[1];
-                ui.spacing_mut().item_spacing.y = 6.0;
-
-                pts_setting_card_frame().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    pts_setting_toggle_row(
-                        ui,
-                        SettingIcon::WardTarget,
-                        "Варды",
-                        Some("Куда поставить свои и где искать чужие"),
-                        &mut self.map_wards_enabled,
-                    );
-                    ui.add_space(8.0);
-                    pts_setting_toggle_row(
-                        ui,
-                        SettingIcon::FarmRoute,
-                        "Маршрут фарма",
-                        Some("Самый выгодный путь по лагерям и линиям"),
-                        &mut self.map_farm_route_enabled,
-                    );
-                });
-
-                pts_setting_card_frame().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    pts_setting_row_reserved(
-                        ui,
-                        SettingIcon::MapFold,
-                        false,
-                        "Где миникарта",
-                        None,
-                        182.0,
-                        |ui| {
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(182.0, 34.0),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    draw_segmented_choices(
-                                        ui,
-                                        &[(true, "Слева"), (false, "Справа")],
-                                        &mut self.minimap_on_left,
-                                    );
-                                },
-                            );
-                        },
-                    );
-                    ui.add_space(8.0);
-                    pts_setting_row_reserved(
-                        ui,
-                        SettingIcon::Resize,
-                        false,
-                        "Размер миникарты",
-                        None,
-                        182.0,
-                        |ui| {
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(182.0, 34.0),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    draw_segmented_choices(
-                                        ui,
-                                        &[(false, "Обычная"), (true, "Большая")],
-                                        &mut self.minimap_large,
-                                    );
-                                },
-                            );
-                        },
-                    );
-                });
-
-                pts_setting_card_frame().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(
-                        RichText::new("Метки на миникарте")
-                            .size(12.0)
-                            .color(palette::muted()),
-                    );
-                    ui.add_space(6.0);
-                    let leg_w = ui.available_width();
-                    ui.horizontal_top(|ui| {
-                        ui.allocate_ui_with_layout(
-                            Vec2::new((leg_w * 0.58).max(160.0), 0.0),
-                            egui::Layout::top_down(egui::Align::Min),
-                            |ui| {
-                                let left_items = [
-                                    (MapMarkerKind::ObsAlly, "Поставь обсервер"),
-                                    (MapMarkerKind::ObsEnemy, "Обсервер врага"),
-                                    (MapMarkerKind::LikelyWard, "Здесь враги часто ставят вард"),
-                                    (MapMarkerKind::GankTarget, "Цель для ганга"),
-                                ];
-                                for (kind, text) in left_items {
-                                    minimap_legend_row(ui, kind, text);
-                                }
-                            },
-                        );
-                        ui.allocate_ui_with_layout(
-                            Vec2::new((leg_w * 0.42).max(120.0), 0.0),
-                            egui::Layout::top_down(egui::Align::Min),
-                            |ui| {
-                                let right_items = [
-                                    (MapMarkerKind::SentryAlly, "Поставь сентри"),
-                                    (MapMarkerKind::SentryEnemy, "Сентри врага"),
-                                    (MapMarkerKind::FarmLine, "Маршрут фарма"),
-                                ];
-                                for (kind, text) in right_items {
-                                    minimap_legend_row(ui, kind, text);
-                                }
-                            },
-                        );
-                    });
-                });
-
-                pts_setting_card_frame().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(
-                        RichText::new("МЕТА И СБОРКИ")
-                            .size(11.0)
-                            .color(palette::muted()),
-                    );
-                    ui.add_space(6.0);
-
-                    let (hero_count, item_count, sync_txt, sync_col) = self
-                        .meta
-                        .db
-                        .lock()
-                        .map(|db| {
-                            let (st_txt, st_col) = match db.status {
-                                SyncStatus::Ready { updated_unix, from_cache } => (
-                                    if from_cache {
-                                        format!("Загружено из кэша ({})", format_time_ago(updated_unix))
-                                    } else {
-                                        format!("Обновлено {}", format_time_ago(updated_unix))
-                                    },
-                                    palette::green(),
-                                ),
-                                SyncStatus::Loading => ("Идёт загрузка...".to_string(), palette::gold()),
-                                SyncStatus::Error(ref e) => (e.clone(), palette::red()),
-                                SyncStatus::Idle => ("Ожидание".to_string(), palette::muted()),
-                            };
-                            (db.heroes.len(), db.items_by_key.len(), st_txt, st_col)
-                        })
-                        .unwrap_or((0, 0, "Недоступно".to_string(), palette::red()));
-
-                    setting_info_row(ui, "Статус", &sync_txt, sync_col);
-                    setting_info_row(
-                        ui,
-                        "В базе",
-                        &format!("{hero_count} героев · {item_count} предметов"),
-                        palette::text(),
-                    );
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        if accent_button(ui, "Обновить базу", false).clicked() {
-                            self.meta.refresh_now();
-                        }
-                    });
-                });
-            }
+            });
         });
     }
 
@@ -5472,98 +5843,41 @@ impl DotaBusterApp {
         // Top mode toggle row: "Мои герои" / "Не предлагать" + "В драфте только мои герои"
         ui.horizontal(|ui| {
             let fav_active = self.my_heroes_mode == MyHeroesMode::Favorites;
-            let fav_resp = egui::Frame::NONE
-                .fill(if fav_active {
-                    palette::card_alt()
-                } else {
-                    palette::card()
-                })
-                .stroke(Stroke::new(
-                    1.0_f32,
-                    if fav_active {
-                        palette::crimson()
-                    } else {
-                        palette::border()
-                    },
-                ))
-                .corner_radius(CornerRadius::same(16))
-                .inner_margin(egui::Margin::symmetric(12, 6))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let (hr, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
-                        draw_heart_icon(
-                            ui.painter(),
-                            hr.center(),
-                            11.5,
-                            fav_active,
-                            if fav_active {
-                                palette::crimson()
-                            } else {
-                                palette::muted()
-                            },
-                        );
-                        ui.label(
-                            RichText::new("Мои герои")
-                                .font(heading_font(12.5))
-                                .color(if fav_active {
-                                    palette::text()
-                                } else {
-                                    palette::muted()
-                                }),
-                        );
-                    });
-                })
-                .response
-                .interact(egui::Sense::click());
-            if fav_resp.clicked() {
-                self.my_heroes_mode = MyHeroesMode::Favorites;
+            if unified_capsule_button(
+                ui,
+                ui.make_persistent_id("mh_mode_fav"),
+                "Мои герои",
+                fav_active,
+                14.0,
+                |painter, c, fg, _bg| {
+                    draw_heart_icon(painter, c, 11.5, fav_active, fg);
+                },
+            )
+            .clicked()
+            {
+                if self.my_heroes_mode != MyHeroesMode::Favorites {
+                    self.my_heroes_mode = MyHeroesMode::Favorites;
+                    self.my_heroes_anim_at = Instant::now();
+                }
             }
 
             let ign_active = self.my_heroes_mode == MyHeroesMode::Ignored;
-            let ign_resp = egui::Frame::NONE
-                .fill(if ign_active {
-                    palette::card_alt()
-                } else {
-                    palette::card()
-                })
-                .stroke(Stroke::new(
-                    1.0_f32,
-                    if ign_active {
-                        palette::crimson()
-                    } else {
-                        palette::border()
-                    },
-                ))
-                .corner_radius(CornerRadius::same(16))
-                .inner_margin(egui::Margin::symmetric(12, 6))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let (br, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
-                        draw_ban_icon(
-                            ui.painter(),
-                            br.center(),
-                            5.2,
-                            if ign_active {
-                                palette::crimson()
-                            } else {
-                                palette::muted()
-                            },
-                        );
-                        ui.label(
-                            RichText::new("Не предлагать")
-                                .font(heading_font(12.5))
-                                .color(if ign_active {
-                                    palette::text()
-                                } else {
-                                    palette::muted()
-                                }),
-                        );
-                    });
-                })
-                .response
-                .interact(egui::Sense::click());
-            if ign_resp.clicked() {
-                self.my_heroes_mode = MyHeroesMode::Ignored;
+            if unified_capsule_button(
+                ui,
+                ui.make_persistent_id("mh_mode_ign"),
+                "Не предлагать",
+                ign_active,
+                14.0,
+                |painter, c, fg, _bg| {
+                    draw_ban_icon(painter, c, 5.2, fg);
+                },
+            )
+            .clicked()
+            {
+                if self.my_heroes_mode != MyHeroesMode::Ignored {
+                    self.my_heroes_mode = MyHeroesMode::Ignored;
+                    self.my_heroes_anim_at = Instant::now();
+                }
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -5580,61 +5894,61 @@ impl DotaBusterApp {
 
         ui.add_space(10.0);
 
-        // Second row: 5 role tabs + Reset + Find hero
+        // Second row: 5 role tabs + Reset + Find hero (all sharing unified capsule hover animation)
         ui.horizontal(|ui| {
             for r in Role::ALL {
                 let selected = self.my_heroes_role == r;
-                let fill = if selected {
-                    palette::toggle_on_bg()
-                } else {
-                    palette::card_alt()
-                };
-                let cutout_bg = fill;
-                let fg = if selected {
-                    palette::crimson()
-                } else {
-                    blend_color(palette::muted(), palette::text(), 0.28)
-                };
-                let border = if selected {
-                    palette::crimson()
-                } else {
-                    palette::border()
-                };
-                let resp = egui::Frame::NONE
-                    .fill(fill)
-                    .stroke(Stroke::new(1.0_f32, border))
-                    .corner_radius(CornerRadius::same(16))
-                    .inner_margin(egui::Margin::symmetric(11, 5))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let (ir, _) =
-                                ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
-                            draw_role_icon(ui.painter(), ir.center(), r, fg, cutout_bg);
-                            ui.label(
-                                RichText::new(r.label())
-                                    .size(12.0)
-                                    .color(if selected {
-                                        palette::text()
-                                    } else {
-                                        palette::muted()
-                                    }),
-                            );
-                        });
-                    })
-                    .response
-                    .interact(egui::Sense::click());
-                if resp.clicked() {
-                    self.my_heroes_role = r;
+                if unified_capsule_button(
+                    ui,
+                    ui.make_persistent_id(("mh_role", r as u8)),
+                    r.label(),
+                    selected,
+                    16.0,
+                    |painter, c, fg, bg| {
+                        draw_role_icon(painter, c, r, fg, bg);
+                    },
+                )
+                .clicked()
+                {
+                    if self.my_heroes_role != r {
+                        self.my_heroes_role = r;
+                        self.my_heroes_anim_at = Instant::now();
+                    }
                 }
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.my_heroes_search_active || !self.my_heroes_search.is_empty() {
-                    stylish_search_box(ui, &mut self.my_heroes_search, "Найти героя...", 175.0);
-                } else if pill_button(ui, "Найти героя", false).clicked() {
+                let search_open = self.my_heroes_search_active || !self.my_heroes_search.is_empty();
+                let search_t = smooth_anim_t(
+                    ui.ctx(),
+                    ui.make_persistent_id("mh_search_vis"),
+                    search_open,
+                    16.0,
+                );
+                if search_open {
+                    ui.scope(|ui| {
+                        ui.multiply_opacity(search_t);
+                        let anim_w = (175.0 * (0.35 + 0.65 * search_t)).max(64.0);
+                        stylish_search_box(ui, &mut self.my_heroes_search, "Найти героя...", anim_w);
+                    });
+                } else if unified_capsule_button_text(
+                    ui,
+                    ui.make_persistent_id("mh_find_btn"),
+                    "Найти героя",
+                    false,
+                )
+                .clicked()
+                {
                     self.my_heroes_search_active = true;
                 }
-                if pill_button(ui, "Сбросить", false).clicked() {
+                if unified_capsule_button_text(
+                    ui,
+                    ui.make_persistent_id("mh_reset_btn"),
+                    "Сбросить",
+                    false,
+                )
+                .clicked()
+                {
                     match self.my_heroes_mode {
                         MyHeroesMode::Favorites => {
                             self.hero_pool_prefs
@@ -5667,7 +5981,15 @@ impl DotaBusterApp {
                     .color(palette::muted()),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !self.my_heroes_search.is_empty() && pill_button(ui, "Сброс поиска", false).clicked() {
+                if !self.my_heroes_search.is_empty()
+                    && unified_capsule_button_text(
+                        ui,
+                        ui.make_persistent_id("mh_clear_search"),
+                        "Сброс поиска",
+                        false,
+                    )
+                    .clicked()
+                {
                     self.my_heroes_search.clear();
                     self.my_heroes_search_active = false;
                 }
@@ -5675,119 +5997,186 @@ impl DotaBusterApp {
         });
         ui.add_space(8.0);
 
-        // 5-column Hero Grid matching Screenshot #2
-        for row in filtered.chunks(5) {
-            ui.columns(5, |cols| {
-                for (i, hero) in row.iter().enumerate() {
-                    let ui = &mut cols[i];
-                    let is_fav = self.hero_pool_prefs.is_favorite(self.my_heroes_role, hero.key);
-                    let is_ign = self.hero_pool_prefs.is_ignored(hero.key);
-                    let active_hit = match self.my_heroes_mode {
-                        MyHeroesMode::Favorites => is_fav,
-                        MyHeroesMode::Ignored => is_ign,
-                    };
-                    let fill = if is_fav {
-                        blend_color(palette::card(), palette::toggle_on_bg(), 0.85)
-                    } else if is_ign {
-                        blend_color(palette::card_alt(), palette::red(), 0.14)
-                    } else {
-                        palette::card_alt()
-                    };
-                    let border = if active_hit {
-                        palette::crimson()
-                    } else if is_fav {
-                        palette::border_crimson()
-                    } else if is_ign {
-                        blend_color(palette::border(), palette::red(), 0.55)
-                    } else {
-                        palette::border()
-                    };
+        // Staggered smooth wave appearance + unified hover/active/press animation per hero card
+        let anim_elapsed = self.my_heroes_anim_at.elapsed().as_secs_f32();
+        let mut anim_in_flight = false;
 
-                    let resp = egui::Frame::NONE
-                        .fill(fill)
-                        .stroke(Stroke::new(1.0_f32, border))
-                        .corner_radius(CornerRadius::same(7))
-                        .inner_margin(egui::Margin::symmetric(8, 5))
-                        .show(ui, |ui| {
-                            let rw = ui.available_width();
-                            ui.set_width(rw);
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(rw, 22.0),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    hero_icon_widget(
-                                        ui,
-                                        &self.meta,
-                                        &mut self.item_textures,
-                                        hero.key,
-                                        Vec2::new(26.0, 15.0),
-                                    );
-                                    ui.add_space(4.0);
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(hero.name)
-                                                .size(12.2)
-                                                .color(if is_ign {
-                                                    palette::muted()
-                                                } else {
-                                                    palette::text()
-                                                }),
-                                        )
-                                        .truncate(),
-                                    );
-                                    if is_fav || is_ign {
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                let (ir, _) = ui.allocate_exact_size(
-                                                    Vec2::splat(13.0),
-                                                    egui::Sense::hover(),
-                                                );
-                                                if is_fav {
-                                                    draw_heart_icon(
-                                                        ui.painter(),
-                                                        ir.center(),
-                                                        10.5,
-                                                        true,
-                                                        palette::crimson(),
-                                                    );
-                                                } else {
-                                                    draw_ban_icon(
-                                                        ui.painter(),
-                                                        ir.center(),
-                                                        4.8,
-                                                        palette::red(),
-                                                    );
-                                                }
-                                            },
+        for (row_idx, row) in filtered.chunks(5).enumerate() {
+            let delay = (row_idx as f32 * 0.011).min(0.22);
+            let raw_t = ((anim_elapsed - delay) / 0.22).clamp(0.0, 1.0);
+            if raw_t < 1.0 {
+                anim_in_flight = true;
+            }
+            let row_ease = 1.0 - (1.0 - raw_t).powi(3);
+
+            ui.scope(|ui| {
+                ui.multiply_opacity(row_ease);
+                ui.columns(5, |cols| {
+                    for (i, hero) in row.iter().enumerate() {
+                        let ui = &mut cols[i];
+                        let is_fav = self.hero_pool_prefs.is_favorite(self.my_heroes_role, hero.key);
+                        let is_ign = self.hero_pool_prefs.is_ignored(hero.key);
+                        let active_hit = match self.my_heroes_mode {
+                            MyHeroesMode::Favorites => is_fav,
+                            MyHeroesMode::Ignored => is_ign,
+                        };
+                        let tile_id = ui.make_persistent_id(("mh_hero_tile", hero.key));
+                        let (was_hov, was_prs) = ui
+                            .ctx()
+                            .data(|d| d.get_temp::<(bool, bool)>(tile_id).unwrap_or((false, false)));
+                        let act_t = smooth_anim_t(ui.ctx(), tile_id.with("a"), active_hit, 16.0);
+                        let hov_t = smooth_anim_t(ui.ctx(), tile_id.with("h"), was_hov, 18.0);
+                        let prs_t = smooth_anim_t(ui.ctx(), tile_id.with("p"), was_prs, 24.0);
+
+                        let active_fill = if is_ign && !is_fav {
+                            blend_color(palette::card_alt(), palette::red(), 0.16)
+                        } else {
+                            blend_color(palette::card(), palette::toggle_on_bg(), 0.85)
+                        };
+                        let hov_fill = blend_color(palette::hover(), palette::toggle_on_bg(), 0.25);
+                        let rest_or_hov = blend_color(palette::card_alt(), hov_fill, hov_t);
+                        let base_fill = if is_fav && !active_hit {
+                            blend_color(
+                                rest_or_hov,
+                                blend_color(palette::card(), palette::toggle_on_bg(), 0.65),
+                                0.55,
+                            )
+                        } else if is_ign && !active_hit {
+                            blend_color(
+                                rest_or_hov,
+                                blend_color(palette::card_alt(), palette::red(), 0.12),
+                                0.55,
+                            )
+                        } else {
+                            rest_or_hov
+                        };
+                        let fill = blend_color(
+                            blend_color(base_fill, active_fill, act_t),
+                            palette::press(),
+                            prs_t * 0.65,
+                        );
+
+                        let active_border = if is_ign && !active_hit {
+                            blend_color(palette::border(), palette::red(), 0.55)
+                        } else if active_hit && is_ign {
+                            palette::red()
+                        } else {
+                            palette::crimson()
+                        };
+                        let hov_border = blend_color(palette::subtle(), palette::crimson(), 0.58);
+                        let idle_border = if is_fav && !active_hit {
+                            palette::border_crimson()
+                        } else if is_ign && !active_hit {
+                            blend_color(palette::border(), palette::red(), 0.55)
+                        } else {
+                            palette::border()
+                        };
+                        let border = blend_color(
+                            blend_color(idle_border, hov_border, hov_t),
+                            active_border,
+                            act_t.max(prs_t),
+                        );
+                        let text_col = if is_ign {
+                            blend_color(palette::muted(), palette::text(), hov_t * 0.7)
+                        } else {
+                            blend_color(palette::text(), Color32::WHITE, hov_t * 0.5 + act_t * 0.5)
+                        };
+
+                        let resp = egui::Frame::NONE
+                            .fill(fill)
+                            .stroke(Stroke::new(1.0_f32, border))
+                            .corner_radius(CornerRadius::same(7))
+                            .inner_margin(egui::Margin::symmetric(8, 5))
+                            .show(ui, |ui| {
+                                let rw = ui.available_width();
+                                ui.set_width(rw);
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(rw, 22.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        hero_icon_widget(
+                                            ui,
+                                            &self.meta,
+                                            &mut self.item_textures,
+                                            hero.key,
+                                            Vec2::new(26.0, 15.0),
                                         );
-                                    }
-                                },
+                                        ui.add_space(4.0);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(hero.name)
+                                                    .size(12.2)
+                                                    .color(text_col),
+                                            )
+                                            .truncate(),
+                                        );
+                                        if is_fav || is_ign {
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    let (ir, _) = ui.allocate_exact_size(
+                                                        Vec2::splat(13.0),
+                                                        egui::Sense::hover(),
+                                                    );
+                                                    if is_fav {
+                                                        draw_heart_icon(
+                                                            ui.painter(),
+                                                            ir.center(),
+                                                            10.5,
+                                                            true,
+                                                            palette::crimson(),
+                                                        );
+                                                    } else {
+                                                        draw_ban_icon(
+                                                            ui.painter(),
+                                                            ir.center(),
+                                                            4.8,
+                                                            palette::red(),
+                                                        );
+                                                    }
+                                                },
+                                            );
+                                        }
+                                    },
+                                );
+                            })
+                            .response
+                            .interact(egui::Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(
+                                tile_id,
+                                (resp.hovered(), resp.is_pointer_button_down_on()),
                             );
-                        })
-                        .response
-                        .interact(egui::Sense::click());
-                    if resp.clicked() {
-                        match self.my_heroes_mode {
-                            MyHeroesMode::Favorites => {
-                                self.hero_pool_prefs
-                                    .toggle_favorite(self.my_heroes_role, hero.key);
+                        });
+                        if resp.clicked() {
+                            match self.my_heroes_mode {
+                                MyHeroesMode::Favorites => {
+                                    self.hero_pool_prefs
+                                        .toggle_favorite(self.my_heroes_role, hero.key);
+                                }
+                                MyHeroesMode::Ignored => {
+                                    self.hero_pool_prefs.toggle_ignored(hero.key);
+                                }
                             }
-                            MyHeroesMode::Ignored => {
-                                self.hero_pool_prefs.toggle_ignored(hero.key);
-                            }
+                            self.hero_pool_prefs.save_to_disk();
                         }
-                        self.hero_pool_prefs.save_to_disk();
                     }
-                }
+                });
             });
             ui.add_space(5.0);
+        }
+
+        if anim_in_flight {
+            ui.ctx().request_repaint();
         }
     }
 
     fn render_account_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.spacing_mut().item_spacing.y = 6.0;
         let anim_time = ui.input(|i| i.time);
+        let tab_elapsed = self.tab_entered_at.elapsed().as_secs_f32();
+        let custom_elapsed = self.acct_custom_anim_at.elapsed().as_secs_f32();
         ui.ctx().request_repaint();
 
         for &badge in &NickBadge::ALL {
@@ -5801,8 +6190,9 @@ impl DotaBusterApp {
             Some(bg) => (Color32::TRANSPARENT, bg.colors().3),
             None => (palette::card(), palette::border()),
         };
-        let bg_shape_idx = self.banner_bg.map(|_| ui.painter().add(egui::Shape::Noop));
-        let banner_resp = egui::Frame::NONE
+        stagger_reveal(ui, tab_elapsed, 0, 0.032, |ui| {
+            let bg_shape_idx = self.banner_bg.map(|_| ui.painter().add(egui::Shape::Noop));
+            let banner_resp = egui::Frame::NONE
             .fill(banner_fill)
             .stroke(Stroke::new(1.0_f32, banner_border))
             .corner_radius(CornerRadius::same(12))
@@ -5892,9 +6282,11 @@ impl DotaBusterApp {
                 ),
             );
         }
+        });
 
         // 1.5. Current Subscription Info Card directly above "Оформление профиля"
-        egui::Frame::NONE
+        stagger_reveal(ui, tab_elapsed, 1, 0.032, |ui| {
+            egui::Frame::NONE
             .fill(palette::card())
             .stroke(Stroke::new(1.0_f32, palette::border()))
             .corner_radius(CornerRadius::same(12))
@@ -5951,14 +6343,16 @@ impl DotaBusterApp {
                     },
                 );
             });
+        });
 
         // 2. "Оформление профиля" unified seamless collapsible card (same height as Subscription bar)
-        let prof_outer_stroke = if self.account_profile_expanded {
-            palette::border_crimson()
-        } else {
-            palette::border()
-        };
-        egui::Frame::NONE
+        stagger_reveal(ui, tab_elapsed, 2, 0.032, |ui| {
+            let prof_outer_stroke = if self.account_profile_expanded {
+                palette::border_crimson()
+            } else {
+                palette::border()
+            };
+            egui::Frame::NONE
             .fill(palette::card())
             .stroke(Stroke::new(1.0_f32, prof_outer_stroke))
             .corner_radius(CornerRadius::same(12))
@@ -6004,15 +6398,19 @@ impl DotaBusterApp {
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 if prof_resp.clicked() {
                     self.account_profile_expanded = !self.account_profile_expanded;
+                    if self.account_profile_expanded {
+                        self.acct_custom_anim_at = Instant::now();
+                    }
                 }
                 if self.account_profile_expanded {
-                    let (div_r, _) =
-                        ui.allocate_exact_size(Vec2::new(outer_w, 1.0), egui::Sense::hover());
-                    ui.painter().line_segment(
-                        [div_r.left_center(), div_r.right_center()],
-                        Stroke::new(1.0_f32, palette::border()),
-                    );
-                    egui::Frame::NONE
+                    stagger_reveal(ui, custom_elapsed, 0, 0.025, |ui| {
+                        let (div_r, _) =
+                            ui.allocate_exact_size(Vec2::new(outer_w, 1.0), egui::Sense::hover());
+                        ui.painter().line_segment(
+                            [div_r.left_center(), div_r.right_center()],
+                            Stroke::new(1.0_f32, palette::border()),
+                        );
+                        egui::Frame::NONE
                         .inner_margin(egui::Margin {
                             left: 16,
                             right: 16,
@@ -6402,9 +6800,11 @@ impl DotaBusterApp {
                         }
                     });
                         });
+                    });
                 }
             });
-        let card_inner_h = 136.0_f32;
+        });
+        let card_inner_h = 152.0_f32;
         let compact_card = || {
             egui::Frame::NONE
                 .fill(palette::card())
@@ -6412,7 +6812,8 @@ impl DotaBusterApp {
                 .corner_radius(CornerRadius::same(12))
                 .inner_margin(egui::Margin::symmetric(14, 11))
         };
-        ui.columns(2, |cols| {
+        stagger_reveal(ui, tab_elapsed, 3, 0.032, |ui| {
+            ui.columns(2, |cols| {
             cols[0].spacing_mut().item_spacing.y = 5.0;
             compact_card().show(&mut cols[0], |ui| {
                 let cw = ui.available_width();
@@ -6423,47 +6824,78 @@ impl DotaBusterApp {
                     |ui| {
                         ui.set_width(cw);
                         ui.set_height(card_inner_h);
-                        ui.add_space(4.0);
+                        ui.add_space(8.0);
                         ui.label(
                             RichText::new("ПРИГЛАСИ ДРУГА")
                                 .size(10.0)
                                 .color(palette::muted()),
                         );
                         ui.add_space(4.0);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new("+30 дней за каждого, кто оплатит подписку")
-                                    .font(heading_font(15.2))
-                                    .color(palette::text()),
-                            )
-                            .wrap(),
+                        centered_wrapped_text(
+                            ui,
+                            "+10 дней за каждого, кто оплатит подписку",
+                            heading_font(15.2),
+                            palette::text(),
+                            cw,
                         );
                         ui.add_space(4.0);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(
-                                    "Отправь другу свою ссылку: дни придут, когда он оплатит подписку.",
-                                )
-                                .size(11.4)
-                                .color(palette::muted()),
+                        let ref_summary = if self.referral.invited_count > 0 || self.referral.rewarded_days > 0 {
+                            format!(
+                                "Отправь другу свою ссылку: дни придут, когда он оплатит подписку. Приглашено: {} · Бонус: +{} дн.",
+                                self.referral.invited_count,
+                                self.referral.rewarded_days
                             )
-                            .wrap(),
+                        } else {
+                            "Отправь другу свою ссылку: дни придут, когда он оплатит подписку.".to_string()
+                        };
+                        centered_wrapped_text(
+                            ui,
+                            &ref_summary,
+                            FontId::proportional(11.4),
+                            palette::muted(),
+                            cw,
                         );
+                        if let Some(ref err) = self.ref_error {
+                            ui.add_space(4.0);
+                            centered_wrapped_text(
+                                ui,
+                                err,
+                                FontId::proportional(10.5),
+                                palette::red(),
+                                cw,
+                            );
+                        }
                         ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
                             ui.add_space(2.0);
                             let just_copied = self
                                 .invite_copied_until
                                 .map(|t| t > Instant::now())
                                 .unwrap_or(false);
+                            let ref_busy = self.ref_gen_rx.is_some();
                             let btn_lbl = if just_copied {
-                                "Скопировано ✓"
+                                "Скопировано"
+                            } else if ref_busy {
+                                "Генерация..."
                             } else {
                                 "Получить ссылку"
                             };
-                            if accent_button(ui, btn_lbl, true).clicked() {
-                                ctx.copy_text("https://dotabooster.app/?ref=invite".to_string());
-                                self.invite_copied_until =
-                                    Some(Instant::now() + Duration::from_millis(1600));
+                            if accent_button(ui, btn_lbl, true).clicked() && !ref_busy {
+                                self.ref_error = None;
+                                if self.referral.has_signed_code() {
+                                    ctx.copy_text(self.referral.resolved_link());
+                                    self.invite_copied_until =
+                                        Some(Instant::now() + Duration::from_millis(1600));
+                                } else if !self.auth_session_token.trim().is_empty() {
+                                    self.ref_gen_rx = Some(spawn_generate_referral(
+                                        self.auth_session_token.clone(),
+                                        ctx.clone(),
+                                    ));
+                                } else {
+                                    let err = "Войдите в аккаунт заново для генерации ссылки"
+                                        .to_string();
+                                    self.ref_error = Some(err.clone());
+                                    self.set_feedback(err, true);
+                                }
                             }
                         });
                     },
@@ -6547,13 +6979,21 @@ impl DotaBusterApp {
                             let down = row_resp.is_pointer_button_down_on();
                             ui.ctx()
                                 .data_mut(|d| d.insert_temp(anim_id, (row_resp.hovered(), down)));
-                            if row_resp.clicked() && kind == 1 {
-                                let url = subscriptions_url_for_user(
-                                    self.app_theme.slug(),
-                                    &self.auth_username,
-                                    &self.auth_email,
-                                );
-                                let _ = open_url_in_browser(&url);
+                            if row_resp.clicked() {
+                                match kind {
+                                    0 => {
+                                        let _ = open_url_in_browser(TELEGRAM_URL);
+                                    }
+                                    1 => {
+                                        let url = subscriptions_url_for_user(
+                                            self.app_theme.slug(),
+                                            &self.auth_username,
+                                            &self.auth_email,
+                                        );
+                                        let _ = open_url_in_browser(&url);
+                                    }
+                                    _ => {}
+                                }
                             }
                             if idx < 2 {
                                 ui.add_space(3.0);
@@ -6562,6 +7002,749 @@ impl DotaBusterApp {
                     },
                 );
             });
+            });
+        });
+    }
+
+    fn render_bug_report_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let busy = self.bug_submit_rx.is_some();
+        let tab_elapsed = self.tab_entered_at.elapsed().as_secs_f32();
+
+        ui.add_space(4.0);
+        let mut left_card_h = 456.0_f32;
+        ui.columns(2, |cols| {
+            // Left column: Bug report submission card (clean borderless dark surface)
+            let col0_sz = Vec2::new(cols[0].available_width(), cols[0].available_height());
+            cols[0].allocate_ui_with_layout(
+                col0_sz,
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    stagger_reveal(ui, tab_elapsed, 0, 0.032, |ui| {
+                        let card_resp = egui::Frame::NONE
+                        .fill(palette::card())
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(14))
+                        .inner_margin(egui::Margin::same(22))
+                        .show(ui, |ui| {
+                            let inner_w = ui.available_width();
+                            ui.set_width(inner_w);
+                            ui.spacing_mut().item_spacing.y = 0.0;
+
+                            ui.vertical_centered(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new("Опишите проблему и приложите скриншоты.")
+                                            .font(heading_font(16.5))
+                                            .color(Color32::WHITE),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                            ui.add_space(16.0);
+
+                            ui.label(
+                                RichText::new("Раздел")
+                                    .font(heading_font(12.2))
+                                    .color(palette::muted()),
+                            );
+                            ui.add_space(4.0);
+
+                            let cur_cat = BUG_REPORT_CATEGORIES
+                                .get(self.bug_category_idx)
+                                .copied()
+                                .unwrap_or(BUG_REPORT_CATEGORIES[0]);
+                            let (cat_rect, cat_resp) = ui.allocate_exact_size(
+                                Vec2::new(inner_w, 40.0),
+                                egui::Sense::click(),
+                            );
+                            let cat_resp = cat_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let cat_id = ui.make_persistent_id("bug_cat_trigger");
+                            let (cat_fill, cat_stroke, _, _) = capsule_palette_anim(
+                                ui.ctx(),
+                                cat_id,
+                                self.bug_cat_menu_open,
+                                cat_resp.hovered(),
+                                cat_resp.is_pointer_button_down_on(),
+                            );
+                            ui.painter().rect(
+                                cat_rect,
+                                CornerRadius::same(9),
+                                cat_fill,
+                                Stroke::new(1.0_f32, cat_stroke),
+                                egui::StrokeKind::Inside,
+                            );
+                            let cat_galley = ui.painter().layout_no_wrap(
+                                cur_cat.to_string(),
+                                FontId::proportional(13.5),
+                                palette::text(),
+                            );
+                            ui.painter().galley(
+                                egui::pos2(
+                                    cat_rect.left() + 12.0,
+                                    cat_rect.center().y - cat_galley.size().y * 0.5,
+                                ),
+                                cat_galley,
+                                palette::text(),
+                            );
+                            draw_chevron_icon(
+                                ui.painter(),
+                                egui::pos2(cat_rect.right() - 16.0, cat_rect.center().y),
+                                self.bug_cat_menu_open,
+                                palette::muted(),
+                            );
+                            if cat_resp.clicked() {
+                                self.bug_cat_menu_open = !self.bug_cat_menu_open;
+                            }
+
+                            if self.bug_cat_menu_open {
+                                let menu_w = inner_w;
+                                let area_resp = egui::Area::new(egui::Id::new("bug_cat_popup"))
+                                    .order(egui::Order::Foreground)
+                                    .fixed_pos(egui::pos2(cat_rect.left(), cat_rect.bottom() + 4.0))
+                                    .show(ctx, |ui| {
+                                        egui::Frame::NONE
+                                            .fill(palette::card())
+                                            .stroke(Stroke::new(1.0_f32, palette::border()))
+                                            .corner_radius(CornerRadius::same(10))
+                                            .inner_margin(egui::Margin::same(5))
+                                            .shadow(egui::epaint::Shadow {
+                                                offset: [0, 6],
+                                                blur: 18,
+                                                spread: 0,
+                                                color: Color32::from_rgba_unmultiplied(0, 0, 0, 110),
+                                            })
+                                            .show(ui, |ui| {
+                                                ui.set_width(menu_w - 10.0);
+                                                ui.spacing_mut().item_spacing.y = 2.0;
+                                                for (idx, label) in
+                                                    BUG_REPORT_CATEGORIES.iter().enumerate()
+                                                {
+                                                    let selected = idx == self.bug_category_idx;
+                                                    let (rr, rresp) = ui.allocate_exact_size(
+                                                        Vec2::new(ui.available_width(), 30.0),
+                                                        egui::Sense::click(),
+                                                    );
+                                                    let rresp = rresp.on_hover_cursor(
+                                                        egui::CursorIcon::PointingHand,
+                                                    );
+                                                    let row_fill = if selected {
+                                                        palette::card_hero()
+                                                    } else if rresp.hovered() {
+                                                        palette::hover()
+                                                    } else {
+                                                        Color32::TRANSPARENT
+                                                    };
+                                                    if row_fill != Color32::TRANSPARENT {
+                                                        ui.painter().rect_filled(
+                                                            rr,
+                                                            CornerRadius::same(7),
+                                                            row_fill,
+                                                        );
+                                                    }
+                                                    let g = ui.painter().layout_no_wrap(
+                                                        (*label).to_string(),
+                                                        FontId::proportional(13.0),
+                                                        if selected || rresp.hovered() {
+                                                            palette::text()
+                                                        } else {
+                                                            palette::muted()
+                                                        },
+                                                    );
+                                                    ui.painter().galley(
+                                                        egui::pos2(
+                                                            rr.left() + 10.0,
+                                                            rr.center().y - g.size().y * 0.5,
+                                                        ),
+                                                        g,
+                                                        palette::text(),
+                                                    );
+                                                    if rresp.clicked() {
+                                                        self.bug_category_idx = idx;
+                                                        self.bug_cat_menu_open = false;
+                                                    }
+                                                }
+                                            });
+                                    });
+                                let clicked_outside = ctx.input(|i| i.pointer.any_click())
+                                    && !cat_resp.hovered()
+                                    && !area_resp.response.hovered();
+                                if clicked_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                                {
+                                    self.bug_cat_menu_open = false;
+                                }
+                            }
+
+                            ui.add_space(12.0);
+                            auth_input_field(
+                                ui,
+                                "bug_title",
+                                "Кратко: что пошло не так",
+                                &mut self.bug_title,
+                                "Например: не появляется панель сборки в матче",
+                                false,
+                                None,
+                                false,
+                                120,
+                            );
+
+                            ui.add_space(12.0);
+                            ui.label(
+                                RichText::new("Подробное описание")
+                                    .font(heading_font(12.2))
+                                    .color(palette::muted()),
+                            );
+                            ui.add_space(4.0);
+
+                            let desc_te_id = ui.make_persistent_id("bug_desc_input");
+                            let (desc_rect, desc_box_resp) = ui.allocate_exact_size(
+                                Vec2::new(inner_w, 108.0),
+                                egui::Sense::click(),
+                            );
+                            let desc_focus = ctx.memory(|m| m.has_focus(desc_te_id));
+                            ui.painter().rect(
+                                desc_rect,
+                                CornerRadius::same(9),
+                                if desc_focus {
+                                    palette::card_alt()
+                                } else if desc_box_resp.hovered() {
+                                    palette::hover()
+                                } else {
+                                    palette::card_alt()
+                                },
+                                Stroke::new(
+                                    1.0_f32,
+                                    if desc_focus {
+                                        palette::crimson()
+                                    } else if desc_box_resp.hovered() {
+                                        palette::subtle()
+                                    } else {
+                                        palette::border()
+                                    },
+                                ),
+                                egui::StrokeKind::Inside,
+                            );
+                            let desc_inner = egui::Rect::from_min_max(
+                                egui::pos2(desc_rect.left() + 12.0, desc_rect.top() + 8.0),
+                                egui::pos2(desc_rect.right() - 10.0, desc_rect.bottom() - 8.0),
+                            );
+                            let mut desc_ui = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(desc_inner)
+                                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                            );
+                            let desc_resp = egui::ScrollArea::vertical()
+                                .id_salt("bug_desc_scroll")
+                                .max_height(desc_inner.height())
+                                .show(&mut desc_ui, |ui| {
+                                    ui.add(
+                                        egui::TextEdit::multiline(&mut self.bug_description)
+                                            .id(desc_te_id)
+                                            .frame(false)
+                                            .char_limit(2000)
+                                            .desired_rows(5)
+                                            .desired_width(desc_inner.width())
+                                            .font(FontId::proportional(13.0))
+                                            .text_color(palette::text())
+                                            .hint_text(
+                                                RichText::new(
+                                                    "Когда возникает ошибка, какой режим экрана в Dota 2, что происходило перед этим...",
+                                                )
+                                                .size(12.2)
+                                                .color(palette::subtle()),
+                                            ),
+                                    )
+                                })
+                                .inner;
+                            if desc_box_resp.clicked() && !desc_focus {
+                                desc_resp.request_focus();
+                            }
+
+                            ui.add_space(12.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "Скриншоты (до 4 шт.){}",
+                                    if self.bug_shots.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(" · {}", self.bug_shots.len())
+                                    }
+                                ))
+                                .font(heading_font(12.2))
+                                .color(palette::muted()),
+                            );
+                            ui.add_space(5.0);
+
+                            let can_add = self.bug_shots.len() < 4
+                                && self.bug_prep_rx.is_none()
+                                && self.bug_picker_rx.is_none();
+                            let drop_h = 54.0_f32;
+                            let (dz_rect, dz_resp) = ui.allocate_exact_size(
+                                Vec2::new(inner_w, drop_h),
+                                if can_add {
+                                    egui::Sense::click()
+                                } else {
+                                    egui::Sense::hover()
+                                },
+                            );
+                            let dz_resp = if can_add {
+                                dz_resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                            } else {
+                                dz_resp
+                            };
+                            let dz_hov = can_add && dz_resp.hovered();
+                            let dz_fill = if dz_hov {
+                                blend_color(palette::bg(), palette::crimson(), 0.08)
+                            } else {
+                                palette::bg()
+                            };
+                            let dz_stroke_col = if dz_hov {
+                                palette::crimson()
+                            } else {
+                                Color32::from_rgba_unmultiplied(
+                                    palette::crimson().r(),
+                                    palette::crimson().g(),
+                                    palette::crimson().b(),
+                                    105,
+                                )
+                            };
+                            let dz_p = ui.painter();
+                            dz_p.rect_filled(dz_rect, CornerRadius::same(9), dz_fill);
+                            let ins = dz_rect.shrink(1.0);
+                            let corners = [
+                                ins.left_top(),
+                                ins.right_top(),
+                                ins.right_bottom(),
+                                ins.left_bottom(),
+                                ins.left_top(),
+                            ];
+                            dz_p.add(egui::Shape::dashed_line(
+                                &corners,
+                                Stroke::new(1.0_f32, dz_stroke_col),
+                                5.0,
+                                4.0,
+                            ));
+                            let dz_label = if self.bug_prep_rx.is_some() {
+                                "Сжатие скриншота..."
+                            } else if self.bug_shots.len() >= 4 {
+                                "Прикреплено максимум 4 скриншота"
+                            } else {
+                                "Нажмите или перетащите сюда"
+                            };
+                            let dz_g = dz_p.layout_no_wrap(
+                                dz_label.to_string(),
+                                heading_font(12.4),
+                                if dz_hov {
+                                    Color32::WHITE
+                                } else {
+                                    palette::text()
+                                },
+                            );
+                            dz_p.galley(
+                                egui::pos2(
+                                    dz_rect.center().x - dz_g.size().x * 0.5,
+                                    dz_rect.center().y - dz_g.size().y * 0.5,
+                                ),
+                                dz_g,
+                                palette::text(),
+                            );
+                            if can_add && dz_resp.clicked() {
+                                self.bug_picker_rx =
+                                    Some(spawn_bug_image_file_picker(ctx.clone()));
+                            }
+
+                            if !self.bug_shots.is_empty() {
+                                ui.add_space(10.0);
+                                let mut remove_idx: Option<usize> = None;
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    ui.spacing_mut().item_spacing.y = 8.0;
+                                    for (i, shot) in self.bug_shots.iter().enumerate() {
+                                        let thumb_sz = Vec2::new(96.0, 60.0);
+                                        let (tr, _) = ui.allocate_exact_size(
+                                            thumb_sz,
+                                            egui::Sense::hover(),
+                                        );
+                                        egui::Image::new((shot.thumb_tex.id(), tr.size()))
+                                            .corner_radius(CornerRadius::same(7))
+                                            .paint_at(ui, tr);
+                                        ui.painter().rect_stroke(
+                                            tr,
+                                            CornerRadius::same(7),
+                                            Stroke::new(1.0_f32, palette::border()),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        let x_rect = egui::Rect::from_center_size(
+                                            egui::pos2(tr.right() - 10.0, tr.top() + 10.0),
+                                            Vec2::splat(16.0),
+                                        );
+                                        let x_resp = ui
+                                            .interact(
+                                                x_rect,
+                                                ui.make_persistent_id(("bug_rm", i, &shot.name)),
+                                                egui::Sense::click(),
+                                            )
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        ui.painter().circle_filled(
+                                            x_rect.center(),
+                                            7.5,
+                                            if x_resp.hovered() {
+                                                palette::crimson()
+                                            } else {
+                                                Color32::from_rgba_unmultiplied(12, 13, 18, 220)
+                                            },
+                                        );
+                                        let xg = ui.painter().layout_no_wrap(
+                                            "×".to_string(),
+                                            heading_font(11.0),
+                                            Color32::WHITE,
+                                        );
+                                        ui.painter().galley(
+                                            egui::pos2(
+                                                x_rect.center().x - xg.size().x * 0.5,
+                                                x_rect.center().y - xg.size().y * 0.5 - 0.5,
+                                            ),
+                                            xg,
+                                            Color32::WHITE,
+                                        );
+                                        if x_resp.clicked() {
+                                            remove_idx = Some(i);
+                                        }
+                                    }
+                                });
+                                if let Some(idx) = remove_idx {
+                                    self.bug_shots.remove(idx);
+                                }
+                            }
+
+                            ui.add_space(16.0);
+                            let mut submit_clicked = false;
+                            ui.vertical_centered(|ui| {
+                                let sub_id = ui.make_persistent_id("bug_submit_btn");
+                                let (s_hov, s_prs) = ui.ctx().data(|d| {
+                                    d.get_temp::<(bool, bool)>(sub_id).unwrap_or((false, false))
+                                });
+                                let sh =
+                                    smooth_anim_t(ui.ctx(), sub_id.with("h"), s_hov && !busy, 20.0);
+                                let sp =
+                                    smooth_anim_t(ui.ctx(), sub_id.with("p"), s_prs && !busy, 26.0);
+                                let s_fill = blend_color(
+                                    blend_color(palette::crimson(), palette::accent_hover(), sh),
+                                    palette::accent_press(),
+                                    sp,
+                                );
+                                let btn_sz = Vec2::new(218.0_f32.min(inner_w), 38.0);
+                                let (btn_rect, sub_resp) = ui.allocate_exact_size(
+                                    btn_sz,
+                                    if busy {
+                                        egui::Sense::hover()
+                                    } else {
+                                        egui::Sense::click()
+                                    },
+                                );
+                                let sub_resp = if busy {
+                                    sub_resp
+                                } else {
+                                    sub_resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                                };
+                                ui.ctx().data_mut(|d| {
+                                    d.insert_temp(
+                                        sub_id,
+                                        (sub_resp.hovered(), sub_resp.is_pointer_button_down_on()),
+                                    )
+                                });
+                                let p = ui.painter();
+                                p.rect(
+                                    btn_rect,
+                                    CornerRadius::same(10),
+                                    s_fill,
+                                    Stroke::new(1.0_f32, palette::crimson()),
+                                    egui::StrokeKind::Inside,
+                                );
+                                let sub_lbl = if busy {
+                                    "Отправка..."
+                                } else {
+                                    "Отправить в поддержку"
+                                };
+                                let g = p.layout_no_wrap(
+                                    sub_lbl.to_string(),
+                                    heading_font(13.5),
+                                    Color32::WHITE,
+                                );
+                                p.galley(
+                                    egui::pos2(
+                                        btn_rect.center().x - g.size().x * 0.5,
+                                        btn_rect.center().y - g.size().y * 0.5,
+                                    ),
+                                    g,
+                                    Color32::WHITE,
+                                );
+                                submit_clicked = sub_resp.clicked() && !busy;
+                            });
+                            if submit_clicked {
+                                let clean_title = self.bug_title.trim();
+                                let clean_desc = self.bug_description.trim();
+                                if clean_title.chars().count() < 3 {
+                                    self.set_feedback(
+                                        "Укажите заголовок проблемы (минимум 3 символа)",
+                                        true,
+                                    );
+                                } else if clean_desc.chars().count() < 5 {
+                                    self.set_feedback(
+                                        "Опишите проблему подробнее (минимум 5 символов)",
+                                        true,
+                                    );
+                                } else {
+                                    let shots: Vec<String> = self
+                                        .bug_shots
+                                        .iter()
+                                        .map(|s| s.data_url.clone())
+                                        .collect();
+                                    self.bug_submit_rx = Some(spawn_submit_support_alert(
+                                        self.auth_username.clone(),
+                                        self.auth_email.clone(),
+                                        cur_cat.to_string(),
+                                        self.bug_title.clone(),
+                                        self.bug_description.clone(),
+                                        shots,
+                                        ctx.clone(),
+                                    ));
+                                }
+                            }
+                        })
+                        .response;
+
+                    left_card_h = card_resp.rect.height();
+                    });
+                },
+            );
+
+            // Right column: "Мои обращения" card sized identically to the left block
+            let right_inner_min = (left_card_h - 44.0).max(200.0);
+            let list_h = (right_inner_min - 26.0 - 12.0).max(160.0);
+            cols[1].allocate_ui_with_layout(
+                Vec2::new(cols[1].available_width(), cols[1].available_height()),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    stagger_reveal(ui, tab_elapsed, 1, 0.032, |ui| {
+                        egui::Frame::NONE
+                        .fill(palette::card())
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(14))
+                        .inner_margin(egui::Margin::same(22))
+                        .show(ui, |ui| {
+                            let inner_w = ui.available_width();
+                            ui.set_width(inner_w);
+                            ui.set_min_height(right_inner_min);
+                            ui.spacing_mut().item_spacing.y = 0.0;
+
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(inner_w, 26.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new("Мои обращения")
+                                            .font(heading_font(16.5))
+                                            .color(Color32::WHITE),
+                                    );
+                                },
+                            );
+                            ui.add_space(12.0);
+
+                            egui::ScrollArea::vertical()
+                                .id_salt("my_alerts_scroll")
+                                .max_height(list_h)
+                                .min_scrolled_height(list_h)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.spacing_mut().item_spacing.y = 8.0;
+
+                                    if let Some(ref err) = self.my_alerts_error {
+                                        egui::Frame::NONE
+                                            .fill(blend_color(palette::card_alt(), palette::red(), 0.14))
+                                            .stroke(Stroke::new(1.0_f32, palette::red()))
+                                            .corner_radius(CornerRadius::same(9))
+                                            .inner_margin(egui::Margin::symmetric(12, 9))
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width() - 24.0);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(err)
+                                                            .size(11.8)
+                                                            .color(palette::text()),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            });
+                                    }
+
+                                    if self.my_alerts.is_empty() {
+                                        if self.my_alerts_error.is_none() {
+                                            ui.add_space(((list_h - 46.0) * 0.44).max(24.0));
+                                            ui.vertical_centered(|ui| {
+                                                ui.label(
+                                                    RichText::new(if self.my_alerts_rx.is_some() {
+                                                        "Загрузка обращений..."
+                                                    } else {
+                                                        "Обращений пока нет"
+                                                    })
+                                                    .font(heading_font(13.5))
+                                                    .color(palette::muted()),
+                                                );
+                                                ui.add_space(4.0);
+                                                ui.label(
+                                                    RichText::new(
+                                                        "После отправки здесь появятся темы и статусы",
+                                                    )
+                                                    .size(11.5)
+                                                    .color(palette::subtle()),
+                                                );
+                                            });
+                                        }
+                                    } else {
+                                        for (t_idx, ticket) in self.my_alerts.iter().enumerate() {
+                                            stagger_reveal(ui, tab_elapsed, t_idx + 1, 0.025, |ui| {
+                                            let st_norm = ticket.status.trim().to_ascii_lowercase();
+                                            let (st_label, st_col) = match st_norm.as_str() {
+                                                "resolved" => (
+                                                    if ticket.status_label.trim().is_empty() {
+                                                        "Решён"
+                                                    } else {
+                                                        ticket.status_label.as_str()
+                                                    },
+                                                    palette::green(),
+                                                ),
+                                                "in_progress" => (
+                                                    if ticket.status_label.trim().is_empty() {
+                                                        "В работе"
+                                                    } else {
+                                                        ticket.status_label.as_str()
+                                                    },
+                                                    palette::gold(),
+                                                ),
+                                                "new" | "" => (
+                                                    if ticket.status_label.trim().is_empty() {
+                                                        "Новый"
+                                                    } else {
+                                                        ticket.status_label.as_str()
+                                                    },
+                                                    palette::crimson(),
+                                                ),
+                                                _ => (
+                                                    if ticket.status_label.trim().is_empty() {
+                                                        ticket.status.as_str()
+                                                    } else {
+                                                        ticket.status_label.as_str()
+                                                    },
+                                                    palette::subtle(),
+                                                ),
+                                            };
+
+                                            egui::Frame::NONE
+                                                .fill(palette::card_alt())
+                                                .stroke(Stroke::new(1.0_f32, palette::border()))
+                                                .corner_radius(CornerRadius::same(10))
+                                                .inner_margin(egui::Margin::symmetric(12, 10))
+                                                .show(ui, |ui| {
+                                                    let tw = ui.available_width();
+                                                    ui.set_width(tw);
+                                                    ui.spacing_mut().item_spacing.y = 4.0;
+
+                                                    ui.allocate_ui_with_layout(
+                                                        Vec2::new(tw, 22.0),
+                                                        egui::Layout::left_to_right(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            ui.label(
+                                                                RichText::new(format!(
+                                                                    "#{} · {}",
+                                                                    ticket.id, ticket.category
+                                                                ))
+                                                                .size(11.2)
+                                                                .color(palette::muted()),
+                                                            );
+                                                            ui.with_layout(
+                                                                egui::Layout::right_to_left(
+                                                                    egui::Align::Center,
+                                                                ),
+                                                                |ui| {
+                                                                    ui.label(
+                                                                        RichText::new(st_label)
+                                                                            .font(heading_font(11.4))
+                                                                            .color(st_col),
+                                                                    );
+                                                                },
+                                                            );
+                                                        },
+                                                    );
+
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&ticket.title)
+                                                                .font(heading_font(13.5))
+                                                                .color(Color32::WHITE),
+                                                        )
+                                                        .wrap(),
+                                                    );
+
+                                                    let desc_preview = if ticket.description.chars().count() > 150 {
+                                                        let clipped: String =
+                                                            ticket.description.chars().take(150).collect();
+                                                        format!("{clipped}...")
+                                                    } else {
+                                                        ticket.description.clone()
+                                                    };
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(desc_preview)
+                                                                .size(11.6)
+                                                                .color(palette::muted()),
+                                                        )
+                                                        .wrap(),
+                                                    );
+
+                                                    ui.allocate_ui_with_layout(
+                                                        Vec2::new(tw, 16.0),
+                                                        egui::Layout::left_to_right(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            ui.label(
+                                                                RichText::new(format_unix_ts_msk(
+                                                                    ticket.created_at,
+                                                                ))
+                                                                .size(10.8)
+                                                                .color(palette::subtle()),
+                                                            );
+                                                            if ticket.screenshots_count > 0 {
+                                                                ui.with_layout(
+                                                                    egui::Layout::right_to_left(
+                                                                        egui::Align::Center,
+                                                                    ),
+                                                                    |ui| {
+                                                                        ui.label(
+                                                                            RichText::new(format!(
+                                                                                "Скриншоты: {}",
+                                                                                ticket.screenshots_count
+                                                                            ))
+                                                                            .size(10.8)
+                                                                            .color(palette::subtle()),
+                                                                        );
+                                                                    },
+                                                                );
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                            });
+                                        }
+                                    }
+                                });
+                        });
+                    });
+                },
+            );
         });
     }
 
@@ -6676,6 +7859,23 @@ impl DotaBusterApp {
 
 fn wrapped_text(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
     ui.add(egui::Label::new(RichText::new(text).size(size).color(color)).wrap());
+}
+
+fn centered_wrapped_text(
+    ui: &mut egui::Ui,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    wrap_width: f32,
+) {
+    let mut job = egui::text::LayoutJob::simple(
+        text.to_string(),
+        font,
+        color,
+        wrap_width.max(40.0),
+    );
+    job.halign = egui::Align::Center;
+    ui.add(egui::Label::new(job));
 }
 
 fn setting_info_row(ui: &mut egui::Ui, key: &str, value: &str, val_color: Color32) {
@@ -6842,40 +8042,27 @@ fn hero_pick_pill(
     hero_name: &str,
     active: bool,
 ) -> egui::Response {
+    let pill_id = ui.make_persistent_id(("hero_pick_pill", hero_key));
+    let (was_hov, was_prs) = ui
+        .ctx()
+        .data(|d| d.get_temp::<(bool, bool)>(pill_id).unwrap_or((false, false)));
+    let (bg, border, text_col, _) = capsule_palette_anim(ui.ctx(), pill_id, active, was_hov, was_prs);
+
     let font_id = FontId::proportional(11.5);
-    let galley = ui.fonts(|f| {
-        f.layout_no_wrap(
-            hero_name.to_string(),
-            font_id,
-            if active {
-                palette::text()
-            } else {
-                palette::muted()
-            },
-        )
-    });
+    let galley = ui.fonts(|f| f.layout_no_wrap(hero_name.to_string(), font_id, text_col));
     let icon_sz = Vec2::new(22.0, 13.0);
     let pad_x = 8.0;
     let gap = 6.0;
     let total_w = pad_x * 2.0 + icon_sz.x + gap + galley.size().x;
     let total_h = 25.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(total_w, total_h), egui::Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(pill_id, (resp.hovered(), resp.is_pointer_button_down_on())));
     if !ui.is_rect_visible(rect) {
         return resp;
     }
 
-    let bg = if active {
-        palette::toggle_on_bg()
-    } else if resp.hovered() {
-        palette::hover()
-    } else {
-        palette::card_alt()
-    };
-    let border = if active {
-        palette::crimson()
-    } else {
-        palette::border()
-    };
     ui.painter()
         .rect(rect, CornerRadius::same(7), bg, Stroke::new(1.0_f32, border), egui::StrokeKind::Middle);
 
@@ -6896,7 +8083,7 @@ fn hero_pick_pill(
         icon_rect.right() + gap,
         rect.center().y - galley.size().y * 0.5,
     );
-    ui.painter().galley(text_pos, galley, palette::text());
+    ui.painter().galley(text_pos, galley, text_col);
     resp
 }
 
@@ -7165,21 +8352,76 @@ fn smooth_anim_t(ctx: &egui::Context, id: egui::Id, target: bool, speed: f32) ->
     next
 }
 
-fn blend_color(a: Color32, b: Color32, t: f32) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    let inv = 1.0 - t;
-    Color32::from_rgba_unmultiplied(
-        (a.r() as f32 * inv + b.r() as f32 * t).round() as u8,
-        (a.g() as f32 * inv + b.g() as f32 * t).round() as u8,
-        (a.b() as f32 * inv + b.b() as f32 * t).round() as u8,
-        (a.a() as f32 * inv + b.a() as f32 * t).round() as u8,
-    )
+/// Staggered wave fade-in for blocks and list rows matching "Мои герои".
+fn stagger_reveal<R>(
+    ui: &mut egui::Ui,
+    anim_elapsed: f32,
+    idx: usize,
+    step_delay: f32,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let delay = (idx as f32 * step_delay).min(0.22);
+    let raw_t = ((anim_elapsed - delay) / 0.22).clamp(0.0, 1.0);
+    if raw_t < 1.0 {
+        ui.ctx().request_repaint();
+    }
+    let ease = 1.0 - (1.0 - raw_t).powi(3);
+    ui.scope(|ui| {
+        ui.multiply_opacity(ease);
+        add_contents(ui)
+    })
+    .inner
+}
+
+/// Shared unified hover/active/press color interpolation from "Мои герои".
+fn capsule_palette_anim(
+    ctx: &egui::Context,
+    anim_id: egui::Id,
+    active: bool,
+    was_hov: bool,
+    was_prs: bool,
+) -> (Color32, Color32, Color32, Color32) {
+    let act_t = smooth_anim_t(ctx, anim_id.with("a"), active, 16.0);
+    let hov_t = smooth_anim_t(ctx, anim_id.with("h"), was_hov, 18.0);
+    let prs_t = smooth_anim_t(ctx, anim_id.with("p"), was_prs, 24.0);
+
+    let hov_fill = blend_color(palette::hover(), palette::toggle_on_bg(), 0.25);
+    let fill = blend_color(
+        blend_color(
+            blend_color(palette::card_alt(), hov_fill, hov_t),
+            palette::toggle_on_bg(),
+            act_t,
+        ),
+        palette::press(),
+        prs_t * 0.65,
+    );
+    let hov_border = blend_color(palette::subtle(), palette::crimson(), 0.58);
+    let border = blend_color(
+        blend_color(palette::border(), hov_border, hov_t),
+        palette::crimson(),
+        act_t.max(prs_t),
+    );
+    let txt_col = blend_color(
+        blend_color(palette::muted(), palette::text(), hov_t * 0.85),
+        palette::text(),
+        act_t.max(prs_t),
+    );
+    let icon_col = blend_color(
+        blend_color(
+            blend_color(palette::muted(), palette::text(), 0.28),
+            palette::text(),
+            hov_t * 0.7,
+        ),
+        palette::crimson(),
+        act_t.max(prs_t * 0.5),
+    );
+    (fill, border, txt_col, icon_col)
 }
 
 fn pts_setting_card_frame() -> egui::Frame {
     egui::Frame::NONE
         .fill(palette::card())
-        .stroke(Stroke::new(1.0_f32, palette::border()))
+        .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(14))
         .inner_margin(egui::Margin::symmetric(14, 12))
 }
@@ -7337,21 +8579,11 @@ fn animated_rounded_choice_button(ui: &mut egui::Ui, text: &str) -> egui::Respon
     let (was_hov, was_prs) = ui
         .ctx()
         .data(|d| d.get_temp::<(bool, bool)>(anim_id).unwrap_or((false, false)));
-    let hov_t = smooth_anim_t(ui.ctx(), anim_id.with("h"), was_hov, 18.0);
-    let prs_t = smooth_anim_t(ui.ctx(), anim_id.with("p"), was_prs, 24.0);
-    let fill = blend_color(
-        blend_color(palette::card_alt(), palette::hover(), hov_t),
-        palette::press(),
-        prs_t,
-    );
-    let border = blend_color(
-        blend_color(palette::border(), palette::subtle(), hov_t),
-        palette::crimson(),
-        prs_t,
-    );
+    let (fill, border, txt_col, _) =
+        capsule_palette_anim(ui.ctx(), anim_id, false, was_hov, was_prs);
     let resp = ui
         .add(
-            egui::Button::new(RichText::new(text).font(heading_font(12.2)).color(palette::text()))
+            egui::Button::new(RichText::new(text).font(heading_font(12.2)).color(txt_col))
                 .fill(fill)
                 .stroke(Stroke::new(1.0_f32, border))
                 .corner_radius(CornerRadius::same(16))
@@ -7363,44 +8595,96 @@ fn animated_rounded_choice_button(ui: &mut egui::Ui, text: &str) -> egui::Respon
     resp
 }
 
+fn unified_capsule_button_core(
+    ui: &mut egui::Ui,
+    anim_id: egui::Id,
+    label: &str,
+    active: bool,
+    icon_sz: f32,
+    compact: bool,
+    draw_icon: Option<&dyn Fn(&egui::Painter, egui::Pos2, Color32, Color32)>,
+) -> egui::Response {
+    let (was_hov, was_prs) = ui
+        .ctx()
+        .data(|d| d.get_temp::<(bool, bool)>(anim_id).unwrap_or((false, false)));
+    let (fill, border, txt_col, icon_col) =
+        capsule_palette_anim(ui.ctx(), anim_id, active, was_hov, was_prs);
+
+    let (margin, gap, font_sz) = if compact {
+        (egui::Margin::symmetric(8, 4), 4.0_f32, 11.3_f32)
+    } else {
+        (egui::Margin::symmetric(12, 6), 6.0_f32, 12.2_f32)
+    };
+    let resp = egui::Frame::NONE
+        .fill(fill)
+        .stroke(Stroke::new(1.0_f32, border))
+        .corner_radius(CornerRadius::same(16))
+        .inner_margin(margin)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                if let Some(cb) = draw_icon {
+                    let (ir, _) =
+                        ui.allocate_exact_size(Vec2::splat(icon_sz), egui::Sense::hover());
+                    cb(ui.painter(), ir.center(), icon_col, fill);
+                }
+                ui.label(RichText::new(label).font(heading_font(font_sz)).color(txt_col));
+            });
+        })
+        .response
+        .interact(egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(anim_id, (resp.hovered(), resp.is_pointer_button_down_on())));
+    resp
+}
+
+fn unified_capsule_button(
+    ui: &mut egui::Ui,
+    anim_id: egui::Id,
+    label: &str,
+    active: bool,
+    icon_sz: f32,
+    draw_icon: impl Fn(&egui::Painter, egui::Pos2, Color32, Color32),
+) -> egui::Response {
+    unified_capsule_button_core(ui, anim_id, label, active, icon_sz, false, Some(&draw_icon))
+}
+
+fn unified_capsule_button_compact(
+    ui: &mut egui::Ui,
+    anim_id: egui::Id,
+    label: &str,
+    active: bool,
+    icon_sz: f32,
+    draw_icon: impl Fn(&egui::Painter, egui::Pos2, Color32, Color32),
+) -> egui::Response {
+    unified_capsule_button_core(ui, anim_id, label, active, icon_sz, true, Some(&draw_icon))
+}
+
+fn unified_capsule_button_text(
+    ui: &mut egui::Ui,
+    anim_id: egui::Id,
+    label: &str,
+    active: bool,
+) -> egui::Response {
+    unified_capsule_button_core(ui, anim_id, label, active, 0.0, false, None)
+}
+
 fn pill_button(ui: &mut egui::Ui, text: &str, active: bool) -> egui::Response {
     let anim_id = ui.make_persistent_id(("pill_btn", text));
     let (was_hov, was_prs) = ui
         .ctx()
         .data(|d| d.get_temp::<(bool, bool)>(anim_id).unwrap_or((false, false)));
-    let act_t = smooth_anim_t(ui.ctx(), anim_id.with("a"), active, 18.0);
-    let hov_t = smooth_anim_t(ui.ctx(), anim_id.with("h"), was_hov, 20.0);
-    let prs_t = smooth_anim_t(ui.ctx(), anim_id.with("p"), was_prs, 26.0);
-
-    let acc = palette::crimson();
-    let rest_fill = blend_color(
-        palette::card_alt(),
-        Color32::from_rgba_unmultiplied(acc.r(), acc.g(), acc.b(), 38),
-        act_t,
-    );
-    let fill = blend_color(
-        blend_color(rest_fill, palette::hover(), hov_t * (1.0 - act_t * 0.4)),
-        Color32::from_rgba_unmultiplied(acc.r(), acc.g(), acc.b(), 86),
-        prs_t,
-    );
-    let rest_border = blend_color(palette::border(), acc, act_t);
-    let border_col = blend_color(
-        blend_color(rest_border, palette::subtle(), hov_t * (1.0 - act_t)),
-        acc,
-        prs_t,
-    );
-    let color = blend_color(
-        blend_color(palette::muted(), palette::text(), hov_t * 0.8),
-        palette::text(),
-        act_t.max(prs_t),
-    );
+    let (fill, border_col, color, _) =
+        capsule_palette_anim(ui.ctx(), anim_id, active, was_hov, was_prs);
+    let prs_t = smooth_anim_t(ui.ctx(), anim_id.with("p"), was_prs, 24.0);
     let h = 28.0 - prs_t * 1.0;
     let resp = ui
         .add(
-            egui::Button::new(RichText::new(text).size(11.5).color(color))
+            egui::Button::new(RichText::new(text).font(heading_font(11.6)).color(color))
                 .fill(fill)
                 .stroke(Stroke::new(1.0_f32, border_col))
-                .corner_radius(CornerRadius::same(8))
+                .corner_radius(CornerRadius::same(16))
                 .min_size(Vec2::new(0.0, h))
                 .wrap_mode(egui::TextWrapMode::Extend),
         )
@@ -7416,34 +8700,26 @@ fn accent_button(ui: &mut egui::Ui, text: &str, primary: bool) -> egui::Response
         .ctx()
         .data(|d| d.get_temp::<(bool, bool)>(anim_id).unwrap_or((false, false)));
     let pri_t = smooth_anim_t(ui.ctx(), anim_id.with("act"), primary, 18.0);
-    let hov_t = smooth_anim_t(ui.ctx(), anim_id.with("h"), was_hov, 20.0);
-    let prs_t = smooth_anim_t(ui.ctx(), anim_id.with("p"), was_prs, 26.0);
+    let hov_t = smooth_anim_t(ui.ctx(), anim_id.with("h"), was_hov, 18.0);
+    let prs_t = smooth_anim_t(ui.ctx(), anim_id.with("p"), was_prs, 24.0);
 
-    let sec_fill = blend_color(palette::card_alt(), palette::hover(), hov_t);
-    let pri_fill = blend_color(palette::crimson(), palette::accent_hover(), hov_t);
-    let base_fill = blend_color(sec_fill, pri_fill, pri_t);
-    let fill = if pri_t > 0.5 {
-        blend_color(base_fill, palette::accent_press(), prs_t)
-    } else {
-        blend_color(base_fill, palette::press(), prs_t)
-    };
-    let border_col = blend_color(
-        blend_color(palette::border(), palette::subtle(), hov_t),
-        palette::crimson(),
-        pri_t.max(prs_t * 0.7),
+    let (sec_fill, sec_border, sec_txt, _) =
+        capsule_palette_anim(ui.ctx(), anim_id.with("sec"), false, was_hov, was_prs);
+    let pri_fill = blend_color(
+        blend_color(palette::crimson(), palette::accent_hover(), hov_t),
+        palette::accent_press(),
+        prs_t,
     );
-    let txt_col = if pri_t > 0.5 {
-        Color32::WHITE
-    } else {
-        palette::text()
-    };
+    let fill = blend_color(sec_fill, pri_fill, pri_t);
+    let border_col = blend_color(sec_border, palette::crimson(), pri_t.max(prs_t * 0.7));
+    let txt_col = blend_color(sec_txt, Color32::WHITE, pri_t);
     let h = 30.0 - prs_t * 1.0;
     let resp = ui
         .add(
-            egui::Button::new(RichText::new(text).size(12.0).color(txt_col))
+            egui::Button::new(RichText::new(text).font(heading_font(12.0)).color(txt_col))
                 .fill(fill)
                 .stroke(Stroke::new(1.0_f32, border_col))
-                .corner_radius(CornerRadius::same(8))
+                .corner_radius(CornerRadius::same(16))
                 .min_size(Vec2::new(0.0, h))
                 .wrap_mode(egui::TextWrapMode::Extend),
         )
@@ -7451,6 +8727,25 @@ fn accent_button(ui: &mut egui::Ui, text: &str, primary: bool) -> egui::Response
     ui.ctx()
         .data_mut(|d| d.insert_temp(anim_id, (resp.hovered(), resp.is_pointer_button_down_on())));
     resp
+}
+
+fn format_unix_ts_msk(unix_ts: u64) -> String {
+    if unix_ts == 0 {
+        return "—".to_string();
+    }
+    let msk = unix_ts.saturating_add(3 * 3600);
+    let secs_day = msk % 86_400;
+    let hour = secs_day / 3600;
+    let min = (secs_day % 3600) / 60;
+    let z = (msk / 86_400) as i64 + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    format!("{d:02}.{m:02} {hour:02}:{min:02}")
 }
 
 fn format_days_ru(days: u32) -> String {
@@ -7643,11 +8938,10 @@ fn header_theme_dropdown_button(
     let text = format!("Тема: {}", theme.label());
     let font_id = heading_font(11.8);
     let galley = ui.fonts(|f| f.layout_no_wrap(text, font_id, palette::text()));
-    let swatch_w = 12.0_f32;
     let chev_w = 10.0_f32;
     let gap = 7.0_f32;
-    let pad_x = 11.0_f32;
-    let w = pad_x * 2.0 + swatch_w + gap + galley.size().x + gap + chev_w;
+    let pad_x = 12.0_f32;
+    let w = pad_x * 2.0 + galley.size().x + gap + chev_w;
     let h = 29.0_f32;
 
     let anim_id = ui.make_persistent_id("hdr_theme_dropdown_btn");
@@ -7681,14 +8975,8 @@ fn header_theme_dropdown_button(
         egui::StrokeKind::Inside,
     );
 
-    let tc = theme.colors();
-    let sw_c = egui::pos2(rect.left() + pad_x + swatch_w * 0.5, rect.center().y);
-    p.circle_filled(sw_c, 5.2, tc.bg);
-    p.circle_stroke(sw_c, 5.2, Stroke::new(1.5_f32, tc.accent));
-    p.circle_filled(sw_c, 2.0, tc.accent);
-
     let text_pos = egui::pos2(
-        rect.left() + pad_x + swatch_w + gap,
+        rect.left() + pad_x,
         rect.center().y - galley.size().y * 0.5 - 0.5,
     );
     p.galley(text_pos, galley, palette::text());
@@ -7737,80 +9025,95 @@ fn render_theme_dropdown_controls(
     }
 
     let mut selected_theme: Option<AppTheme> = None;
-    if *theme_menu_open {
-        let menu_w = 184.0_f32;
+    let menu_vis_t = smooth_anim_t(
+        ctx,
+        ui.make_persistent_id(("app_theme_menu_vis", area_salt)),
+        *theme_menu_open,
+        18.0,
+    );
+    if *theme_menu_open || menu_vis_t > 0.01 {
+        let menu_w = 158.0_f32;
         let menu_pos = egui::pos2(
             (theme_resp.rect.right() - menu_w).max(8.0),
-            theme_resp.rect.bottom() + 6.0,
+            theme_resp.rect.bottom() + 6.0 - (1.0 - menu_vis_t) * 6.0,
         );
         let area_resp = egui::Area::new(egui::Id::new(("app_theme_dropdown", area_salt)))
             .order(egui::Order::Foreground)
             .fixed_pos(menu_pos)
             .show(ctx, |ui| {
+                ui.multiply_opacity(menu_vis_t);
                 egui::Frame::NONE
                     .fill(palette::card())
-                    .stroke(Stroke::new(1.0_f32, palette::border()))
+                    .stroke(Stroke::NONE)
                     .corner_radius(CornerRadius::same(11))
                     .inner_margin(egui::Margin::same(6))
                     .shadow(egui::epaint::Shadow {
                         offset: [0, 6],
                         blur: 18,
                         spread: 0,
-                        color: Color32::from_rgba_unmultiplied(0, 0, 0, 96),
+                        color: Color32::from_rgba_unmultiplied(
+                            0,
+                            0,
+                            0,
+                            (96.0 * menu_vis_t).round() as u8,
+                        ),
                     })
                     .show(ui, |ui| {
                         ui.set_width(menu_w - 12.0);
                         ui.spacing_mut().item_spacing.y = 3.0;
                         for &theme in &AppTheme::ALL {
                             let active = current_theme == theme;
-                            let tc = theme.colors();
                             let rw = ui.available_width();
                             let (rr, rresp) = ui.allocate_exact_size(
                                 Vec2::new(rw, 30.0),
                                 egui::Sense::click(),
                             );
                             let rresp = rresp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                            let fill = if active {
-                                palette::card_hero()
-                            } else if rresp.hovered() {
-                                palette::hover()
-                            } else {
-                                Color32::TRANSPARENT
-                            };
-                            if fill != Color32::TRANSPARENT {
+                            let row_id = ui.make_persistent_id(("theme_menu_row", area_salt, theme as u8));
+                            let (was_hov, _) = ui
+                                .ctx()
+                                .data(|d| d.get_temp::<(bool, bool)>(row_id).unwrap_or((false, false)));
+                            let hov_t = smooth_anim_t(ui.ctx(), row_id.with("h"), was_hov, 20.0);
+                            let act_t = smooth_anim_t(ui.ctx(), row_id.with("a"), active, 18.0);
+                            ui.ctx().data_mut(|d| {
+                                d.insert_temp(
+                                    row_id,
+                                    (rresp.hovered(), rresp.is_pointer_button_down_on()),
+                                );
+                            });
+                            let fill = blend_color(
+                                blend_color(Color32::TRANSPARENT, palette::hover(), hov_t),
+                                palette::card_hero(),
+                                act_t,
+                            );
+                            if fill.a() > 2 {
                                 ui.painter().rect_filled(rr, CornerRadius::same(7), fill);
                             }
-                            if active {
+                            if act_t > 0.02 {
                                 ui.painter().rect_stroke(
                                     rr,
                                     CornerRadius::same(7),
-                                    Stroke::new(1.0_f32, palette::border_crimson()),
+                                    Stroke::new(
+                                        1.0_f32,
+                                        palette::border_crimson().gamma_multiply(act_t),
+                                    ),
                                     egui::StrokeKind::Inside,
                                 );
                             }
                             let p = ui.painter();
-                            let sw_c = egui::pos2(rr.left() + 14.0, rr.center().y);
-                            p.circle_filled(sw_c, 6.2, tc.bg);
-                            p.circle_stroke(sw_c, 6.2, Stroke::new(1.6_f32, tc.accent));
-                            p.circle_filled(sw_c, 2.5, tc.accent);
-
-                            let txt_col = if active || rresp.hovered() {
-                                palette::text()
-                            } else {
-                                palette::muted()
-                            };
+                            let txt_col = blend_color(palette::muted(), palette::text(), hov_t.max(act_t));
                             let galley = p.layout_no_wrap(
                                 theme.label().to_string(),
                                 heading_font(12.2),
                                 txt_col,
                             );
                             p.galley(
-                                egui::pos2(rr.left() + 28.0, rr.center().y - galley.size().y * 0.5),
+                                egui::pos2(rr.left() + 12.0, rr.center().y - galley.size().y * 0.5),
                                 galley,
                                 txt_col,
                             );
-                            if active {
-                                let ck = Stroke::new(1.6_f32, palette::crimson());
+                            if act_t > 0.05 {
+                                let ck = Stroke::new(1.6_f32, palette::crimson().gamma_multiply(act_t));
                                 let cx = rr.right() - 14.0;
                                 let cy = rr.center().y;
                                 p.line_segment(
@@ -7822,14 +9125,15 @@ fn render_theme_dropdown_controls(
                                     ck,
                                 );
                             }
-                            if rresp.clicked() {
+                            if *theme_menu_open && rresp.clicked() {
                                 selected_theme = Some(theme);
                             }
                         }
                     });
             });
 
-        if selected_theme.is_none()
+        if *theme_menu_open
+            && selected_theme.is_none()
             && ctx.input(|i| i.pointer.any_click())
             && !theme_resp.clicked()
         {
@@ -7852,6 +9156,7 @@ fn auth_input_field(
     is_password: bool,
     show_password: Option<&mut bool>,
     auto_focus: bool,
+    max_chars: usize,
 ) -> (egui::Response, bool) {
     if !label.is_empty() {
         ui.label(
@@ -7908,6 +9213,7 @@ fn auth_input_field(
             .id(te_id)
             .password(is_password && !revealed)
             .frame(false)
+            .char_limit(max_chars)
             .font(FontId::proportional(13.5))
             .desired_width(inner_rect.width())
             .text_color(palette::text())
@@ -8060,7 +9366,7 @@ fn render_login_window(ctx: &egui::Context, login: &mut LoginState) {
             let card_w = 420.0_f32;
             let card_h = match login.mode {
                 AuthScreenMode::Login => 342.0_f32,
-                AuthScreenMode::Register => 456.0_f32,
+                AuthScreenMode::Register => 508.0_f32,
             };
 
             let card_rect = egui::Rect::from_center_size(center, Vec2::new(card_w, card_h));
@@ -8102,7 +9408,7 @@ fn render_login_window(ctx: &egui::Context, login: &mut LoginState) {
 
                                 let inputs_h = match login.mode {
                                     AuthScreenMode::Login => 132.0,
-                                    AuthScreenMode::Register => 252.0,
+                                    AuthScreenMode::Register => 304.0,
                                 };
                                 ui.allocate_ui_with_layout(
                                     Vec2::new(inner_w, inputs_h),
@@ -8114,7 +9420,13 @@ fn render_login_window(ctx: &egui::Context, login: &mut LoginState) {
                                         let mut focus_email = false;
                                         let mut focus_pass = auto_focus_pass;
                                         let mut focus_confirm = false;
+                                        let mut focus_referral = false;
 
+                                        let user_max = if login.mode == AuthScreenMode::Login {
+                                            120
+                                        } else {
+                                            24
+                                        };
                                         let (_, enter_user) = auth_input_field(
                                             ui,
                                             if login.mode == AuthScreenMode::Login {
@@ -8128,6 +9440,7 @@ fn render_login_window(ctx: &egui::Context, login: &mut LoginState) {
                                             false,
                                             None,
                                             auto_focus_user,
+                                            user_max,
                                         );
                                         if enter_user {
                                             match login.mode {
@@ -8155,6 +9468,7 @@ fn render_login_window(ctx: &egui::Context, login: &mut LoginState) {
                                                 false,
                                                 None,
                                                 false,
+                                                120,
                                             );
                                             if focus_email {
                                                 email_resp.request_focus();
@@ -8182,6 +9496,7 @@ fn render_login_window(ctx: &egui::Context, login: &mut LoginState) {
                                             true,
                                             Some(&mut login.show_password),
                                             false,
+                                            64,
                                         );
                                         if focus_pass {
                                             pass_resp.request_focus();
@@ -8204,11 +9519,31 @@ fn render_login_window(ctx: &egui::Context, login: &mut LoginState) {
                                                 true,
                                                 Some(&mut login.show_confirm_password),
                                                 false,
+                                                64,
                                             );
                                             if focus_confirm {
                                                 confirm_resp.request_focus();
                                             }
                                             if enter_confirm {
+                                                focus_referral = true;
+                                            }
+
+                                            ui.add_space(10.0);
+                                            let (ref_resp, enter_ref) = auth_input_field(
+                                                ui,
+                                                "reg_referral_code",
+                                                "",
+                                                &mut login.referral_code,
+                                                "Реферальный код друга (необязательно)",
+                                                false,
+                                                None,
+                                                false,
+                                                96,
+                                            );
+                                            if focus_referral {
+                                                ref_resp.request_focus();
+                                            }
+                                            if enter_ref {
                                                 submit_now = true;
                                             }
                                         }
@@ -8334,11 +9669,25 @@ fn render_login_window(ctx: &egui::Context, login: &mut LoginState) {
     );
 }
 
-fn render_login_top_toast(ctx: &egui::Context, panel_rect: egui::Rect, login: &mut LoginState) {
-    const DISPLAY_SECS: f32 = 5.0;
-    const SLIDE_IN_SECS: f32 = 0.24;
-    const SLIDE_OUT_SECS: f32 = 0.22;
+impl DotaBusterApp {
+    fn render_app_top_toast(&mut self, ctx: &egui::Context) {
+        let Some((ref msg, is_error)) = self.feedback_msg else {
+            return;
+        };
+        let shown_at = self.feedback_shown_at.get_or_insert_with(Instant::now);
+        let screen = ctx.screen_rect();
+        let anchor = egui::Rect::from_min_max(
+            egui::pos2(screen.left(), screen.top() + 50.0),
+            screen.right_bottom(),
+        );
+        if render_top_toast_banner(ctx, anchor, "main_app_top_toast", msg, is_error, Some(*shown_at))
+        {
+            self.clear_feedback();
+        }
+    }
+}
 
+fn render_login_top_toast(ctx: &egui::Context, panel_rect: egui::Rect, login: &mut LoginState) {
     let (is_error, msg) = if let Some(ref err) = login.error_msg {
         (true, err.clone())
     } else if let Some(ref info) = login.info_msg {
@@ -8346,14 +9695,35 @@ fn render_login_top_toast(ctx: &egui::Context, panel_rect: egui::Rect, login: &m
     } else {
         return;
     };
+    if render_top_toast_banner(
+        ctx,
+        panel_rect,
+        "login_top_toast",
+        &msg,
+        is_error,
+        login.notice_shown_at,
+    ) {
+        login.clear_notices();
+    }
+}
 
-    let elapsed = login
-        .notice_shown_at
+fn render_top_toast_banner(
+    ctx: &egui::Context,
+    panel_rect: egui::Rect,
+    id_salt: &str,
+    msg: &str,
+    is_error: bool,
+    shown_at: Option<Instant>,
+) -> bool {
+    const DISPLAY_SECS: f32 = 5.0;
+    const SLIDE_IN_SECS: f32 = 0.24;
+    const SLIDE_OUT_SECS: f32 = 0.22;
+
+    let elapsed = shown_at
         .map(|t| t.elapsed().as_secs_f32())
         .unwrap_or(SLIDE_IN_SECS);
     if elapsed >= DISPLAY_SECS {
-        login.clear_notices();
-        return;
+        return true;
     }
 
     let in_t = (elapsed / SLIDE_IN_SECS).clamp(0.0, 1.0);
@@ -8383,13 +9753,14 @@ fn render_login_top_toast(ctx: &egui::Context, panel_rect: egui::Rect, login: &m
     .gamma_multiply(vis_t);
 
     let y_hidden = panel_rect.top() - 48.0;
-    let y_shown = panel_rect.top() + 18.0;
+    let y_shown = panel_rect.top() + 14.0;
     let y_pos = y_hidden + (y_shown - y_hidden) * vis_t;
 
-    let toast_w = 430.0_f32.min((panel_rect.width() - 48.0).max(240.0));
+    let toast_w = 460.0_f32.min((panel_rect.width() - 48.0).max(240.0));
     let x_pos = panel_rect.center().x - toast_w * 0.5;
+    let mut dismissed = false;
 
-    egui::Area::new(egui::Id::new("login_top_toast"))
+    egui::Area::new(egui::Id::new(id_salt))
         .order(egui::Order::Foreground)
         .fixed_pos(egui::pos2(x_pos, y_pos))
         .show(ctx, |ui| {
@@ -8408,9 +9779,10 @@ fn render_login_top_toast(ctx: &egui::Context, panel_rect: egui::Rect, login: &m
                 })
                 .response;
             if toast_resp.clicked() {
-                login.clear_notices();
+                dismissed = true;
             }
         });
+    dismissed
 }
 
 fn app_data_dir() -> Option<PathBuf> {
@@ -8550,9 +9922,20 @@ fn load_and_persist_avatar_photo(
 }
 
 fn spawn_avatar_file_picker(ctx: egui::Context) -> mpsc::Receiver<Option<PathBuf>> {
+    spawn_image_file_picker_with_title("Выберите фото профиля", ctx)
+}
+
+fn spawn_bug_image_file_picker(ctx: egui::Context) -> mpsc::Receiver<Option<PathBuf>> {
+    spawn_image_file_picker_with_title("Выберите скриншот (PNG или JPG)", ctx)
+}
+
+fn spawn_image_file_picker_with_title(
+    title: &'static str,
+    ctx: egui::Context,
+) -> mpsc::Receiver<Option<PathBuf>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let picked = open_image_file_dialog();
+        let picked = open_image_file_dialog(title);
         let _ = tx.send(picked);
         ctx.request_repaint();
     });
@@ -8560,7 +9943,7 @@ fn spawn_avatar_file_picker(ctx: egui::Context) -> mpsc::Receiver<Option<PathBuf
 }
 
 #[cfg(windows)]
-fn open_image_file_dialog() -> Option<PathBuf> {
+fn open_image_file_dialog(dialog_title: &str) -> Option<PathBuf> {
     #[repr(C)]
     #[allow(non_snake_case)]
     struct OpenFileNameW {
@@ -8602,7 +9985,7 @@ fn open_image_file_dialog() -> Option<PathBuf> {
     let filter: Vec<u16> = "Изображения (*.png;*.jpg;*.jpeg)\0*.png;*.jpg;*.jpeg\0Все файлы (*.*)\0*.*\0\0"
         .encode_utf16()
         .collect();
-    let title: Vec<u16> = "Выберите фото профиля\0".encode_utf16().collect();
+    let title: Vec<u16> = format!("{dialog_title}\0").encode_utf16().collect();
     let mut file_buf = vec![0u16; 1024];
 
     let mut ofn = OpenFileNameW {
@@ -8643,6 +10026,6 @@ fn open_image_file_dialog() -> Option<PathBuf> {
 }
 
 #[cfg(not(windows))]
-fn open_image_file_dialog() -> Option<PathBuf> {
+fn open_image_file_dialog(_dialog_title: &str) -> Option<PathBuf> {
     None
 }
