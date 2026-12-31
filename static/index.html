@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DotaBooster — Ассистент и подсказки для Dota 2: таймеры, драфт 5v5, сборки</title>
-  <meta name="description" content="DotaBooster — умный ассистент и оверлей для Dota 2 в реальном времени: таймеры рун, лотосов и Рошана, анализ драфта 5v5, адаптивные сборки предметов по стадиям, прокачка скиллов и трекер вардов." />
-  <meta name="keywords" content="DotaBooster, Dota 2 ассистент, оверлей Dota 2, таймеры рун Dota 2, контрпики Dota 2, драфт 5v5, сборки предметов Dota 2" />
+  <title>DotaBooster — Ассистент и подсказки для Dota 2: таймеры, драфт, сборки</title>
+  <meta name="description" content="DotaBooster — умный ассистент и оверлей для Dota 2 в реальном времени: таймеры рун, лотосов и Рошана, анализ драфта, адаптивные сборки предметов по стадиям, прокачка скиллов и трекер вардов." />
+  <meta name="keywords" content="DotaBooster, Dota 2 ассистент, оверлей Dota 2, таймеры рун Dota 2, контрпики Dota 2, подбор героев Dota 2, сборки предметов Dota 2" />
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
   <meta name="theme-color" content="#e0465e" />
   <link rel="canonical" href="https://dotabooster.online/" />
@@ -14,14 +14,14 @@
   <meta property="og:locale" content="ru_RU" />
   <meta property="og:site_name" content="DotaBooster" />
   <meta property="og:title" content="DotaBooster — Ассистент и подсказки для Dota 2" />
-  <meta property="og:description" content="Таймеры рун и Рошана, анализ драфта 5v5, адаптивные сборки и умная миникарта в реальном времени." />
+  <meta property="og:description" content="Таймеры рун и Рошана, анализ драфта, адаптивные сборки и умная миникарта в реальном времени." />
   <meta property="og:image" content="https://dotabooster.online/static/showcase/app_home.png" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="DotaBooster — Ассистент и подсказки для Dota 2" />
-  <meta name="twitter:description" content="Таймеры рун и Рошана, анализ драфта 5v5, адаптивные сборки и умная миникарта в реальном времени." />
+  <meta name="twitter:description" content="Таймеры рун и Рошана, анализ драфта, адаптивные сборки и умная миникарта в реальном времени." />
   <meta name="twitter:image" content="https://dotabooster.online/static/showcase/app_home.png" />
   <link rel="icon" type="image/png" href="/static/db_avatar.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=4" />
+  <link rel="stylesheet" href="/static/styles.css?v=14" />
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -29,7 +29,7 @@
     "name": "DotaBooster",
     "operatingSystem": "Windows",
     "applicationCategory": "GameApplication",
-    "description": "Подсказки в игре Dota 2, таймеры объектов на карте, разбор драфта 5v5 и адаптивные сборки предметов по стадиям игры.",
+    "description": "Подсказки в игре Dota 2, таймеры объектов на карте, разбор драфта и адаптивные сборки предметов по стадиям игры.",
     "offers": [
       {
         "@type": "Offer",
@@ -50,6 +50,8 @@
 <body class="page-layout">
   <canvas id="bg-canvas" aria-hidden="true"></canvas>
   <div class="vignette" aria-hidden="true"></div>
+
+  <div id="site-toast" class="site-toast" role="status" aria-live="polite"></div>
 
   <header class="site-header">
     <div class="site-header-inner">
@@ -130,7 +132,19 @@
             </button>
 
             <button type="button" class="map-callout" data-map-key="gank">
-              <span class="map-callout-icon map-icon-swords" aria-hidden="true">⚔</span>
+              <span class="map-callout-icon map-icon-swords" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14.5 17.5L3 6V3h3l11.5 11.5" />
+                  <path d="M13 19l6-6" />
+                  <path d="M16 16l4 4" />
+                  <path d="M19 21l2-2" />
+                  <path d="M14.5 6.5L18 3h3v3l-3.5 3.5" />
+                  <path d="M5 14l4 4" />
+                  <path d="M7 17l-3 3" />
+                  <path d="M3 19l2 2" />
+                  <path d="M9.5 11.5L14.5 6.5" />
+                </svg>
+              </span>
               <span class="map-callout-body">
                 <strong>Ганг на миде</strong>
                 <span>Мечи отмечают цель, золотая линия показывает путь к ней.</span>
@@ -138,7 +152,16 @@
             </button>
 
             <button type="button" class="map-callout" data-map-key="farm">
-              <span class="map-callout-icon map-icon-crosshair" aria-hidden="true">⌖</span>
+              <span class="map-callout-icon map-icon-crosshair" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="5.5" />
+                  <circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none" />
+                  <line x1="12" y1="2.5" x2="12" y2="6.5" />
+                  <line x1="12" y1="17.5" x2="12" y2="21.5" />
+                  <line x1="2.5" y1="12" x2="6.5" y2="12" />
+                  <line x1="17.5" y1="12" x2="21.5" y2="12" />
+                </svg>
+              </span>
               <span class="map-callout-body">
                 <strong>Маршрут фарма</strong>
                 <span>Прицел — куда идти. Таймер — когда появятся крипы.</span>
@@ -158,9 +181,9 @@
             </div>
 
             <!-- Marker overlay: Mid Gank path + Swords -->
-            <div class="map-pin" data-pin-key="gank" style="left: 47%; top: 44%;">
+            <div class="map-pin" data-pin-key="gank" style="left: 48%; top: 47%;">
               <svg class="pin-route-svg" viewBox="0 0 100 100" aria-hidden="true">
-                <path d="M 16 84 Q 36 62 49 48" stroke="#f0c869" stroke-width="2.6" stroke-dasharray="5 4" fill="none" />
+                <path d="M 16 86 Q 28 66 39 55" stroke="#f0c869" stroke-width="2.2" stroke-dasharray="4 4" stroke-linecap="round" fill="none" />
               </svg>
               <div class="pin-swords-badge">⚔</div>
               <span class="pin-timer-badge pin-badge-gold">Ганг</span>
@@ -169,10 +192,9 @@
             <!-- Marker overlay: Farm route + Crosshair -->
             <div class="map-pin" data-pin-key="farm" style="left: 60%; top: 69%;">
               <svg class="pin-route-svg" viewBox="0 0 100 100" aria-hidden="true">
-                <polyline points="26,76 44,68 62,72" stroke="#f0c869" stroke-width="2.5" stroke-dasharray="4 3" fill="none" />
+                <polyline points="22,68 38,57 49,50" stroke="#f0c869" stroke-width="2.2" stroke-dasharray="4 3" stroke-linecap="round" fill="none" />
               </svg>
               <div class="pin-crosshair-badge">⌖</div>
-              <span class="pin-timer-badge">:53 стак</span>
             </div>
 
             <!-- Marker overlay: Where to place Ally Wards -->
@@ -189,10 +211,14 @@
 
             <!-- Marker overlay: Enemy Wards -->
             <div class="map-pin" data-pin-key="enemy_wards" style="left: 73%; top: 55%;">
-              <div class="pin-pulse pin-pulse-purple"></div>
+              <div class="pin-pulse pin-pulse-red"></div>
               <div class="pin-ward-pair">
-                <span class="pin-eye pin-eye-red">▲</span>
-                <span class="pin-eye pin-eye-purple">▲</span>
+                <span class="pin-eye pin-eye-red" title="Вражеский Observer Ward">
+                  <img src="/static/showcase/icon_ward_obs.png" alt="Observer" />
+                </span>
+                <span class="pin-eye pin-eye-red" title="Вражеский Sentry Ward">
+                  <img src="/static/showcase/icon_ward_sen.png" alt="Sentry" />
+                </span>
               </div>
             </div>
           </div>
@@ -200,7 +226,9 @@
           <!-- Right 2 Callouts -->
           <div class="map-col map-col-right">
             <button type="button" class="map-callout" data-map-key="ally_wards">
-              <span class="map-callout-icon map-icon-wards" aria-hidden="true">◉</span>
+              <span class="map-callout-icon map-icon-wards" aria-hidden="true">
+                <img src="/static/showcase/icon_ward_obs.png" alt="" />
+              </span>
               <span class="map-callout-body">
                 <strong>Куда поставить вард</strong>
                 <span>Жёлтый глаз — Observer, синий — Sentry.</span>
@@ -208,10 +236,12 @@
             </button>
 
             <button type="button" class="map-callout" data-map-key="enemy_wards">
-              <span class="map-callout-icon map-icon-enemy-wards" aria-hidden="true">▲</span>
+              <span class="map-callout-icon map-icon-enemy-wards" aria-hidden="true">
+                <img src="/static/showcase/icon_ward_obs.png" alt="" />
+              </span>
               <span class="map-callout-body">
                 <strong>Вражеские варды</strong>
-                <span>Красный — Observer, фиолетовый — Sentry.</span>
+                <span>Отмеченные варды врага с красной обводкой на карте.</span>
               </span>
             </button>
           </div>
@@ -306,9 +336,9 @@
         <!-- Feature 1: Match Connect + Role Pool -->
         <article class="showcase-row">
           <div class="showcase-copy">
-            <h2>Подключение к Dota 2 без риска для аккаунта</h2>
+            <h2>Подключение к Dota 2 без риска</h2>
             <p>
-              DotaBooster считывает состояние матча напрямую и не вмешивается в память игры. При первом запуске программа сама находит библиотеку Steam, проверяет видеорежим и подготавливает подключение.
+              DotaBooster считывает состояние матча напрямую и не вмешивается в файлы игры. При первом запуске программа сама находит библиотеку Steam, проверяет видеорежим и подготавливает подключение к матчу.
             </p>
           </div>
           <figure class="showcase-media">
@@ -318,17 +348,17 @@
           </figure>
         </article>
 
-        <!-- Feature 2: 5v5 Draft & Counterpicks -->
+        <!-- Feature 2: Draft & Counterpicks -->
         <article class="showcase-row showcase-row-reverse">
           <div class="showcase-copy">
             <h2>Контрпики и ваш личный пул</h2>
             <p>
-              На стадии выбора героев ассистент учитывает всех врагов и союзников, автоматически поднимает лучших персонажей из раздела «Мои герои» и рассчитывает итоговый шанс победы в конкретном матч-апе.
+              На стадии выбора героев ассистент анализирует всех союзников и противников, автоматически поднимает лучших персонажей из раздела «Мои герои» и рассчитывает итоговый шанс победы в конкретном матче.
             </p>
           </div>
           <figure class="showcase-media">
-            <button type="button" class="shot-zoom-btn" data-zoom-src="/static/showcase/app_draft.png" data-zoom-title="Драфт 5v5 DotaBooster">
-              <img src="/static/showcase/app_draft.png" alt="Интерфейс 5v5 драфта и контрпиков DotaBooster" loading="lazy" />
+            <button type="button" class="shot-zoom-btn" data-zoom-src="/static/showcase/app_draft.png" data-zoom-title="Драфт DotaBooster">
+              <img src="/static/showcase/app_draft.png" alt="Интерфейс драфта и контрпиков DotaBooster" loading="lazy" />
             </button>
           </figure>
         </article>
@@ -338,7 +368,7 @@
           <div class="showcase-copy">
             <h2>Адаптивные слоты по стадиям игры</h2>
             <p>
-              Рекомендации перестраиваются от первых 600 золота до лейта с учётом купленных предметов, вражеских керри и магов. Программа также подсказывает порядок изучения способностей без ошибок с уровнем ультимейта.
+              Рекомендации перестраиваются от первых 600 золота до поздней игры с учётом купленных предметов и вражеских героев. Программа также подсказывает оптимальный порядок изучения способностей.
             </p>
             <div id="animated-build-card" class="animated-build-card">
               <div class="build-beam-track" aria-hidden="true"><span class="build-beam-pulse"></span></div>
@@ -371,9 +401,9 @@
         <!-- Feature 4: In-game Overlay & Timers -->
         <article class="showcase-row showcase-row-reverse">
           <div class="showcase-copy">
-            <h2>Уведомления в матче и доска тренера поверх игры</h2>
+            <h2>Уведомления в матче и доска тренера</h2>
             <p>
-              Неблокирующий клики оверлей поверх окна Dota 2 показывает тайминги рун, прудов лотосов, Терзателя и Рошана, доску тренера с выкупом и сборкой над инвентарём — без сворачивания игры.
+              Удобный оверлей поверх окна Dota 2 не мешает кликам и в реальном времени показывает тайминги рун, лотосов, Терзателя и Рошана, а также доску тренера с выкупом и сборкой над инвентарём — без необходимости сворачивать игру.
             </p>
           </div>
           <figure class="showcase-media">
@@ -436,7 +466,7 @@
             </button>
             <div class="faq-panel">
               <div class="faq-panel-inner">
-                <p>Подписка открывает оверлей сборки над инвентарём, контр-слоты под 5v5 драфт, распознавание врагов на карте и трекер вардов, доску тренера и оформление профиля.</p>
+                <p>Подписка открывает оверлей сборки над инвентарём, контр-слоты под драфт, распознавание врагов на карте и трекер вардов, доску тренера и оформление профиля.</p>
               </div>
             </div>
           </div>
@@ -448,7 +478,7 @@
             </button>
             <div class="faq-panel">
               <div class="faq-panel-inner">
-                <p>Внутри приложения во вкладке «Аккаунт» доступна личная ссылка (+30 дней Pro за каждого приглашённого друга). По вопросам сотрудничества и стримерских интеграций пишите в поддержку Telegram.</p>
+                <p>Внутри приложения во вкладке «Аккаунт» доступна личная ссылка (+10 дней Pro за каждого приглашённого друга). По вопросам сотрудничества и стримерских интеграций пишите в поддержку Telegram.</p>
               </div>
             </div>
           </div>
@@ -535,7 +565,7 @@
         <ul class="footer-links-col">
           <li><a href="#home" data-switch-tab="home" data-scroll-target="how-it-works">Как работает</a></li>
           <li><a href="#pricing" data-switch-tab="pricing">Цены</a></li>
-          <li><a href="https://t.me/dotabooster_news" target="_blank" rel="noopener noreferrer">Сообщество</a></li>
+          <li><a href="https://t.me/dota_booster" target="_blank" rel="noopener noreferrer">Сообщество</a></li>
         </ul>
       </div>
 
@@ -550,8 +580,8 @@
       <div class="footer-col">
         <div class="footer-col-title">Связаться</div>
         <ul class="footer-links-col">
-          <li><a href="https://t.me/dotabooster_support" target="_blank" rel="noopener noreferrer">Поддержка в Telegram</a></li>
-          <li><a href="https://t.me/dotabooster_news" target="_blank" rel="noopener noreferrer">Канал в Telegram</a></li>
+          <li><a href="https://t.me/dota_booster" target="_blank" rel="noopener noreferrer">Поддержка в Telegram</a></li>
+          <li><a href="https://t.me/dota_booster" target="_blank" rel="noopener noreferrer">Канал в Telegram</a></li>
         </ul>
       </div>
     </div>
@@ -584,8 +614,8 @@
   </div>
 
   <script type="module" src="/static/scene.js?v=4"></script>
-  <script type="module" src="/static/hero3d.js?v=4"></script>
-  <script src="/static/app.js?v=4"></script>
+  <script type="module" src="/static/hero3d.js?v=5"></script>
+  <script src="/static/app.js?v=8"></script>
   <script src="/static/metrika-consent.js?v=4"></script>
 </body>
 </html>

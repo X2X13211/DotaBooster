@@ -63,7 +63,7 @@
 - **Плавные элементы управления и анимации (`static/app.js`, `static/styles.css`):**
   - Единый скользящий индикатор `positionGlider` используется в шапке (`#nav-glider`), переключателе озвучки (`#voice-glider`) и переключателе срока подписки Pro (`#period-glider`: `1 мес`, `3 мес −17%`, `6 мес −33%`) без серой заливки фона при наведении.
   - Постепенное каскадное появление блоков при прокрутке (`IntersectionObserver`, `.reveal-block` → `.is-revealed`) для миникарты, карточек возможностей, примеров голосов, FAQ, тарифов и футера.
-  - На `/checkout` уведомления об ошибках и подтверждении платежа отображаются верхним выпадающим тостом (`#checkout-status`, `@keyframes toastDropTop`).
+  - На витрине (главная и `/checkout`) уведомления об ошибках, приглашении от друга (`Приглашение от <user>`) и подтверждении платежа отображаются верхним вылетающим тостом (`.site-toast` / `#checkout-status`, `@keyframes toastDropTop`); ссылка «Назад к подпискам» расположена по центру под кнопкой `Оплатить`.
 
 ---
 
@@ -73,6 +73,11 @@
 - Приложение обращается к серверу по HTTPS (`https://dotabooster.online` по умолчанию, либо через переменную `DOTABOOSTER_AUTH_URL`).
 - После входа по `POST /api/login` клиент получает `session_token` (срок `90` дней) и объект `subscription` (`tier`: `basic` / `pro`, `active`, `days_left`, `expires_at`, список `features`).
 - При нажатии «Купить подписку» или «Оформить Pro →» открывается сайт с query-параметрами `?theme=...&source=app&account=...&email=...`, чтобы логин и почта автоматически подставлялись в форму оплаты без ручного ввода.
+
+### Реферальная программа и защита от самореферала
+- Пользователь в приложении получает личную HMAC-подписанную ссылку (`POST /api/referral/generate` формата `<username>-<20hex>` -> `https://dotabooster.online/?tab=pricing&ref=...`), дающую **+10 дней Pro** пригласившему после первой подтверждённой оплаты друга (`reward_days = 10` в таблице `referrals`).
+- При переходе по ссылке `GET /api/referral/resolve` проверяет подпись и отображает сверху плавающее уведомление `Приглашение от <username>`.
+- **Жёсткая защита от самореферала (`_is_self_referral_attempt`, `/api/checkout`, `_finalize_paid_order`):** владелец ссылки не может оплатить подписку с собственной реферальной меткой ни через веб-форму, ни напрямую через API — проверяются совпадение `username_norm` (без учёта регистра/пробелов), зарегистрированный `email_norm` владельца, `referral_code` и почта для чека `receipt_email`.
 
 ### Платёжный цикл ЮKassa
 1. Пользователь выбирает срок подписки Pro (`1 мес — 299 ₽`, `3 мес — 747 ₽ (249 ₽/мес)`, `6 мес — 1 194 ₽ (199 ₽/мес)`), при необходимости применяет промокод (`DOTA10` −10%, `BOOST15` −15%, `PRO20` −20%) и вводит почту для чека.
@@ -93,13 +98,15 @@
 
 | Таблица | Назначение |
 |---|---|
-| `users` | Логин (`username`, `username_norm`), почта (`email`, `email_norm`), `password_hash` (`bcrypt`), флаг `is_admin`, `created_at` |
-| `subscriptions` | История выданных подписок (`months`, `amount_rub`, `method`: `yookassa`/`admin`/`direct`, `receipt_email`, `promo_code`, `revoked`, `note`) |
+| `users` | Логин (`username`, `username_norm`), почта (`email`, `email_norm`), `password_hash` (`bcrypt`), `is_admin`, `referral_code`, `referred_by`, `referral_rewarded`, `created_at` |
+| `referrals` | Реферальные связи (`referrer_norm`, `referred_norm`, `referral_code`, `reward_days = 10`, `rewarded`, `rewarded_at`) |
+| `subscriptions` | История выданных подписок (`months`, `days`, `amount_rub`, `method`: `yookassa`/`admin`/`direct`/`referral`, `receipt_email`, `promo_code`, `revoked`, `note`) |
 | `payment_orders` | Платёжные заказы ЮKassa (`order_uuid`, `yookassa_payment_id`, `status`: `pending`/`succeeded`/`canceled`, `paid_at`) |
 | `promo_codes` | Активные промокоды (`code`, `discount_pct`, `active`); при первом запуске создаются `DOTA10`, `BOOST15`, `PRO20` |
-| `client_sessions` | Токены автовхода десктопного клиента (TTL 90 суток) |
-| `admin_sessions` | Сессионные cookie-токены админ-панели (TTL 24 часа) |
-| `app_meta` | Служебные флаги инициализации (`promos_seeded`) |
+| `support_alerts` | Обращения поддержки и баг-репорты из приложения (`username`, `category`, `title`, `description`, сжатые `screenshots_json`, `status`: `new`/`in_progress`/`resolved`, сквозной `id` с `1`) |
+| `client_sessions` | Токены автовхода десктопного клиента (TTL 90 суток, SHA-256) |
+| `admin_sessions` | Сессионные cookie-токены админ-панели (TTL 24 часа, SHA-256) |
+| `app_meta` | Служебные флаги инициализации и секрет HMAC рефералов (`promos_seeded`, `referral_hmac_secret`) |
 
 ---
 
@@ -121,15 +128,19 @@
 - `POST /api/login` — вход и выдача `session_token`
 - `POST /api/session` — восстановление сессии по токену
 - `POST /api/logout` — отзыв токена
-- `POST /api/checkout` — создание платежа ЮKassa и выдача `confirmation_url`
+- `POST /api/referral/generate` — выдача постоянной HMAC-подписанной реферальной ссылки по `session_token` приложения
+- `GET /api/referral/resolve?ref=...&account=...&email=...` — валидация реферальной ссылки и проверка на самореферал для витрины/оплаты
+- `POST /api/support/alerts`, `POST /api/support/my-alerts` — отправка баг-репортов со скриншотами и получение статусов обращений для приложения
+- `POST /api/checkout` — создание платежа ЮKassa и выдача `confirmation_url` (с валидацией полей и блокировкой самореферала)
 - `GET /api/payments/status?order=...` — проверка статуса заказа и активация подписки
 - `POST /api/payments/yookassa/webhook` — приём уведомлений ЮKassa
 
 ### Админ-API (защищено cookie `db_admin_session`)
 - `POST /api/admin/login`, `POST /api/admin/logout`, `GET /api/admin/me`
-- `GET /api/admin/overview?q=...` — статистика, пользователи, подписки и промокоды
+- `GET /api/admin/overview?q=...` — статистика, пользователи, подписки, промокоды и алерты поддержки
 - `POST /api/admin/users`, `POST /api/admin/users/{username}/grant`, `POST /api/admin/users/{username}/revoke`, `POST /api/admin/users/{username}/role`, `POST /api/admin/users/{username}/password`, `DELETE /api/admin/users/{username}`
 - `POST /api/admin/promos`, `POST /api/admin/promos/{code}/toggle`, `DELETE /api/admin/promos/{code}`
+- `POST /api/admin/alerts/{alert_id}/status`, `DELETE /api/admin/alerts/{alert_id}` — смена статуса (`new` / `in_progress` / `resolved`) и удаление алертов поддержки
 
 ---
 

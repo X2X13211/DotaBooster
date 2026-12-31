@@ -277,7 +277,7 @@ function initHero3D(stageEl, canvasEl) {
       });
 
       heroMesh = new THREE.Mesh(geo, heroShaderMat);
-      heroMesh.position.set(0.24, 0.1, 0);
+      heroMesh.position.set(-0.52, 0.1, 0);
       rootGroup.add(heroMesh);
       stageEl.classList.add("is-3d-ready");
     })
