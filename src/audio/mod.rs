@@ -471,7 +471,7 @@ pub fn resolve_clip_kind(raw_text: &str) -> VoiceClipKind {
     if lower.contains("мало hp") || lower.contains("мало здоровья") {
         return VoiceClipKind::HeroLowHp;
     }
-    if lower.contains("телепорт") || lower.contains("tp") {
+    if lower.contains("телепорт") || lower.contains("свитка тп") || lower.contains(" tp") || lower == "tp" {
         return VoiceClipKind::HeroNoTp;
     }
     if lower.contains("хватает на") {
@@ -497,6 +497,9 @@ pub fn resolve_embedded_clip(narrator: VoiceNarrator, raw_text: &str) -> Option<
         || lower.contains("не хватает маны")
         || lower.contains("первый стак")
         || lower.contains(":55")
+        || lower.contains("отвод на")
+        || lower.contains(":17")
+        || lower.contains(":47")
     {
         return None;
     }
@@ -515,6 +518,8 @@ pub fn format_tts_line(narrator: VoiceNarrator, raw_text: &str) -> String {
         .replace("Alt+R", "Альт Эр")
         .replace("Alt + R", "Альт Эр")
         .replace("BKB", "БэКаБэ")
+        .replace("свитка ТП", "свитка телепорта")
+        .replace("ТП", "телепорт")
         .replace("TP", "телепорт")
         .replace("HP", "хэпэ")
         .replace("MKB", "МКБ")
@@ -553,7 +558,9 @@ pub fn format_tts_line(narrator: VoiceNarrator, raw_text: &str) -> String {
         .replace("Sentry", "Сентри")
         .replace(" з.", " золота")
         .replace(":55", "пятьдесят пятой секунде")
-        .replace(":53", "пятьдесят третьей секунде");
+        .replace(":53", "пятьдесят третьей секунде")
+        .replace(":47", "сорок седьмой секунде")
+        .replace(":17", "семнадцатой секунде");
 
     // Natural Cyrillic phonetics for all Dota 2 heroes so WinRT Irina/Pavel pronounce every callout cleanly.
     const HERO_PHONETICS: &[(&str, &str, &str)] = &[

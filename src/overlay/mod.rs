@@ -71,6 +71,11 @@ pub struct BuildWindowData {
     pub role_label: String,
     pub counters: Vec<BuildCounterPin>,
     pub items: Vec<BuildWindowItem>,
+    pub focus_target: String,
+    pub focus_reason: String,
+    pub focus_avoid: String,
+    pub focus_icon: Option<Arc<DecodedIcon>>,
+    pub buyback_guard_msg: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -78,6 +83,17 @@ pub struct MinimapWardPin {
     pub kind: WardKind,
     pub u: f32,
     pub v: f32,
+    pub remaining_secs: Option<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MinimapFriendlyWardPin {
+    pub u: f32,
+    pub v: f32,
+    pub is_sentry: bool,
+    pub remaining_secs: u16,
+    pub total_secs: u16,
+    pub exact_timer: bool,
 }
 
 #[derive(Clone)]
@@ -147,6 +163,8 @@ pub struct DraftOverlayData {
     pub visible: bool,
     pub role: Role,
     pub enemies_count: usize,
+    pub ours_win_pct: u8,
+    pub enemy_summary: String,
     pub is_meta_fallback: bool,
     pub theme: AppTheme,
     pub heroes: Vec<DraftOverlayHero>,
@@ -158,6 +176,8 @@ impl Default for DraftOverlayData {
             visible: false,
             role: Role::Carry,
             enemies_count: 0,
+            ours_win_pct: 50,
+            enemy_summary: String::new(),
             is_meta_fallback: false,
             theme: AppTheme::default(),
             heroes: Vec::new(),
@@ -170,6 +190,8 @@ impl DraftOverlayData {
         self.visible == other.visible
             && self.role == other.role
             && self.enemies_count == other.enemies_count
+            && self.ours_win_pct == other.ours_win_pct
+            && self.enemy_summary == other.enemy_summary
             && self.is_meta_fallback == other.is_meta_fallback
             && self.theme == other.theme
             && self.heroes.len() == other.heroes.len()
@@ -188,6 +210,7 @@ impl DraftOverlayData {
 pub struct MinimapOverlayData {
     pub in_match: bool,
     pub ward_spots: Vec<MinimapWardPin>,
+    pub friendly_wards: Vec<MinimapFriendlyWardPin>,
     pub missing_heroes: Vec<MinimapMissingHeroPin>,
     pub enemy_wards: Vec<MinimapEnemyWardPin>,
     pub enemy_strip: Vec<MinimapEnemyStripPin>,
@@ -197,6 +220,7 @@ impl MinimapOverlayData {
     fn visuals_equal(&self, other: &Self) -> bool {
         self.in_match == other.in_match
             && self.ward_spots == other.ward_spots
+            && self.friendly_wards == other.friendly_wards
             && self.missing_heroes.len() == other.missing_heroes.len()
             && self.missing_heroes.iter().zip(other.missing_heroes.iter()).all(|(a, b)| {
                 a.hero_name == b.hero_name
@@ -241,6 +265,7 @@ pub struct OverlayHudSnapshot {
     pub timer2_hot: bool,
     pub status_pill: String,
     pub status_ready: bool,
+    pub status_warning: bool,
     pub kda_label: String,
     pub cs_label: String,
     pub farm_badge: String,
@@ -266,6 +291,7 @@ impl OverlayHudSnapshot {
             && self.timer2_hot == other.timer2_hot
             && self.status_pill == other.status_pill
             && self.status_ready == other.status_ready
+            && self.status_warning == other.status_warning
             && self.kda_label == other.kda_label
             && self.cs_label == other.cs_label
             && self.farm_badge == other.farm_badge
@@ -315,9 +341,49 @@ pub struct CoachBoardData {
     pub farm_badge: String,
     pub farm_severity: TipSeverity,
     pub buyback_summary: String,
+    pub focus_summary: String,
     pub threats: Vec<BoardThreatItem>,
     pub hide_build: bool,
     pub hide_neutral: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct PostGameOverlayData {
+    pub visible: bool,
+    pub match_won: Option<bool>,
+    pub hero_name: String,
+    pub role_label: String,
+    pub grade: String,
+    pub score_total: u8,
+    pub duration_label: String,
+    pub kda_label: String,
+    pub gpm_xpm_label: String,
+    pub cs_label: String,
+    pub hero_icon: Option<Arc<DecodedIcon>>,
+    pub sub_scores: [(String, u8); 4],
+    pub badges: Vec<String>,
+    pub takeaways: [String; 3],
+    pub next_game_focus: String,
+}
+
+impl PostGameOverlayData {
+    fn visuals_equal(&self, other: &Self) -> bool {
+        self.visible == other.visible
+            && self.match_won == other.match_won
+            && self.hero_name == other.hero_name
+            && self.role_label == other.role_label
+            && self.grade == other.grade
+            && self.score_total == other.score_total
+            && self.duration_label == other.duration_label
+            && self.kda_label == other.kda_label
+            && self.gpm_xpm_label == other.gpm_xpm_label
+            && self.cs_label == other.cs_label
+            && self.hero_icon.is_some() == other.hero_icon.is_some()
+            && self.sub_scores == other.sub_scores
+            && self.badges == other.badges
+            && self.takeaways == other.takeaways
+            && self.next_game_focus == other.next_game_focus
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -356,6 +422,7 @@ pub enum HotkeyEvent {
     MenuStartSimMatch,
     MenuToggleBoard,
     DraftToggleFavCard(usize),
+    DismissPostGame,
 }
 
 enum OverlayCmd {
@@ -368,6 +435,7 @@ enum OverlayCmd {
     SetMinimapData(MinimapOverlayData),
     SetMenuData(MenuOverlayData),
     SetDraftData(DraftOverlayData),
+    SetPostGameData(PostGameOverlayData),
     SetMinimapConfig {
         on_left: bool,
         large: bool,
@@ -379,6 +447,7 @@ enum OverlayCmd {
     SetHudEnabled(bool),
     SetAudioMode(AudioMode),
     SetAppearance { scale_mul: f32, opacity: f32 },
+    SetCombatState { enabled: bool, active: bool },
     SetBoardHotkey(OverlayHotkey),
 }
 
@@ -445,6 +514,10 @@ impl OverlayController {
         let _ = self.tx.send(OverlayCmd::SetDraftData(data));
     }
 
+    pub fn update_post_game(&self, data: PostGameOverlayData) {
+        let _ = self.tx.send(OverlayCmd::SetPostGameData(data));
+    }
+
     pub fn set_minimap_config(&self, on_left: bool, large: bool, wards_enabled: bool) {
         let _ = self.tx.send(OverlayCmd::SetMinimapConfig {
             on_left,
@@ -489,6 +562,10 @@ impl OverlayController {
         let _ = self.tx.send(OverlayCmd::SetBoardHotkey(hk));
     }
 
+    pub fn set_combat_state(&self, enabled: bool, active: bool) {
+        let _ = self.tx.send(OverlayCmd::SetCombatState { enabled, active });
+    }
+
     pub fn poll_hotkeys(&self) -> Vec<HotkeyEvent> {
         let mut events = Vec::new();
         while let Ok(ev) = self.hotkey_rx.try_recv() {
@@ -527,7 +604,7 @@ mod win32_overlay {
 
     const LOGICAL_W: f32 = 548.0;
     const BOARD_W: f32 = 940.0;
-    const BOARD_H: f32 = 344.0;
+    const BOARD_H: f32 = 372.0;
     const BUILD_W: f32 = 382.0;
     const DOCK_W: f32 = 42.0;
     const DOCK_H: f32 = 118.0;
@@ -536,9 +613,19 @@ mod win32_overlay {
     const MENU_H_EXPANDED: f32 = 158.0;
     const DRAFT_W: f32 = 584.0;
     const DRAFT_H: f32 = 166.0;
+    const POSTGAME_W: f32 = 576.0;
+    const POSTGAME_H: f32 = 346.0;
     const HOTKEY_ROSHAN_ID: i32 = 1;
     const HOTKEY_BOARD_ID: i32 = 2;
     const DB_AVATAR_PNG: &[u8] = include_bytes!("../../assets/db_avatar.png");
+
+    struct PostGameBridge {
+        hwnd_postgame: isize,
+        scale: f32,
+        close_hovered: bool,
+        dirty: bool,
+        dismissed_clicks: u32,
+    }
 
     #[derive(Clone, Copy)]
     enum DraftClick {
@@ -618,6 +705,13 @@ mod win32_overlay {
             dirty: true,
             clicks: Vec::new(),
         });
+        static POSTGAME_BRIDGE: std::cell::RefCell<PostGameBridge> = std::cell::RefCell::new(PostGameBridge {
+            hwnd_postgame: 0,
+            scale: 1.0,
+            close_hovered: false,
+            dirty: true,
+            dismissed_clicks: 0,
+        });
     }
 
     struct ActiveToast {
@@ -683,6 +777,7 @@ mod win32_overlay {
         let minimap_class: Vec<u16> = "DotaBoosterMinimapWnd\0".encode_utf16().collect();
         let menu_class: Vec<u16> = "DotaBoosterMenuWnd\0".encode_utf16().collect();
         let draft_class: Vec<u16> = "DotaBoosterDraftWnd\0".encode_utf16().collect();
+        let postgame_class: Vec<u16> = "DotaBoosterPostGameWnd\0".encode_utf16().collect();
         let empty_title: Vec<u16> = "\0".encode_utf16().collect();
         let hinstance = unsafe { GetModuleHandleW(null_mut()) };
 
@@ -694,6 +789,7 @@ mod win32_overlay {
             &minimap_class,
             &menu_class,
             &draft_class,
+            &postgame_class,
         ] {
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -838,6 +934,32 @@ mod win32_overlay {
             )
         };
 
+        let hwnd_postgame = unsafe {
+            CreateWindowExW(
+                dock_ex_style,
+                postgame_class.as_ptr(),
+                empty_title.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                POSTGAME_W as i32,
+                POSTGAME_H as i32,
+                null_mut(),
+                null_mut(),
+                hinstance,
+                null_mut(),
+            )
+        };
+
+        POSTGAME_BRIDGE.with(|b| {
+            let mut m = b.borrow_mut();
+            m.hwnd_postgame = hwnd_postgame as isize;
+            m.scale = 1.0;
+            m.close_hovered = false;
+            m.dirty = true;
+            m.dismissed_clicks = 0;
+        });
+
         DOCK_BRIDGE.with(|b| {
             let mut m = b.borrow_mut();
             m.hwnd_dock = hwnd_dock as isize;
@@ -888,6 +1010,12 @@ mod win32_overlay {
         let mut minimap_wards_enabled = true;
         let mut user_scale = 1.0_f32;
         let mut user_opacity = 1.0_f32;
+        let mut combat_fade_enabled = true;
+        let mut combat_active = false;
+        let mut combat_alpha_mul = 1.0_f32;
+        let mut prev_combat_byte = 255_u8;
+        let mut prev_minimap_byte = 255_u8;
+        let mut combat_alpha_last = Instant::now();
         let mut cur_hotkey = OverlayHotkey::AltX;
         let mut hud = OverlayHudSnapshot::default();
         let mut board_data = CoachBoardData::default();
@@ -895,6 +1023,7 @@ mod win32_overlay {
         let mut minimap_data = MinimapOverlayData::default();
         let mut menu_data = MenuOverlayData::default();
         let mut draft_data = DraftOverlayData::default();
+        let mut postgame_data = PostGameOverlayData::default();
         let mut board_visible = false;
         let mut hud_dirty = true;
         let mut board_dirty = false;
@@ -903,6 +1032,7 @@ mod win32_overlay {
         let mut dock_dirty = true;
         let mut menu_dirty = true;
         let mut draft_dirty = true;
+        let mut postgame_dirty = false;
         let mut prev_toast_or_skill = false;
         let mut last_menu_pulse_redraw = Instant::now();
         let mut last_draft_pulse_redraw = Instant::now();
@@ -918,6 +1048,7 @@ mod win32_overlay {
         let mut dock_shown = false;
         let mut menu_shown = false;
         let mut draft_shown = false;
+        let mut postgame_shown = false;
         let mut menu_anim_started = Instant::now();
         let mut menu_last_frame = Instant::now();
         let mut menu_expand_anim = 1.0_f32;
@@ -927,6 +1058,9 @@ mod win32_overlay {
         let mut draft_last_frame = Instant::now();
         let mut draft_hover_anims = [0.0_f32; 10];
         let mut draft_role_flash_at: Option<Instant> = None;
+        let mut postgame_anim_started = Instant::now();
+        let mut postgame_last_frame = Instant::now();
+        let mut postgame_close_hover_anim = 0.0_f32;
         let mut last_toast_topmost = Instant::now();
         let mut last_board_topmost = Instant::now();
         let mut last_build_topmost = Instant::now();
@@ -934,6 +1068,7 @@ mod win32_overlay {
         let mut last_dock_topmost = Instant::now();
         let mut last_menu_topmost = Instant::now();
         let mut last_draft_topmost = Instant::now();
+        let mut last_postgame_topmost = Instant::now();
 
         loop {
             let mut msg: MSG = unsafe { std::mem::zeroed() };
@@ -1014,6 +1149,11 @@ mod win32_overlay {
                         let changed = build_win_data.visible != data.visible
                             || build_win_data.stage_tag != data.stage_tag
                             || build_win_data.role_label != data.role_label
+                            || build_win_data.focus_target != data.focus_target
+                            || build_win_data.focus_reason != data.focus_reason
+                            || build_win_data.focus_avoid != data.focus_avoid
+                            || build_win_data.focus_icon.is_some() != data.focus_icon.is_some()
+                            || build_win_data.buyback_guard_msg != data.buyback_guard_msg
                             || build_win_data.counters.len() != data.counters.len()
                             || build_win_data.counters.iter().zip(data.counters.iter()).any(|(a, b)| {
                                 a.name != b.name
@@ -1073,6 +1213,12 @@ mod win32_overlay {
                             draft_dirty = true;
                         }
                     }
+                    Ok(OverlayCmd::SetPostGameData(data)) => {
+                        if !postgame_data.visuals_equal(&data) {
+                            postgame_data = data;
+                            postgame_dirty = true;
+                        }
+                    }
                     Ok(OverlayCmd::SetMinimapConfig {
                         on_left,
                         large,
@@ -1106,6 +1252,7 @@ mod win32_overlay {
                             dock_dirty = true;
                             menu_dirty = true;
                             draft_dirty = true;
+                            postgame_dirty = true;
                         }
                     }
                     Ok(OverlayCmd::SetPosition(pos)) => {
@@ -1151,6 +1298,10 @@ mod win32_overlay {
                             board_dirty = true;
                             build_dirty = true;
                         }
+                    }
+                    Ok(OverlayCmd::SetCombatState { enabled, active }) => {
+                        combat_fade_enabled = enabled;
+                        combat_active = active;
                     }
                     Ok(OverlayCmd::SetBoardHotkey(hk)) => {
                         if hk != cur_hotkey {
@@ -1283,6 +1434,22 @@ mod win32_overlay {
                 }
             }
 
+            let pg_dismiss_clicks = POSTGAME_BRIDGE.with(|b| {
+                let mut m = b.borrow_mut();
+                if m.dirty {
+                    postgame_dirty = true;
+                    m.dirty = false;
+                }
+                let cnt = m.dismissed_clicks;
+                m.dismissed_clicks = 0;
+                cnt
+            });
+            if pg_dismiss_clicks > 0 {
+                postgame_data.visible = false;
+                postgame_dirty = true;
+                let _ = hk_tx.send(HotkeyEvent::DismissPostGame);
+            }
+
             if let Some(ref active) = active_toast {
                 if active.started_at.elapsed() >= active.toast.duration {
                     active_toast = None;
@@ -1309,7 +1476,37 @@ mod win32_overlay {
 
             let dpi = unsafe { GetDpiForSystem() }.max(96) as f32;
             let scale = (dpi / 96.0).clamp(1.0, 2.5) * user_scale;
-            let win_alpha = (user_opacity * 255.0).round().clamp(40.0, 255.0) as u8;
+            let combat_dt = combat_alpha_last.elapsed().as_secs_f32().clamp(0.0, 0.1);
+            combat_alpha_last = Instant::now();
+            let combat_target = if combat_fade_enabled && combat_active {
+                0.34_f32
+            } else {
+                1.0_f32
+            };
+            let lerp_rate = if combat_target < combat_alpha_mul { 6.5 } else { 2.4 };
+            let step = (combat_dt * lerp_rate).min(1.0);
+            combat_alpha_mul += (combat_target - combat_alpha_mul) * step;
+            if (combat_target - combat_alpha_mul).abs() < 0.005 {
+                combat_alpha_mul = combat_target;
+            }
+            let combat_win_alpha =
+                (user_opacity * combat_alpha_mul * 255.0).round().clamp(34.0, 255.0) as u8;
+            let minimap_win_alpha =
+                ((0.48 + 0.52 * ((combat_alpha_mul - 0.34) / 0.66).clamp(0.0, 1.0)) * 255.0)
+                    .round()
+                    .clamp(120.0, 255.0) as u8;
+            if combat_win_alpha != prev_combat_byte {
+                prev_combat_byte = combat_win_alpha;
+                hud_dirty = true;
+                build_dirty = true;
+                if board_visible {
+                    board_dirty = true;
+                }
+            }
+            if minimap_win_alpha != prev_minimap_byte {
+                prev_minimap_byte = minimap_win_alpha;
+                minimap_dirty = true;
+            }
             DOCK_BRIDGE.with(|b| b.borrow_mut().scale = (dpi / 96.0).clamp(1.0, 2.5));
             MENU_BRIDGE.with(|b| b.borrow_mut().scale = (dpi / 96.0).clamp(1.0, 2.5));
             let vp = target_viewport_rect();
@@ -1341,7 +1538,12 @@ mod win32_overlay {
                 if need_redraw {
                     hud_dirty = false;
                     let width = (LOGICAL_W * scale).round() as i32;
-                    let logical_h = compute_overlay_logical_height(show_hud, show_skill, show_toast);
+                    let toast_tall = show_toast
+                        && active_toast
+                            .as_ref()
+                            .map(|t| t.toast.title.contains('\n'))
+                            .unwrap_or(false);
+                    let logical_h = compute_overlay_logical_height(show_hud, show_skill, show_toast, toast_tall);
                     let height = (logical_h * scale).round() as i32;
                     let mut canvas = Canvas::new(width as usize, height as usize);
                     render_overlay_frame(
@@ -1364,7 +1566,7 @@ mod win32_overlay {
                         &canvas,
                         screen_x,
                         screen_y,
-                        win_alpha,
+                        combat_win_alpha,
                         !toast_shown,
                         need_topmost,
                     );
@@ -1403,7 +1605,7 @@ mod win32_overlay {
                                 &bcanvas,
                                 bx,
                                 by,
-                                win_alpha,
+                                combat_win_alpha,
                                 !board_shown,
                                 need_topmost,
                             );
@@ -1443,10 +1645,13 @@ mod win32_overlay {
                         build_dirty = false;
                         let col_count = build_win_data.items.len().clamp(1, 5);
                         let has_counters = !build_win_data.counters.is_empty();
-                        let (bx, by, bw, bh, bscale) = compute_build_window_layout(
+                        let has_footer = !build_win_data.focus_target.is_empty()
+                            || !build_win_data.buyback_guard_msg.is_empty();
+                        let (bx, by, bw, bh, bscale) = compute_build_window_layout_ext(
                             vp,
                             col_count,
                             has_counters,
+                            has_footer,
                             minimap_on_left,
                             minimap_large,
                             user_scale,
@@ -1464,7 +1669,7 @@ mod win32_overlay {
                             &bcanvas,
                             bx,
                             by,
-                            win_alpha,
+                            combat_win_alpha,
                             !build_shown,
                             need_topmost,
                         );
@@ -1479,7 +1684,9 @@ mod win32_overlay {
             // 4. Transparent Minimap Overlay (Enemy Presence Strip above minimap + Ward Spots + Missing Heroes + Enemy Wards)
             let has_enemy_strip = !minimap_data.enemy_strip.is_empty();
             let has_minimap_markers = minimap_data.in_match
-                && ((minimap_wards_enabled && !minimap_data.ward_spots.is_empty())
+                && ((minimap_wards_enabled
+                    && (!minimap_data.ward_spots.is_empty()
+                        || !minimap_data.friendly_wards.is_empty()))
                     || !minimap_data.missing_heroes.is_empty()
                     || !minimap_data.enemy_wards.is_empty()
                     || has_enemy_strip);
@@ -1522,7 +1729,7 @@ mod win32_overlay {
                             &mcanvas,
                             mx - pad_px,
                             my - pad_px - strip_h,
-                            255,
+                            minimap_win_alpha,
                             !minimap_shown,
                             need_topmost,
                         );
@@ -1862,7 +2069,106 @@ mod win32_overlay {
                 }
             }
 
-            let sleep_ms = if toast_or_skill_active || menu_animating || draft_animating {
+            // 8. Persistent Post-Game Summary Card Window (stays visible after match until closed)
+            let show_postgame = !hwnd_postgame.is_null() && postgame_data.visible;
+            let mut postgame_animating = false;
+            if !hwnd_postgame.is_null() {
+                if !show_postgame {
+                    if postgame_shown {
+                        unsafe { ShowWindow(hwnd_postgame, SW_HIDE) };
+                        postgame_shown = false;
+                    }
+                    postgame_close_hover_anim = 0.0;
+                } else {
+                    let now_pg = Instant::now();
+                    if !postgame_shown {
+                        postgame_anim_started = now_pg;
+                        postgame_last_frame = now_pg;
+                        postgame_dirty = true;
+                    }
+                    let dt = (now_pg - postgame_last_frame).as_secs_f32().clamp(0.001, 0.08);
+                    postgame_last_frame = now_pg;
+
+                    let mut close_hov = POSTGAME_BRIDGE.with(|b| b.borrow().close_hovered);
+                    if postgame_shown && close_hov {
+                        let mut pt = POINT { x: 0, y: 0 };
+                        let mut rc = RECT {
+                            left: 0,
+                            top: 0,
+                            right: 0,
+                            bottom: 0,
+                        };
+                        let inside = unsafe {
+                            GetCursorPos(&mut pt) != 0
+                                && GetWindowRect(hwnd_postgame, &mut rc) != 0
+                                && pt.x >= rc.left
+                                && pt.x < rc.right
+                                && pt.y >= rc.top
+                                && pt.y < rc.bottom
+                        };
+                        if !inside {
+                            close_hov = false;
+                            postgame_dirty = true;
+                            POSTGAME_BRIDGE.with(|b| b.borrow_mut().close_hovered = false);
+                        }
+                    }
+                    let tgt_hov = if close_hov { 1.0 } else { 0.0 };
+                    let prev_h = postgame_close_hover_anim;
+                    postgame_close_hover_anim += (tgt_hov - postgame_close_hover_anim) * (dt * 12.0).min(1.0);
+                    if (tgt_hov - postgame_close_hover_anim).abs() < 0.005 {
+                        postgame_close_hover_anim = tgt_hov;
+                    }
+                    if (postgame_close_hover_anim - prev_h).abs() > 0.001 {
+                        postgame_dirty = true;
+                        postgame_animating = true;
+                    }
+
+                    let anim_secs = postgame_anim_started.elapsed().as_secs_f32();
+                    if anim_secs < 0.30 {
+                        postgame_animating = true;
+                        postgame_dirty = true;
+                    }
+                    let open_ease = ease_out_cubic((anim_secs / 0.26).clamp(0.0, 1.0));
+                    let need_topmost = !postgame_shown || last_postgame_topmost.elapsed() >= Duration::from_secs(2);
+                    if postgame_dirty || need_topmost {
+                        postgame_dirty = false;
+                        let pg_scale = (dpi / 96.0).clamp(1.0, 2.5);
+                        POSTGAME_BRIDGE.with(|b| b.borrow_mut().scale = pg_scale);
+                        let pw = (POSTGAME_W * pg_scale).round() as i32;
+                        let ph = (POSTGAME_H * pg_scale).round() as i32;
+                        let mut pcanvas = Canvas::new(pw as usize, ph as usize);
+                        render_postgame_overlay(
+                            &mut pcanvas,
+                            &fonts,
+                            pg_scale,
+                            &postgame_data,
+                            postgame_close_hover_anim,
+                            db_avatar.as_ref(),
+                            app_theme.colors(),
+                        );
+                        let px = vp.0 + ((vp.2 - pw) / 2);
+                        let slide_y = ((1.0 - open_ease) * (14.0 * pg_scale)).round() as i32;
+                        let py = (vp.1 + ((vp.3 - ph) / 2) + slide_y)
+                            .clamp(vp.1 + 16, (vp.1 + vp.3 - ph - 16).max(vp.1 + 16));
+                        let alpha = (255.0 * open_ease).round().clamp(0.0, 255.0) as u8;
+                        present_layered(
+                            hwnd_postgame,
+                            &pcanvas,
+                            px,
+                            py,
+                            alpha,
+                            !postgame_shown,
+                            need_topmost,
+                        );
+                        postgame_shown = true;
+                        if need_topmost {
+                            last_postgame_topmost = Instant::now();
+                        }
+                    }
+                }
+            }
+
+            let sleep_ms = if toast_or_skill_active || menu_animating || draft_animating || postgame_animating {
                 15
             } else {
                 26
@@ -1891,10 +2197,11 @@ mod win32_overlay {
         let is_dock = DOCK_BRIDGE.with(|b| b.borrow().hwnd_dock == hwnd as isize);
         let is_menu = MENU_BRIDGE.with(|b| b.borrow().hwnd_menu == hwnd as isize);
         let is_draft = DRAFT_BRIDGE.with(|b| b.borrow().hwnd_draft == hwnd as isize);
+        let is_postgame = POSTGAME_BRIDGE.with(|b| b.borrow().hwnd_postgame == hwnd as isize);
 
         match msg {
             WM_NCHITTEST => {
-                if is_dock || is_menu || is_draft {
+                if is_dock || is_menu || is_draft || is_postgame {
                     HTCLIENT
                 } else {
                     HTTRANSPARENT
@@ -1940,6 +2247,19 @@ mod win32_overlay {
                 });
                 0
             }
+            WM_MOUSEMOVE if is_postgame => {
+                let x = (lparam & 0xFFFF) as i16 as f32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as f32;
+                POSTGAME_BRIDGE.with(|b| {
+                    let mut m = b.borrow_mut();
+                    let hov = postgame_close_hit(x, y, m.scale);
+                    if m.close_hovered != hov {
+                        m.close_hovered = hov;
+                        m.dirty = true;
+                    }
+                });
+                0
+            }
             WM_MOUSELEAVE if is_dock => {
                 DOCK_BRIDGE.with(|b| {
                     let mut m = b.borrow_mut();
@@ -1970,7 +2290,17 @@ mod win32_overlay {
                 });
                 0
             }
-            WM_LBUTTONDOWN if is_dock || is_menu || is_draft => 0,
+            WM_MOUSELEAVE if is_postgame => {
+                POSTGAME_BRIDGE.with(|b| {
+                    let mut m = b.borrow_mut();
+                    if m.close_hovered {
+                        m.close_hovered = false;
+                        m.dirty = true;
+                    }
+                });
+                0
+            }
+            WM_LBUTTONDOWN if is_dock || is_menu || is_draft || is_postgame => 0,
             WM_LBUTTONUP if is_dock => {
                 let y = ((lparam >> 16) & 0xFFFF) as i16 as f32;
                 DOCK_BRIDGE.with(|b| {
@@ -2041,6 +2371,18 @@ mod win32_overlay {
                 });
                 0
             }
+            WM_LBUTTONUP if is_postgame => {
+                let x = (lparam & 0xFFFF) as i16 as f32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as f32;
+                POSTGAME_BRIDGE.with(|b| {
+                    let mut m = b.borrow_mut();
+                    if postgame_close_hit(x, y, m.scale) {
+                        m.dismissed_clicks = m.dismissed_clicks.saturating_add(1);
+                        m.dirty = true;
+                    }
+                });
+                0
+            }
             _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
         }
     }
@@ -2065,6 +2407,246 @@ mod win32_overlay {
             }
         }
         -1
+    }
+
+    fn postgame_close_hit(x_px: f32, y_px: f32, scale: f32) -> bool {
+        let lx = x_px / scale.max(0.5);
+        let ly = y_px / scale.max(0.5);
+        (POSTGAME_W - 118.0..=POSTGAME_W - 12.0).contains(&lx) && (12.0..=42.0).contains(&ly)
+    }
+
+    fn render_postgame_overlay(
+        c: &mut Canvas,
+        fonts: &Fonts,
+        scale: f32,
+        data: &PostGameOverlayData,
+        close_hover_anim: f32,
+        db_avatar: Option<&DecodedIcon>,
+        pal: &ThemePalette,
+    ) {
+        let pad = 4.0 * scale;
+        let w = POSTGAME_W * scale - pad * 2.0;
+        let h = POSTGAME_H * scale - pad * 2.0;
+        let (x0, y0) = (pad, pad);
+
+        c.draw_card(
+            x0,
+            y0,
+            w,
+            h,
+            14.0 * scale,
+            c32_rgba(pal.sidebar_bg, 246),
+            c32_rgba(pal.border_accent, 248),
+        );
+
+        let grade_col = match data.grade.as_str() {
+            "S" => c32_rgba(pal.gold, 255),
+            "A" => c32_rgba(pal.green, 255),
+            "B" => [96, 178, 246, 255],
+            _ => c32_rgba(pal.red, 255),
+        };
+        // Top glow accent bar
+        c.fill_rounded_rect(
+            x0 + 22.0 * scale,
+            y0 + 1.0 * scale,
+            w - 44.0 * scale,
+            2.4 * scale,
+            1.2 * scale,
+            grade_col,
+        );
+
+        // Header row: Logo / Hero portrait / Title / Result / Grade / Close button
+        let mut hx = x0 + 14.0 * scale;
+        let hy = y0 + 14.0 * scale;
+        if let Some(av) = db_avatar {
+            c.blit_icon_rounded(hx, hy, 24.0 * scale, 24.0 * scale, 6.0 * scale, av, 0.96);
+            hx += 30.0 * scale;
+        }
+        if let Some(ref hic) = data.hero_icon {
+            c.blit_icon_rounded_styled(hx, hy - 1.0 * scale, 46.0 * scale, 26.0 * scale, 5.5 * scale, hic, 1.0, false);
+            c.stroke_rounded_rect(hx, hy - 1.0 * scale, 46.0 * scale, 26.0 * scale, 5.5 * scale, 1.0 * scale, grade_col);
+            hx += 54.0 * scale;
+        }
+        let header_title = format!("КАРТОЧКА МАТЧА · {}", data.hero_name);
+        c.draw_text_clipped(
+            fonts.bold(),
+            &header_title,
+            hx,
+            hy + 7.5 * scale,
+            13.5 * scale,
+            c32_rgba(pal.text, 255),
+            215.0 * scale,
+        );
+        let role_outcome = match data.match_won {
+            Some(true) => format!("{} · ПОБЕДА · {}", data.role_label, data.duration_label),
+            Some(false) => format!("{} · ПОРАЖЕНИЕ · {}", data.role_label, data.duration_label),
+            None => format!("{} · МАТЧ ЗАВЕРШЁН · {}", data.role_label, data.duration_label),
+        };
+        let sub_col = match data.match_won {
+            Some(true) => c32_rgba(pal.green, 245),
+            Some(false) => c32_rgba(pal.red, 245),
+            None => c32_rgba(pal.muted, 245),
+        };
+        c.draw_text_clipped(
+            fonts.bold(),
+            &role_outcome,
+            hx,
+            hy + 22.0 * scale,
+            10.2 * scale,
+            sub_col,
+            230.0 * scale,
+        );
+
+        // Close button (top right)
+        let close_w = 94.0 * scale;
+        let close_h = 26.0 * scale;
+        let close_x = x0 + w - close_w - 12.0 * scale;
+        let close_y = y0 + 13.0 * scale;
+        let hover_mix = close_hover_anim.clamp(0.0, 1.0);
+        let close_bg = [
+            (48.0 + 120.0 * hover_mix) as u8,
+            (38.0 + 12.0 * hover_mix) as u8,
+            (54.0 + 16.0 * hover_mix) as u8,
+            238,
+        ];
+        c.draw_card(
+            close_x,
+            close_y,
+            close_w,
+            close_h,
+            8.0 * scale,
+            close_bg,
+            c32_rgba(pal.red, (140.0 + 110.0 * hover_mix) as u8),
+        );
+        let close_lbl = "Закрыть ×";
+        let clw = c.measure_text(fonts.bold(), close_lbl, 10.6 * scale);
+        c.draw_text(
+            fonts.bold(),
+            close_lbl,
+            close_x + (close_w - clw) * 0.5,
+            close_y + close_h * 0.5,
+            10.6 * scale,
+            [248, 242, 246, 255],
+        );
+
+        // Stylized Grade pill just left of Close button
+        let rank_w = 68.0 * scale;
+        let rank_x = close_x - rank_w - 8.0 * scale;
+        c.draw_card(
+            rank_x,
+            close_y,
+            rank_w,
+            close_h,
+            8.0 * scale,
+            [grade_col[0] / 5, grade_col[1] / 5, grade_col[2] / 5, 240],
+            grade_col,
+        );
+        let rank_lbl = format!("{} · {}", data.grade, data.score_total);
+        let rlw = c.measure_text(fonts.bold(), &rank_lbl, 11.2 * scale);
+        c.draw_text(
+            fonts.bold(),
+            &rank_lbl,
+            rank_x + (rank_w - rlw) * 0.5,
+            close_y + close_h * 0.5,
+            11.2 * scale,
+            grade_col,
+        );
+
+        // Divider + 4 Compact Stat Cards
+        let stats_y = y0 + 50.0 * scale;
+        let stat_w = (w - 28.0 * scale - 18.0 * scale) / 4.0;
+        let stat_h = 38.0 * scale;
+        let stat_items = [
+            ("КДА", data.kda_label.as_str(), c32_rgba(pal.text, 255)),
+            ("ЭКОНОМИКА", data.gpm_xpm_label.as_str(), c32_rgba(pal.gold, 255)),
+            ("КРИПЫ", data.cs_label.as_str(), [120, 206, 252, 255]),
+            ("ДЛИТЕЛЬНОСТЬ", data.duration_label.as_str(), c32_rgba(pal.muted, 255)),
+        ];
+        for (i, (lbl, val, col)) in stat_items.iter().enumerate() {
+            let sx = x0 + 14.0 * scale + i as f32 * (stat_w + 6.0 * scale);
+            c.draw_card(sx, stats_y, stat_w, stat_h, 7.0 * scale, c32_rgba(pal.card_alt, 232), c32_rgba(pal.border, 190));
+            c.draw_text_clipped(fonts.bold(), lbl, sx + 8.0 * scale, stats_y + 11.0 * scale, 8.2 * scale, c32_rgba(pal.muted, 235), stat_w - 14.0 * scale);
+            c.draw_text_clipped(fonts.bold(), val, sx + 8.0 * scale, stats_y + 26.5 * scale, 11.2 * scale, *col, stat_w - 14.0 * scale);
+        }
+
+        // 4 Sub-score bars in a clean 2x2 grid
+        let bars_y = stats_y + stat_h + 10.0 * scale;
+        let bar_col_w = (w - 28.0 * scale - 10.0 * scale) / 2.0;
+        for (i, (title, val)) in data.sub_scores.iter().enumerate() {
+            let col_idx = i % 2;
+            let row_idx = i / 2;
+            let bx = x0 + 14.0 * scale + col_idx as f32 * (bar_col_w + 10.0 * scale);
+            let by = bars_y + row_idx as f32 * 26.0 * scale;
+            let bar_color = if *val >= 82 {
+                c32_rgba(pal.green, 255)
+            } else if *val >= 65 {
+                c32_rgba(pal.gold, 255)
+            } else {
+                c32_rgba(pal.red, 255)
+            };
+            c.draw_text(fonts.bold(), title, bx, by + 6.0 * scale, 9.8 * scale, c32_rgba(pal.text, 240));
+            let val_str = format!("{val}/100");
+            let vtw = c.measure_text(fonts.bold(), &val_str, 9.6 * scale);
+            c.draw_text(fonts.bold(), &val_str, bx + bar_col_w - vtw, by + 6.0 * scale, 9.6 * scale, bar_color);
+            c.fill_rounded_rect(bx, by + 13.5 * scale, bar_col_w, 5.5 * scale, 2.7 * scale, [40, 38, 52, 245]);
+            let fw = (bar_col_w * (*val as f32 / 100.0)).max(6.0 * scale);
+            c.fill_rounded_rect(bx, by + 13.5 * scale, fw, 5.5 * scale, 2.7 * scale, bar_color);
+        }
+
+        // Achievement badges strip
+        let mut cursor_y = bars_y + 56.0 * scale;
+        if !data.badges.is_empty() {
+            let mut bx = x0 + 14.0 * scale;
+            for badge in data.badges.iter().take(4) {
+                let bw = c.measure_text(fonts.bold(), badge, 9.0 * scale) + 14.0 * scale;
+                if bx + bw > x0 + w - 14.0 * scale {
+                    break;
+                }
+                let is_warn = badge.contains("Риск") || badge.contains("Застой");
+                let bg = if is_warn { [58, 28, 36, 236] } else { [32, 52, 42, 236] };
+                let fg = if is_warn { c32_rgba(pal.red, 255) } else { c32_rgba(pal.green, 255) };
+                c.fill_rounded_rect(bx, cursor_y, bw, 17.0 * scale, 5.0 * scale, bg);
+                c.draw_text(fonts.bold(), badge, bx + 7.0 * scale, cursor_y + 8.5 * scale, 9.0 * scale, fg);
+                bx += bw + 6.0 * scale;
+            }
+            cursor_y += 24.0 * scale;
+        }
+
+        // 3 Actionable takeaways
+        for line in &data.takeaways {
+            c.fill_circle(x0 + 19.0 * scale, cursor_y + 7.0 * scale, 2.3 * scale, grade_col);
+            c.draw_text_clipped(
+                fonts.regular(),
+                line,
+                x0 + 27.0 * scale,
+                cursor_y + 7.0 * scale,
+                11.0 * scale,
+                c32_rgba(pal.text, 245),
+                w - 42.0 * scale,
+            );
+            cursor_y += 18.5 * scale;
+        }
+
+        // Bottom focus callout for next match
+        let focus_y = (y0 + h - 38.0 * scale).max(cursor_y + 4.0 * scale);
+        c.draw_card(
+            x0 + 14.0 * scale,
+            focus_y,
+            w - 28.0 * scale,
+            26.0 * scale,
+            7.0 * scale,
+            [36, 30, 48, 242],
+            c32_rgba(pal.border_accent, 215),
+        );
+        c.draw_text_clipped(
+            fonts.bold(),
+            &data.next_game_focus,
+            x0 + 24.0 * scale,
+            focus_y + 13.0 * scale,
+            10.2 * scale,
+            c32_rgba(pal.gold, 255),
+            w - 48.0 * scale,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2190,7 +2772,7 @@ mod win32_overlay {
             ("МЕТА ТОП-5".to_string(), c32_rgba(pal.gold, 245))
         } else {
             (
-                format!("ПРОТИВ {}", data.enemies_count),
+                format!("ПИК {}% ({})", data.ours_win_pct, data.enemies_count),
                 c32_rgba(pal.green, 245),
             )
         };
@@ -2389,6 +2971,11 @@ mod win32_overlay {
                     data.role.label(),
                     h.name,
                     h.fit_pct
+                )
+            } else if !data.enemy_summary.is_empty() && hovered_id < 10 {
+                format!(
+                    "Против {}: №1 {} ({}%) — {}",
+                    data.enemy_summary, h.name, h.fit_pct, h.reason
                 )
             } else {
                 format!("{} ({}%) — {}", h.name, h.fit_pct, h.reason)
@@ -2933,7 +3520,12 @@ mod win32_overlay {
         }
     }
 
-    fn compute_overlay_logical_height(show_hud: bool, show_skill: bool, show_toast: bool) -> f32 {
+    fn compute_overlay_logical_height(
+        show_hud: bool,
+        show_skill: bool,
+        show_toast: bool,
+        toast_tall: bool,
+    ) -> f32 {
         let mut h = 20.0_f32;
         if show_hud {
             h += 68.0 + 7.0;
@@ -2942,7 +3534,7 @@ mod win32_overlay {
             h += 36.0 + 7.0;
         }
         if show_toast {
-            h += 66.0;
+            h += if toast_tall { 86.0 } else { 66.0 };
         }
         h.max(66.0)
     }
@@ -3276,7 +3868,9 @@ mod win32_overlay {
             let st_x = pad + card_w - st_w - 10.0 * scale;
             let st_y = cursor_y + 8.5 * scale;
             let st_h = 22.0 * scale;
-            let status_col = if h.status_ready {
+            let status_col = if h.status_warning {
+                c32_rgba(pal.gold, 255)
+            } else if h.status_ready {
                 c32_rgba(pal.green, 255)
             } else if h.status_pill.contains("Рошан") {
                 c32_rgba(pal.gold, 255)
@@ -3489,8 +4083,16 @@ mod win32_overlay {
             let alpha = fade_in.min(fade_out);
             let slide_y = (1.0 - ease_out_cubic(fade_in)) * (-8.0 * scale);
 
+            let (headline_txt, sub_txt) = match active.toast.title.split_once('\n') {
+                Some((h, s)) => (h, Some(s)),
+                None => (active.toast.title.as_str(), None),
+            };
             let toast_y = cursor_y + slide_y;
-            let toast_h = 58.0 * scale;
+            let toast_h = if sub_txt.is_some() {
+                78.0 * scale
+            } else {
+                58.0 * scale
+            };
             let cy = toast_y + toast_h * 0.5;
             let a_u8 = (alpha * 255.0).round() as u8;
 
@@ -3577,18 +4179,39 @@ mod win32_overlay {
                 draw_toast_glyph(c, active.toast.severity, badge_cx, cy, scale, accent);
             }
 
-            // Single headline vertically centered opposite the left icon
+            // Headline + optional concise Post-Game subline
             let text_x = pad + 58.0 * scale;
             let max_title_w = (pad + card_w - 18.0 * scale - text_x).max(60.0 * scale);
-            c.draw_text_clipped(
-                fonts.bold(),
-                &active.toast.title,
-                text_x,
-                cy,
-                14.8 * scale,
-                [245, 244, 250, a_u8],
-                max_title_w,
-            );
+            if let Some(sub) = sub_txt {
+                c.draw_text_clipped(
+                    fonts.bold(),
+                    headline_txt,
+                    text_x,
+                    toast_y + 27.0 * scale,
+                    14.2 * scale,
+                    [245, 244, 250, a_u8],
+                    max_title_w,
+                );
+                c.draw_text_clipped(
+                    fonts.regular(),
+                    sub,
+                    text_x,
+                    toast_y + 51.0 * scale,
+                    11.8 * scale,
+                    [206, 204, 220, a_u8],
+                    max_title_w,
+                );
+            } else {
+                c.draw_text_clipped(
+                    fonts.bold(),
+                    headline_txt,
+                    text_x,
+                    cy,
+                    14.8 * scale,
+                    [245, 244, 250, a_u8],
+                    max_title_w,
+                );
+            }
 
             // Lifetime progress bar at bottom
             let frac = (1.0 - elapsed / total).clamp(0.0, 1.0);
@@ -3627,6 +4250,26 @@ mod win32_overlay {
         minimap_large: bool,
         user_scale: f32,
     ) -> (i32, i32, i32, i32, f32) {
+        compute_build_window_layout_ext(
+            vp,
+            col_count,
+            has_counters,
+            false,
+            minimap_on_left,
+            minimap_large,
+            user_scale,
+        )
+    }
+
+    fn compute_build_window_layout_ext(
+        vp: (i32, i32, i32, i32),
+        col_count: usize,
+        has_counters: bool,
+        has_footer: bool,
+        minimap_on_left: bool,
+        minimap_large: bool,
+        user_scale: f32,
+    ) -> (i32, i32, i32, i32, f32) {
         let hud_scale = (vp.3 as f32 / 1080.0).clamp(0.65, 2.2);
         let bscale = hud_scale * user_scale.clamp(0.75, 1.25);
         let cols = col_count.clamp(1, 5);
@@ -3638,7 +4281,9 @@ mod win32_overlay {
             + cols as f32 * tile_w
             + (cols.saturating_sub(1)) as f32 * gap)
             .max(min_w);
-        let logical_bh = 102.0 + if has_counters { 34.0 } else { 0.0 };
+        let logical_bh = 102.0
+            + if has_counters { 34.0 } else { 0.0 }
+            + if has_footer { 24.0 } else { 0.0 };
         let bw = (logical_bw * bscale).round() as i32;
         let bh = (logical_bh * bscale).round() as i32;
 
@@ -3909,6 +4554,53 @@ mod win32_overlay {
                 c.draw_line_thick(ax + 1.5 * scale, ay, ax - 1.6 * scale, ay + 3.0 * scale, 0.9 * scale, [134, 128, 150, 220]);
             }
         }
+
+        // Bottom 3-second glance bar: Buyback Guard OR Teamfight #1 Focus Target
+        let has_focus = !data.focus_target.is_empty();
+        let has_bb_guard = !data.buyback_guard_msg.is_empty();
+        if has_bb_guard || has_focus {
+            let fy = top_y + card_h - 23.0 * scale;
+            let (fbg, fborder, ftxt) = if has_bb_guard {
+                ([56, 28, 32, 236], [230, 172, 78, 225], [250, 212, 112, 255])
+            } else {
+                ([38, 32, 24, 232], [224, 172, 76, 175], [248, 206, 98, 255])
+            };
+            c.fill_rounded_rect(pad + 8.0 * scale, fy, total_w - 16.0 * scale, 18.0 * scale, 5.0 * scale, fbg);
+            c.stroke_rounded_rect(pad + 8.0 * scale, fy, total_w - 16.0 * scale, 18.0 * scale, 5.0 * scale, 0.8 * scale, fborder);
+            let mut fx = pad + 14.0 * scale;
+            let cy_f = fy + 9.0 * scale;
+            if has_bb_guard {
+                c.draw_text_clipped(
+                    fonts.bold(),
+                    &data.buyback_guard_msg,
+                    fx,
+                    cy_f,
+                    9.0 * scale,
+                    ftxt,
+                    total_w - 28.0 * scale,
+                );
+            } else {
+                if let Some(ref fic) = data.focus_icon {
+                    let isz = 14.0 * scale;
+                    c.blit_icon_rounded_styled(fx, cy_f - isz * 0.5, isz, isz, isz * 0.5, fic, 0.98, false);
+                    fx += isz + 5.0 * scale;
+                }
+                let focus_line = if data.focus_avoid.is_empty() {
+                    format!("Фокус №1: {} ({})", data.focus_target, data.focus_reason)
+                } else {
+                    format!("Фокус №1: {} ({}) · Не в {}", data.focus_target, data.focus_reason, data.focus_avoid)
+                };
+                c.draw_text_clipped(
+                    fonts.bold(),
+                    &focus_line,
+                    fx,
+                    cy_f,
+                    8.9 * scale,
+                    ftxt,
+                    pad + total_w - 12.0 * scale - fx,
+                );
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4039,28 +4731,100 @@ mod win32_overlay {
         }
 
         if wards_enabled {
+            for fw in &data.friendly_wards {
+                let cx = pad_x + fw.u.clamp(0.02, 0.98) * map_sz;
+                let cy = pad_y + fw.v.clamp(0.02, 0.98) * map_sz;
+                let r = 7.6 * s;
+                let expiring_soon = fw.exact_timer && fw.remaining_secs <= 45;
+                let base_col = if expiring_soon {
+                    [255, 112, 82, 245]
+                } else if fw.is_sentry {
+                    [72, 178, 255, 242]
+                } else {
+                    [250, 210, 62, 242]
+                };
+                c.stroke_circle(cx, cy, r, 2.7 * s, [10, 12, 18, 175]);
+                c.stroke_circle(cx, cy, r, 1.5 * s, [52, 56, 70, 165]);
+                if fw.exact_timer {
+                    let frac =
+                        (fw.remaining_secs as f32 / fw.total_secs.max(1) as f32).clamp(0.0, 1.0);
+                    c.stroke_arc_ring(cx, cy, r, 1.85 * s, frac, base_col);
+                } else {
+                    c.stroke_circle(
+                        cx,
+                        cy,
+                        r,
+                        1.5 * s,
+                        [base_col[0], base_col[1], base_col[2], 195],
+                    );
+                }
+
+                let lbl = if !fw.exact_timer {
+                    if fw.is_sentry {
+                        "SEN".to_string()
+                    } else {
+                        "OBS".to_string()
+                    }
+                } else if fw.remaining_secs >= 60 {
+                    format!("{}:{:02}", fw.remaining_secs / 60, fw.remaining_secs % 60)
+                } else {
+                    format!("{}с", fw.remaining_secs)
+                };
+                let tw = c.measure_text(fonts.bold(), &lbl, 7.6 * s);
+                let pw = (tw + 6.0 * s).max(19.0 * s);
+                let px = (cx - pw * 0.5).clamp(2.0, c.w as f32 - pw - 2.0);
+                let py = (cy + r + 1.0 * s).min(c.h as f32 - 11.5 * s);
+                c.fill_rounded_rect(px, py, pw, 10.2 * s, 2.8 * s, [12, 14, 20, 224]);
+                c.draw_text_clipped(
+                    fonts.bold(),
+                    &lbl,
+                    px + ((pw - tw).max(2.0) * 0.5),
+                    py + 5.1 * s,
+                    7.6 * s,
+                    base_col,
+                    pw - 2.0,
+                );
+            }
+
             for spot in &data.ward_spots {
                 let cx = pad_x + spot.u.clamp(0.02, 0.98) * map_sz;
                 let cy = pad_y + spot.v.clamp(0.02, 0.98) * map_sz;
-                let (col, glow, tag) = match spot.kind {
+                let (col, glow, kind_tag) = match spot.kind {
                     WardKind::Observer => ([250, 208, 56, 245], [250, 208, 56, 70], "OBS"),
                     WardKind::Sentry => ([64, 168, 255, 245], [64, 168, 255, 70], "SEN"),
                 };
                 c.fill_circle(cx, cy, 11.5 * s, glow);
                 c.fill_circle(cx, cy, 8.2 * s, [14, 16, 22, 215]);
-                c.stroke_circle(cx, cy, 8.2 * s, 2.0 * s, col);
+                c.stroke_circle(cx, cy, 8.2 * s, 2.0 * s, [col[0], col[1], col[2], 72]);
+                let spot_frac = spot
+                    .remaining_secs
+                    .map(|rem| (rem as f32 / 30.0).clamp(0.0, 1.0))
+                    .unwrap_or(1.0);
+                c.stroke_arc_ring(cx, cy, 8.2 * s, 2.2 * s, spot_frac, col);
                 c.draw_line_thick(cx - 4.2 * s, cy, cx, cy - 2.6 * s, 0.9 * s, col);
                 c.draw_line_thick(cx, cy - 2.6 * s, cx + 4.2 * s, cy, 0.9 * s, col);
                 c.draw_line_thick(cx + 4.2 * s, cy, cx, cy + 2.6 * s, 0.9 * s, col);
                 c.draw_line_thick(cx, cy + 2.6 * s, cx - 4.2 * s, cy, 0.9 * s, col);
                 c.fill_circle(cx, cy, 1.7 * s, col);
 
-                let tw = c.measure_text(fonts.bold(), tag, 8.5 * s);
+                let badge_txt = match spot.remaining_secs {
+                    Some(rem) => format!("{kind_tag} · {rem}с"),
+                    None => kind_tag.to_string(),
+                };
+                let tw = c.measure_text(fonts.bold(), &badge_txt, 8.4 * s);
                 let pw = (tw + 8.0 * s).max(24.0 * s);
                 let px = (cx - pw * 0.5).clamp(2.0, c.w as f32 - pw - 2.0);
                 let py = (cy + 9.5 * s).min(c.h as f32 - 13.0 * s);
                 c.fill_rounded_rect(px, py, pw, 11.5 * s, 3.0 * s, [14, 16, 22, 232]);
-                c.draw_text_clipped(fonts.bold(), tag, px + 4.0 * s, py + 5.8 * s, 8.5 * s, col, pw);
+                c.draw_text_clipped(
+                    fonts.bold(),
+                    &badge_txt,
+                    px + ((pw - tw).max(2.0) * 0.5),
+                    py + 5.8 * s,
+                    8.4 * s,
+                    col,
+                    pw - 2.0,
+                );
             }
         }
 
@@ -4075,17 +4839,34 @@ mod win32_overlay {
                 ([242, 72, 92, a], [242, 72, 92, ((75.0 * fade) as u8)])
             };
             c.fill_circle(cx, cy, 12.0 * s, glow);
-            c.fill_circle(cx, cy, 7.5 * s, [24, 12, 16, ((220.0 * fade) as u8)]);
-            c.stroke_circle(cx, cy, 7.5 * s, 1.8 * s, col);
+            c.fill_circle(cx, cy, 7.8 * s, [24, 12, 16, ((220.0 * fade) as u8)]);
+            c.stroke_circle(cx, cy, 7.8 * s, 1.8 * s, [col[0], col[1], col[2], ((68.0 * fade) as u8)]);
+            c.stroke_arc_ring(
+                cx,
+                cy,
+                7.8 * s,
+                2.0 * s,
+                (ew.remaining_secs / 6.0).clamp(0.0, 1.0),
+                col,
+            );
             c.fill_circle(cx, cy, 2.2 * s, col);
 
-            let lbl = "ВАРД";
-            let tw = c.measure_text(fonts.bold(), lbl, 8.4 * s);
-            let pw = (tw + 8.0 * s).max(28.0 * s);
+            let rem_ceil = ew.remaining_secs.ceil().max(1.0) as u32;
+            let lbl = format!("ВАРД · {rem_ceil}с");
+            let tw = c.measure_text(fonts.bold(), &lbl, 8.2 * s);
+            let pw = (tw + 8.0 * s).max(32.0 * s);
             let px = (cx - pw * 0.5).clamp(2.0, c.w as f32 - pw - 2.0);
             let py = (cy - 20.0 * s).max(2.0);
             c.fill_rounded_rect(px, py, pw, 11.5 * s, 3.0 * s, [28, 12, 18, ((235.0 * fade) as u8)]);
-            c.draw_text_clipped(fonts.bold(), lbl, px + 4.0 * s, py + 5.8 * s, 8.4 * s, col, pw);
+            c.draw_text_clipped(
+                fonts.bold(),
+                &lbl,
+                px + ((pw - tw).max(2.0) * 0.5),
+                py + 5.8 * s,
+                8.2 * s,
+                col,
+                pw - 2.0,
+            );
         }
 
         for mh in &data.missing_heroes {
@@ -4548,7 +5329,38 @@ mod win32_overlay {
             col_w - 24.0 * scale,
         );
 
-        y3 += 22.0 * scale;
+        if !data.focus_summary.is_empty() {
+            y3 += 14.0 * scale;
+            c.fill_rounded_rect(
+                c3_x + 12.0 * scale,
+                y3,
+                col_w - 24.0 * scale,
+                20.0 * scale,
+                5.0 * scale,
+                [44, 34, 24, 235],
+            );
+            c.stroke_rounded_rect(
+                c3_x + 12.0 * scale,
+                y3,
+                col_w - 24.0 * scale,
+                20.0 * scale,
+                5.0 * scale,
+                0.9 * scale,
+                [230, 172, 78, 170],
+            );
+            c.draw_text_clipped(
+                fonts.bold(),
+                &data.focus_summary,
+                c3_x + 18.0 * scale,
+                y3 + 10.0 * scale,
+                10.3 * scale,
+                [250, 206, 98, 255],
+                col_w - 36.0 * scale,
+            );
+            y3 += 24.0 * scale;
+        } else {
+            y3 += 22.0 * scale;
+        }
         c.draw_text(
             fonts.bold(),
             "УГРОЗЫ ИХ ПИКА",
@@ -4714,7 +5526,7 @@ mod win32_overlay {
                 }
             }
             "РОШАН" | "АЕГИС" | "ВАРДЫ" => mix_rgb3(pal.accent, tint_rgb(pal.gold), 0.30),
-            "СБОРКА" => mix_rgb3(pal.accent, tint_rgb(pal.green), 0.35),
+            "СБОРКА" | "РАЗБОР" => mix_rgb3(pal.accent, tint_rgb(pal.green), 0.35),
             "ДРАФТ" | "СТАРТ" => tint_rgb(pal.accent_hover),
             _ => match severity {
                 TipSeverity::Warning => mix_rgb3(pal.accent, tint_rgb(pal.red), 0.35),
@@ -5037,6 +5849,61 @@ mod win32_overlay {
                         let cov = (0.5 - d).clamp(0.0, 1.0);
                         let a = (col[3] as f32 * cov).round() as u8;
                         self.blend_pixel(px, py, [col[0], col[1], col[2], a]);
+                    }
+                }
+            }
+        }
+
+        fn stroke_arc_ring(
+            &mut self,
+            cx: f32,
+            cy: f32,
+            r: f32,
+            thickness: f32,
+            frac: f32,
+            col: [u8; 4],
+        ) {
+            let frac = frac.clamp(0.0, 1.0);
+            if frac <= 0.005 {
+                return;
+            }
+            if frac >= 0.995 {
+                self.stroke_circle(cx, cy, r, thickness, col);
+                return;
+            }
+            let sweep = frac * std::f32::consts::TAU;
+            let x0 = ((cx - r - thickness - 1.0).floor() as i32).max(0);
+            let y0 = ((cy - r - thickness - 1.0).floor() as i32).max(0);
+            let x1 = ((cx + r + thickness + 1.0).ceil() as i32).min(self.w as i32 - 1);
+            let y1 = ((cy + r + thickness + 1.0).ceil() as i32).min(self.h as i32 - 1);
+            let half_t = thickness * 0.5;
+            let half_pi = std::f32::consts::FRAC_PI_2;
+            let tau = std::f32::consts::TAU;
+
+            for py in y0..=y1 {
+                let dy = (py as f32 + 0.5) - cy;
+                for px in x0..=x1 {
+                    let dx = (px as f32 + 0.5) - cx;
+                    let dist_r = dx.hypot(dy);
+                    let d = (dist_r - r).abs() - half_t;
+                    if d <= 0.5 {
+                        let mut ang = dy.atan2(dx) + half_pi;
+                        if ang < 0.0 {
+                            ang += tau;
+                        }
+                        let ang_feather = (thickness / dist_r.max(4.0)).clamp(0.03, 0.14);
+                        let arc_cov = if ang <= sweep {
+                            1.0
+                        } else if ang - sweep < ang_feather {
+                            1.0 - (ang - sweep) / ang_feather
+                        } else {
+                            0.0
+                        };
+                        if arc_cov > 0.01 {
+                            let edge_cov = (0.5 - d).clamp(0.0, 1.0);
+                            let a = (col[3] as f32 * edge_cov * arc_cov).round() as u8;
+                            self.blend_pixel(px, py, [col[0], col[1], col[2], a]);
+                        }
                     }
                 }
             }
@@ -5400,6 +6267,7 @@ mod win32_overlay {
                     timer2_hot: false,
                     status_pill: "Выкуп · 210з".to_string(),
                     status_ready: true,
+                    status_warning: false,
                     kda_label: "КДА 3 / 0 / 2".to_string(),
                     cs_label: "Крипы 34/6 · 495 GPM".to_string(),
                     farm_badge: "В норме +2".to_string(),
@@ -5429,6 +6297,8 @@ mod win32_overlay {
                     visible: true,
                     role: Role::Mid,
                     enemies_count: 0,
+                    ours_win_pct: 52,
+                    enemy_summary: String::new(),
                     is_meta_fallback: true,
                     theme,
                     heroes: ["Storm Spirit", "Ember Spirit", "Puck", "Sand King", "Queen of Pain"]
@@ -5462,6 +6332,104 @@ mod win32_overlay {
                 );
                 assert!(dr_canvas.bgra.iter().skip(3).step_by(4).any(|&a| a > 220));
             }
+
+            // Verify friendly live ward lifetime rings + enemy ward arc + 2-line PostGame toast
+            let mm_data = MinimapOverlayData {
+                in_match: true,
+                ward_spots: vec![MinimapWardPin {
+                    kind: WardKind::Observer,
+                    u: 0.45,
+                    v: 0.55,
+                    remaining_secs: Some(18),
+                }],
+                friendly_wards: vec![
+                    MinimapFriendlyWardPin {
+                        u: 0.35,
+                        v: 0.45,
+                        is_sentry: false,
+                        remaining_secs: 245,
+                        total_secs: 360,
+                        exact_timer: true,
+                    },
+                    MinimapFriendlyWardPin {
+                        u: 0.65,
+                        v: 0.60,
+                        is_sentry: true,
+                        remaining_secs: 30,
+                        total_secs: 420,
+                        exact_timer: true,
+                    },
+                ],
+                missing_heroes: Vec::new(),
+                enemy_wards: vec![MinimapEnemyWardPin {
+                    u: 0.52,
+                    v: 0.48,
+                    is_sentry: false,
+                    remaining_secs: 4.5,
+                }],
+                enemy_strip: Vec::new(),
+            };
+            let mut mm_canvas = Canvas::new(268, 268);
+            render_minimap_overlay(&mut mm_canvas, &fonts, 14.0, 14.0, 240.0, true, &mm_data, pal);
+            assert!(mm_canvas.bgra.iter().skip(3).step_by(4).any(|&a| a > 220));
+
+            let pg_toast = ActiveToast {
+                toast: OverlayToast {
+                    category_tag: "РАЗБОР".to_string(),
+                    title: "Разбор Juggernaut · Оценка S · КДА 9/1/12 · 640 GPM\n10:00 крипы: 72 · Отличный контроль золота".to_string(),
+                    severity: TipSeverity::Neutral,
+                    duration: Duration::from_secs(7),
+                    icon: Some(Arc::new(av.clone())),
+                    sound: None,
+                },
+                started_at: Instant::now() - Duration::from_millis(500),
+            };
+            let mut pg_canvas = Canvas::new(LOGICAL_W as usize, 110);
+            render_overlay_frame(
+                &mut pg_canvas,
+                &fonts,
+                Some(&av),
+                1.0,
+                Some(&pg_toast),
+                None,
+                None,
+                0.5,
+                AppTheme::default(),
+            );
+            assert!(pg_canvas.bgra.iter().skip(3).step_by(4).any(|&a| a > 220));
+
+            // Verify dedicated persistent Post-Game Summary Card window + BuildWindow Focus footer
+            let pg_card = PostGameOverlayData {
+                visible: true,
+                match_won: Some(true),
+                hero_name: "Juggernaut".to_string(),
+                role_label: "Керри".to_string(),
+                grade: "S".to_string(),
+                score_total: 92,
+                duration_label: "35:45".to_string(),
+                kda_label: "11 / 2 / 14".to_string(),
+                gpm_xpm_label: "675 / 740".to_string(),
+                cs_label: "268 / 16".to_string(),
+                hero_icon: Some(Arc::new(av.clone())),
+                sub_scores: [
+                    ("Фарм".to_string(), 94),
+                    ("Драки".to_string(), 92),
+                    ("Тайминги".to_string(), 90),
+                    ("Дисциплина".to_string(), 95),
+                ],
+                badges: vec!["Снайпер тайминга".to_string(), "Железный байбэк".to_string()],
+                takeaways: [
+                    "10:00 крипы: 74 · 675 GPM".to_string(),
+                    "Battle Fury на 13:40 — быстрее плана".to_string(),
+                    "Отличная дисциплина выкупа".to_string(),
+                ],
+                next_game_focus: "Цель на след. матч: реализуй Рошана сразу после BKB.".to_string(),
+            };
+            let mut pg_win = Canvas::new(POSTGAME_W as usize, POSTGAME_H as usize);
+            render_postgame_overlay(&mut pg_win, &fonts, 1.0, &pg_card, 0.5, Some(&av), pal);
+            assert!(pg_win.bgra.iter().skip(3).step_by(4).any(|&a| a > 220));
+            assert!(postgame_close_hit(POSTGAME_W - 40.0, 24.0, 1.0));
+            assert!(!postgame_close_hit(40.0, 24.0, 1.0));
         }
     }
 }

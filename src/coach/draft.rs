@@ -154,6 +154,7 @@ pub struct DraftAdvice {
     pub recommendations: Vec<DraftRecommendation>,
     pub strategy_headline: String,
     pub strategy_detail: String,
+    pub ours_win_pct: u8,
 }
 
 pub const HERO_POOL: &[HeroProfile] = &[
@@ -1079,15 +1080,21 @@ fn score_draft_candidates(
     db: Option<&MetaDatabase>,
     prefs: Option<&HeroPoolPrefs>,
 ) -> DraftAdvice {
+    let ally_keys: Vec<String> = allies
+        .iter()
+        .map(|s| normalize_hero_key(s))
+        .filter(|k| !k.is_empty())
+        .collect();
     let enemy_keys: Vec<String> = enemies
         .iter()
         .map(|s| normalize_hero_key(s))
+        .filter(|k| !k.is_empty())
         .collect();
-    let unavailable: Vec<String> = allies
+    let unavailable: Vec<String> = ally_keys
         .iter()
-        .chain(enemies.iter())
-        .chain(banned.iter())
-        .map(|s| normalize_hero_key(s))
+        .chain(enemy_keys.iter())
+        .cloned()
+        .chain(banned.iter().map(|s| normalize_hero_key(s)))
         .collect();
 
     let strict_favs = prefs
@@ -1134,6 +1141,7 @@ fn score_draft_candidates(
 
         let mut good_against = Vec::new();
         let mut bad_against = Vec::new();
+        let mut synergy_note: Option<String> = None;
 
         if let Some(prof) = profile {
             for ek in &enemy_keys {
@@ -1150,6 +1158,13 @@ fn score_draft_candidates(
             let bonus = style_counter_bonus(entry.style, entry.key, &enemy_keys);
             raw_score += bonus.0;
             good_against.extend(bonus.1);
+        }
+
+        // PTS Booster style ally synergy & draft-balance bonus
+        let (syn_pts, syn_lbl) = ally_synergy_and_balance_bonus(entry, &ally_keys, &enemy_keys);
+        raw_score += syn_pts;
+        if let Some(lbl) = syn_lbl {
+            synergy_note = Some(lbl);
         }
 
         let mut extra_notes = Vec::new();
@@ -1184,7 +1199,13 @@ fn score_draft_candidates(
         let fit_pct = score_to_fit_pct(raw_score, is_fav);
 
         let base_reason = if !good_against.is_empty() {
-            format!("Силён против {}", good_against.join(", "))
+            if let Some(ref syn) = synergy_note {
+                format!("Силён против {} · {syn}", good_against.join(", "))
+            } else {
+                format!("Силён против {}", good_against.join(", "))
+            }
+        } else if let Some(ref syn) = synergy_note {
+            syn.clone()
         } else if !bad_against.is_empty() {
             format!("Осторожно: слаб против {}", bad_against.join(", "))
         } else if enemy_keys.is_empty() {
@@ -1258,11 +1279,104 @@ fn score_draft_candidates(
         )
     };
 
+    let ours_win_pct = compute_team_draft_winchance(&ally_keys, &enemy_keys, scored.first(), db);
+
     DraftAdvice {
         recommendations: scored,
         strategy_headline,
         strategy_detail,
+        ours_win_pct,
     }
+}
+
+fn ally_synergy_and_balance_bonus(
+    cand: &super::heroes::CatalogHero,
+    ally_keys: &[String],
+    enemy_keys: &[String],
+) -> (i32, Option<String>) {
+    use super::heroes::BuildStyle;
+    if ally_keys.is_empty() && enemy_keys.is_empty() {
+        return (0, None);
+    }
+    let mut pts = 0_i32;
+    let mut note: Option<String> = None;
+
+    for ak in ally_keys {
+        match (ak.as_str(), cand.key) {
+            ("faceless_void", "invoker" | "skywrath_mage" | "snapfire" | "witch_doctor" | "jakiro" | "lich" | "ancient_apparition")
+            | ("magnataur", "phantom_assassin" | "juggernaut" | "sven" | "troll_warlord")
+            | ("drow_ranger", "vengefulspirit" | "centaur" | "axe" | "mars" | "treant")
+            | ("grimstroke", "doom_bringer" | "lion" | "lich" | "luna" | "necrolyte")
+            | ("legion_commander", "skywrath_mage" | "invoker" | "ancient_apparition" | "oracle") => {
+                pts += 11;
+                if note.is_none() {
+                    note = Some(format!("Связка с {}", pretty_key(ak)));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Check if enemy lineup has slippery mobility requiring instant lockdown
+    let enemy_mobile = enemy_keys.iter().any(|k| {
+        matches!(
+            k.as_str(),
+            "storm_spirit" | "ember_spirit" | "puck" | "antimage" | "weaver" | "slark" | "queenofpain" | "faceless_void"
+        )
+    });
+    if enemy_mobile
+        && matches!(
+            cand.key,
+            "lion" | "shadow_shaman" | "puck" | "axe" | "legion_commander" | "disruptor" | "earthshaker" | "doom_bringer"
+        )
+    {
+        pts += 10;
+        if note.is_none() {
+            note = Some("Нужный контроль против мобильных врагов".to_string());
+        }
+    }
+
+    // Role durability balance: if allies lack frontline, nudge durable tanks/initiators
+    let ally_has_frontline = ally_keys.iter().any(|ak| {
+        super::heroes::find_catalog_hero(ak)
+            .map(|h| matches!(h.style, BuildStyle::OfflaneInitiator | BuildStyle::OfflaneAuraTank))
+            .unwrap_or(false)
+    });
+    if !ally_has_frontline
+        && !ally_keys.is_empty()
+        && matches!(cand.style, BuildStyle::OfflaneInitiator | BuildStyle::OfflaneAuraTank | BuildStyle::MidTempoBottle)
+    {
+        pts += 5;
+    }
+
+    (pts, note)
+}
+
+fn compute_team_draft_winchance(
+    ally_keys: &[String],
+    enemy_keys: &[String],
+    top_rec: Option<&DraftRecommendation>,
+    db: Option<&MetaDatabase>,
+) -> u8 {
+    let mut delta = 0.0_f32;
+    if let Some(d) = db {
+        for ak in ally_keys {
+            if let Some(h) = d.find_hero(ak) {
+                delta += (h.high_wr - 50.0) * 0.45;
+            }
+        }
+        for ek in enemy_keys {
+            if let Some(h) = d.find_hero(ek) {
+                delta -= (h.high_wr - 50.0) * 0.45;
+            }
+        }
+    }
+    if let Some(top) = top_rec {
+        if !enemy_keys.is_empty() {
+            delta += (top.fit_pct as f32 - 76.0) * 0.28;
+        }
+    }
+    (50.0 + delta).round().clamp(40.0, 62.0) as u8
 }
 
 fn catalog_style_tag(h: &super::heroes::CatalogHero) -> &'static str {
@@ -1420,5 +1534,33 @@ mod tests {
             Some(&prefs),
         );
         assert!(padded.recommendations.len() >= 5);
+    }
+
+    #[test]
+    fn team_winchance_and_ally_synergy_score_consistently() {
+        // Without enemy picks, team winchance stays near neutral/baseline and recommendations >= 5
+        let empty = recommend_draft_overlay_picks(Role::Mid, "", &[], &[], &[], None, None);
+        assert!((44..=62).contains(&empty.ours_win_pct));
+
+        // Against illusion/heal/squishy cores, counter picks raise score and appear cleanly
+        let vs_enemies = recommend_draft_overlay_picks(
+            Role::Mid,
+            "npc_dota_hero_leshrac",
+            &[
+                "npc_dota_hero_juggernaut".to_string(),
+                "npc_dota_hero_crystal_maiden".to_string(),
+            ],
+            &[
+                "npc_dota_hero_phantom_lancer".to_string(),
+                "npc_dota_hero_huskar".to_string(),
+                "npc_dota_hero_chen".to_string(),
+            ],
+            &[],
+            None,
+            None,
+        );
+        assert!(vs_enemies.recommendations.len() >= 5);
+        assert!(!vs_enemies.strategy_headline.is_empty());
+        assert!((35..=70).contains(&vs_enemies.ours_win_pct));
     }
 }

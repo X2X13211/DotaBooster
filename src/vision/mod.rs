@@ -226,8 +226,11 @@ pub fn minimap_rect_in_viewport(
 ) -> (i32, i32, i32, i32) {
     let (vp_x, vp_y, vp_w, vp_h) = vp;
     let scale = (vp_h as f32 / 1080.0).max(0.5);
-    let map_sz = ((if minimap_large { 276.0 } else { 240.0 }) * scale).round() as i32;
-    let margin = (13.0 * scale).round() as i32;
+    // Dota 2 Panorama inner playable minimap canvas inside its HUD bezel at 1080p:
+    // Extra Large = 280x280 panel - 12px bezel = 256x256 at margin 12;
+    // Standard    = 244x244 panel - 11px bezel = 222x222 at margin 11.
+    let map_sz = ((if minimap_large { 256.0 } else { 222.0 }) * scale).round() as i32;
+    let margin = ((if minimap_large { 12.0 } else { 11.0 }) * scale).round() as i32;
     let x = if minimap_on_left {
         vp_x + margin
     } else {
@@ -293,6 +296,10 @@ pub struct VisionTracker {
     console_log_path: Option<PathBuf>,
     #[cfg_attr(test, allow(dead_code))]
     console_log_probed: bool,
+    #[cfg_attr(test, allow(dead_code))]
+    console_log_offset: u64,
+    console_roshan_killed: bool,
+    console_aegis_lost: bool,
     strip_slots: [Option<String>; 5],
     strip_locked: [bool; 5],
     hero_tracks: HashMap<String, HeroTrackState>,
@@ -348,6 +355,9 @@ impl Default for VisionTracker {
             last_minimap_rect: (0, 0, 0, 0),
             console_log_path: None,
             console_log_probed: false,
+            console_log_offset: 0,
+            console_roshan_killed: false,
+            console_aegis_lost: false,
             strip_slots: [None, None, None, None, None],
             strip_locked: [false; 5],
             hero_tracks: HashMap::new(),
@@ -373,6 +383,13 @@ impl VisionTracker {
     pub fn set_minimap_options(&mut self, hero_size: f32, simple_colors: bool) {
         self.minimap_hero_size = hero_size.clamp(400.0, 1200.0);
         self.minimap_simple_colors = simple_colors;
+    }
+
+    pub fn take_console_roshan_events(&mut self) -> (bool, bool) {
+        let res = (self.console_roshan_killed, self.console_aegis_lost);
+        self.console_roshan_killed = false;
+        self.console_aegis_lost = false;
+        res
     }
 
     pub fn reset(&mut self) {
@@ -407,6 +424,8 @@ impl VisionTracker {
         self.last_ocr_scan = None;
         self.last_ocr_lines.clear();
         self.last_diag_log = None;
+        self.console_roshan_killed = false;
+        self.console_aegis_lost = false;
         self.last_capture_kind = "None";
         self.last_viewport = (0, 0, 0, 0);
         self.last_minimap_rect = (0, 0, 0, 0);
@@ -601,7 +620,7 @@ impl VisionTracker {
         let mut mm_strong: Vec<(String, u32)> = self
             .minimap_discovered_enemies
             .iter()
-            .filter(|(_, &hits)| hits >= 2)
+            .filter(|(_, &hits)| hits >= 3)
             .map(|(k, &h)| (k.clone(), h))
             .collect();
         mm_strong.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -631,12 +650,9 @@ impl VisionTracker {
             self.assign_strip_slot(&k, None, false, &allies, my_hero_norm);
         }
 
-        // 4. Provisional single-hit detections (shown on panel immediately rather than waiting!)
+        // 4. Provisional scoreboard/target/console detections (never 1-hit minimap hallucinations)
         let mut provisional: Vec<(String, u32)> = Vec::new();
         for (k, &h) in &self.scoreboard_discovered_enemies {
-            provisional.push((k.clone(), h));
-        }
-        for (k, &h) in &self.minimap_discovered_enemies {
             provisional.push((k.clone(), h));
         }
         for (k, &h) in &self.target_discovered_enemies {
@@ -650,10 +666,11 @@ impl VisionTracker {
             self.assign_strip_slot(&k, None, false, &allies, my_hero_norm);
         }
 
-        // 5. Place live minimap-captured unidentified enemy icons into any free static columns.
+        // 5. Place live minimap-captured unidentified enemy icons (seen >= 2 times) into free columns.
         let mut mm_unknown: Vec<(String, u32)> = self
             .unknown_minimap_tracks
             .iter()
+            .filter(|(_, tr)| tr.seen_hits >= 2)
             .map(|(k, tr)| (k.clone(), tr.seen_hits))
             .collect();
         mm_unknown.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -1113,15 +1130,6 @@ impl VisionTracker {
                                 &allied_norm,
                                 meta,
                             );
-                            if let Some(is_rad) = known_side {
-                                self.scan_topbar_teams(
-                                    &top_frame,
-                                    vp.3,
-                                    is_rad,
-                                    &my_hero_norm,
-                                    meta,
-                                );
-                            }
                         }
                     }
                 }
@@ -1210,6 +1218,9 @@ impl VisionTracker {
 
         for (key, uv) in &gsi_spotted_heroes {
             self.mark_hero_seen(key, *uv, now);
+            if let Some(tr) = self.hero_tracks.get_mut(key) {
+                tr.seen_hits = tr.seen_hits.max(2);
+            }
         }
 
         // 2. Clean Direct-Window Screen Capture Recognition (overlay-free via PrintWindow)
@@ -1510,11 +1521,13 @@ impl VisionTracker {
         let mut to_remove = Vec::new();
         for (key, track) in &mut self.hero_tracks {
             let since_seen = now.duration_since(track.last_seen_at);
-            if since_seen >= Duration::from_secs(90) {
+            if since_seen >= Duration::from_secs(90)
+                || (track.seen_hits < 2 && since_seen >= Duration::from_secs(8))
+            {
                 to_remove.push(key.clone());
             } else if st.map.clock_time >= 0
                 && since_seen >= Duration::from_millis(1000)
-                && track.seen_hits >= 1
+                && track.seen_hits >= 2
                 && track.missing_since.is_none()
             {
                 track.missing_since = Some(track.last_seen_at);
@@ -1529,11 +1542,13 @@ impl VisionTracker {
         let mut unk_to_remove = Vec::new();
         for (key, track) in &mut self.unknown_minimap_tracks {
             let since_seen = now.duration_since(track.last_seen_at);
-            if since_seen >= Duration::from_secs(75) {
+            if since_seen >= Duration::from_secs(26)
+                || (track.seen_hits < 2 && since_seen >= Duration::from_secs(6))
+            {
                 unk_to_remove.push(key.clone());
             } else if st.map.clock_time >= 0
                 && since_seen >= Duration::from_millis(1000)
-                && track.seen_hits >= 1
+                && track.seen_hits >= 2
                 && track.missing_since.is_none()
             {
                 track.missing_since = Some(track.last_seen_at);
@@ -2124,45 +2139,52 @@ impl VisionTracker {
 
         let scan_draft_side = |is_radiant_side: bool| -> [Vec<(&'static str, f32)>; 5] {
             let mut out: [Vec<(&'static str, f32)>; 5] = Default::default();
-            let strip_w = (470.0 * s).round() as i32;
-            let strip_h = (66.0 * s).round() as i32;
-            let strip_y = (6.0 * s).round() as i32;
-            let strip_x = if is_radiant_side {
-                cx - (68.0 * s).round() as i32 - strip_w
+            // Modern 16:9 Dota 2 All-Pick header cards span `cx ± 145 .. ± 805` with ~133px stride at 1080p.
+            let raw_w = (720.0 * s).round() as i32;
+            let raw_x = if is_radiant_side {
+                cx - (825.0 * s).round() as i32
             } else {
-                cx + (68.0 * s).round() as i32
+                cx + (105.0 * s).round() as i32
             };
-            let Some(strip) = client_frame.crop(strip_x, strip_y, strip_w, strip_h) else {
+            let clamped_x0 = raw_x.clamp(0, (vp_w - 40).max(0));
+            let clamped_x1 = (raw_x + raw_w).clamp(clamped_x0 + 40, vp_w);
+            let strip_w = clamped_x1 - clamped_x0;
+            let strip_y = (4.0 * s).round() as i32;
+            let strip_h = (58.0 * s).round() as i32;
+            let Some(strip) = client_frame.crop(clamped_x0, strip_y, strip_w, strip_h) else {
                 return out;
             };
 
-            let slot_w = (62.0 * s).round() as i32;
+            let slot_w = (106.0 * s).round() as i32;
             let slot_h = (34.0 * s).round() as i32;
-            let mut chosen_start = if is_radiant_side {
-                strip.w as f32 - (18.0 * s + 5.0 * 78.0 * s)
+            let inner_pad = (if is_radiant_side {
+                (cx - (105.0 * s).round() as i32) - clamped_x0
             } else {
-                18.0 * s
+                strip.w as i32
+            }) as f32;
+            let _ = inner_pad;
+
+            let mut chosen_start = if is_radiant_side {
+                strip.w as f32 - (44.0 * s + slot_w as f32 + 4.0 * 133.0 * s)
+            } else {
+                44.0 * s
             };
-            let mut chosen_stride = 78.0 * s;
-            let mut chosen_y = (12.0 * s).round() as i32;
+            let mut chosen_stride = 133.0 * s;
+            let mut chosen_y = (8.0 * s).round() as i32;
             let mut best_energy = -1.0_f32;
 
-            for &cand_stride in &[64.0 * s, 70.0 * s, 76.0 * s, 82.0 * s, 88.0 * s, 94.0 * s] {
-                let starts = if is_radiant_side {
-                    [
-                        strip.w as f32 - (4.0 * s + 5.0 * cand_stride),
-                        strip.w as f32 - (14.0 * s + 5.0 * cand_stride),
-                        strip.w as f32 - (24.0 * s + 5.0 * cand_stride),
-                        strip.w as f32 - (34.0 * s + 5.0 * cand_stride),
-                    ]
-                } else {
-                    [4.0 * s, 14.0 * s, 24.0 * s, 34.0 * s]
-                };
-                for &cand_start in &starts {
+            for &cand_stride in &[125.0 * s, 129.0 * s, 133.0 * s, 137.0 * s] {
+                let offsets = [34.0 * s, 44.0 * s, 54.0 * s];
+                for &off in &offsets {
+                    let cand_start = if is_radiant_side {
+                        strip.w as f32 - (off + slot_w as f32 + 4.0 * cand_stride)
+                    } else {
+                        off
+                    };
                     for &cand_y in &[
-                        (8.0 * s).round() as i32,
-                        (14.0 * s).round() as i32,
-                        (20.0 * s).round() as i32,
+                        (6.0 * s).round() as i32,
+                        (9.0 * s).round() as i32,
+                        (12.0 * s).round() as i32,
                     ] {
                         let mut energy = 0.0_f32;
                         for si in 0..5 {
@@ -2180,7 +2202,7 @@ impl VisionTracker {
                                     14,
                                 );
                                 let stdev = rgb_patch_std(&patch);
-                                if stdev >= 17.5 {
+                                if stdev >= 32.0 {
                                     energy += stdev;
                                 }
                             }
@@ -2195,18 +2217,55 @@ impl VisionTracker {
                 }
             }
 
-            if best_energy < 17.5 {
+            if best_energy < 32.0 {
                 return out;
             }
 
             for slot_idx in 0..5 {
                 let base_x = (chosen_start + slot_idx as f32 * chosen_stride).round() as i32;
-                let mut slot_hero_scores = [-1.0_f32; ALL_HEROES.len()];
+                let cx_sx = base_x.clamp(0, (strip.w as i32 - slot_w).max(0));
+                let cy_sy = chosen_y.clamp(0, (strip.h as i32 - slot_h).max(0));
+                let center_patch = downsample_subrect_rgb(
+                    &strip.rgba,
+                    strip.w,
+                    strip.h,
+                    cx_sx as usize,
+                    cy_sy as usize,
+                    slot_w as usize,
+                    slot_h as usize,
+                    24,
+                    14,
+                );
+                if rgb_patch_std(&center_patch) < 28.0 {
+                    continue;
+                }
 
-                for shear_mul in [-8.0_f32, -4.0, 0.0, 4.0, 8.0] {
+                // Pass 1: fast coarse top-16 selection across all 183 atlas variants
+                let mut coarse_scores = [-1.0_f32; ALL_HEROES.len()];
+                for tmpl in &templates {
+                    let sc = dual_portrait_score(&center_patch, &tmpl.full)
+                        .max(dual_portrait_score(&center_patch, &tmpl.wide))
+                        .max(dual_portrait_score(&center_patch, &tmpl.tight));
+                    let cur = &mut coarse_scores[tmpl.hero_idx as usize];
+                    if sc > *cur {
+                        *cur = sc;
+                    }
+                }
+                let mut ranked_top: Vec<(u16, f32)> = coarse_scores
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, &sc)| (sc > -0.5).then_some((idx as u16, sc)))
+                    .collect();
+                ranked_top.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                ranked_top.truncate(16);
+                let top_indices: Vec<u16> = ranked_top.into_iter().map(|(i, _)| i).collect();
+
+                // Pass 2: fine alignment + trapezoid slant sweep on top 16 heroes
+                let mut slot_hero_scores = [-1.0_f32; ALL_HEROES.len()];
+                for shear_mul in [-7.0_f32, 0.0, 7.0] {
                     let shear_px = shear_mul * s;
-                    for dy in [-3, 0, 3] {
-                        for dx in [-6, -2, 2, 6] {
+                    for dy in [-2, 1] {
+                        for dx in [-4, 0, 4] {
                             let sx = (base_x + (dx as f32 * s).round() as i32)
                                 .clamp(0, (strip.w as i32 - slot_w).max(0));
                             let sy = (chosen_y + (dy as f32 * s).round() as i32)
@@ -2223,10 +2282,13 @@ impl VisionTracker {
                                 24,
                                 14,
                             );
-                            if rgb_patch_std(&patch) < 17.5 {
+                            if rgb_patch_std(&patch) < 32.0 {
                                 continue;
                             }
                             for tmpl in &templates {
+                                if !top_indices.contains(&tmpl.hero_idx) {
+                                    continue;
+                                }
                                 let sc = dual_portrait_score(&patch, &tmpl.full)
                                     .max(dual_portrait_score(&patch, &tmpl.wide))
                                     .max(dual_portrait_score(&patch, &tmpl.tight));
@@ -2284,12 +2346,12 @@ impl VisionTracker {
             }
         }
         let assigned =
-            Self::assign_unique_ranked_slots(&ten_ranked, &[], 0.62, 0.06, 0.50, 0.11);
+            Self::assign_unique_ranked_slots(&ten_ranked, &[], 0.60, 0.11, 0.72, 0.07);
 
         for slot_idx in 0..5 {
             if let Some((key, best_score, _)) = assigned[5 + slot_idx] {
                 if key != my_hero_norm && !allied_picks.iter().any(|a| a == key) {
-                    let weight = if best_score >= 0.79 { 2.0 } else { 1.1 };
+                    let weight = if best_score >= 0.70 { 1.8 } else { 1.25 };
                     Self::apply_topbar_vote(
                         &mut self.topbar_enemy_votes[slot_idx],
                         &mut self.topbar_slots[slot_idx],
@@ -2299,7 +2361,7 @@ impl VisionTracker {
                 }
             }
             if let Some((key, best_score, _)) = assigned[slot_idx] {
-                let weight = if best_score >= 0.79 { 2.0 } else { 1.1 };
+                let weight = if best_score >= 0.70 { 1.8 } else { 1.25 };
                 Self::apply_topbar_vote(
                     &mut self.topbar_ally_votes[slot_idx],
                     &mut self.topbar_allies[slot_idx],
@@ -2734,9 +2796,9 @@ impl VisionTracker {
 
         if !clusters.is_empty() {
             let scale_muls = [0.70_f32, 0.82, 0.96, 1.12];
-            let only_missing_known = self.strip_locked.iter().filter(|&&l| l).count() >= 5
-                && known_enemies.len() >= 5
-                && !run_full_sweep;
+            let roster_full = known_enemies.len() >= 5;
+            let only_missing_known = roster_full
+                || (self.strip_locked.iter().filter(|&&l| l).count() >= 5 && !run_full_sweep);
             let mut prepared_templates: Vec<(usize, Vec<(&'static str, Arc<PreparedMinimapTmpl>)>)> =
                 Vec::with_capacity(scale_muls.len());
             for scale_mul in scale_muls {
@@ -2860,73 +2922,102 @@ impl VisionTracker {
 
                 let captured =
                     extract_minimap_hero_sprite_scaled(frame, cu, cv, minimap_large, hero_sz_mul);
+                let patch_rich = captured
+                    .as_ref()
+                    .is_some_and(|(_, p)| rgb_patch_std(p) >= 20.0);
 
-                let matched_hero: Option<(String, bool)> = if let Some(key) =
-                    best_key.filter(|_| best_score >= 0.65 && (best_score - second_score) >= 0.03)
-                {
-                    Some((key.to_string(), true))
-                } else if let Some(key) = known_best_key.filter(|_| {
-                    known_best_score >= 0.52 && (known_best_score - known_second_score) >= 0.03
-                }) {
-                    Some((key.to_string(), false))
-                } else if let Some((_, ref patch)) = captured {
-                    // Match captured Arcana/Persona minimap sprite against earlier captured hero patches.
-                    if rgb_patch_std(patch) >= 14.0 {
-                        let mut p_best_key: Option<String> = None;
-                        let mut p_best = 0.0_f32;
-                        let mut p_second = 0.0_f32;
-                        for (hk, k_patch) in &self.hero_icon_patches {
-                            if !known_enemies.iter().any(|k| k == hk)
-                                || tick_spotted_heroes.iter().any(|s| s == hk)
-                            {
-                                continue;
+                let matched_hero: Option<(String, bool, f32)> = if !roster_full && patch_rich {
+                    best_key
+                        .filter(|_| best_score >= 0.72 && (best_score - second_score) >= 0.05)
+                        .map(|key| (key.to_string(), true, best_score))
+                } else {
+                    None
+                }
+                .or_else(|| {
+                    known_best_key
+                        .filter(|_| {
+                            known_best_score >= 0.56
+                                && (known_best_score - known_second_score) >= 0.04
+                        })
+                        .map(|key| (key.to_string(), false, known_best_score))
+                })
+                .or_else(|| {
+                    if let Some((_, ref patch)) = captured {
+                        if rgb_patch_std(patch) >= 18.0 {
+                            let mut p_best_key: Option<String> = None;
+                            let mut p_best = 0.0_f32;
+                            let mut p_second = 0.0_f32;
+                            for (hk, k_patch) in &self.hero_icon_patches {
+                                if !known_enemies.iter().any(|k| k == hk)
+                                    || tick_spotted_heroes.iter().any(|s| s == hk)
+                                {
+                                    continue;
+                                }
+                                let sc = dual_portrait_score(patch, k_patch);
+                                if sc > p_best {
+                                    p_second = p_best;
+                                    p_best = sc;
+                                    p_best_key = Some(hk.clone());
+                                } else if sc > p_second {
+                                    p_second = sc;
+                                }
                             }
-                            let sc = dual_portrait_score(patch, k_patch);
-                            if sc > p_best {
-                                p_second = p_best;
-                                p_best = sc;
-                                p_best_key = Some(hk.clone());
-                            } else if sc > p_second {
-                                p_second = sc;
-                            }
+                            p_best_key
+                                .filter(|_| p_best >= 0.62 && (p_best - p_second) >= 0.04)
+                                .map(|k| (k, false, p_best))
+                        } else {
+                            None
                         }
-                        p_best_key
-                            .filter(|_| p_best >= 0.60 && (p_best - p_second) >= 0.04)
-                            .map(|k| (k, false))
                     } else {
                         None
                     }
-                } else {
-                    None
-                };
+                });
 
-                if let Some((key, allow_new_vote)) = matched_hero {
+                if let Some((key, allow_new_vote, match_score)) = matched_hero {
+                    let already_known = known_enemies.iter().any(|k| k == &key);
+                    let mut confirmed_new = already_known;
                     if allow_new_vote {
-                        let add = if best_score >= 0.76 { 2 } else { 1 };
-                        let c = self
-                            .minimap_discovered_enemies
-                            .entry(key.clone())
-                            .or_insert(0);
-                        *c = c.saturating_add(add);
+                        let add = if best_score >= 0.78 { 2 } else { 1 };
+                        let new_hits = {
+                            let c = self
+                                .minimap_discovered_enemies
+                                .entry(key.clone())
+                                .or_insert(0);
+                            *c = c.saturating_add(add);
+                            *c
+                        };
+                        if new_hits >= 2 {
+                            confirmed_new = true;
+                        }
                     }
-                    self.promote_unknown_track_near((cu, cv), &key);
-                    if let Some((sprite, patch)) = captured {
-                        self.captured_minimap_icons
-                            .insert(key.clone(), Arc::new(sprite));
-                        self.hero_icon_patches.insert(key.clone(), patch);
+                    if confirmed_new
+                        && self.accept_minimap_sighting_with_jump_guard(
+                            &key,
+                            (cu, cv),
+                            match_score,
+                            true,
+                            now,
+                        )
+                    {
+                        self.promote_unknown_track_near((cu, cv), &key);
+                        if let Some((sprite, patch)) = captured {
+                            self.captured_minimap_icons
+                                .insert(key.clone(), Arc::new(sprite));
+                            self.hero_icon_patches.insert(key.clone(), patch);
+                        }
+                        tick_spotted_heroes.push(key);
+                        cluster_spots.push((cu, cv));
+                        continue;
                     }
-                    self.mark_hero_seen(&key, (cu, cv), now);
-                    tick_spotted_heroes.push(key);
-                    cluster_spots.push((cu, cv));
-                    continue;
                 }
 
-                // Fallback when enemy icon uses Arcana/Persona or isn't confident yet:
-                // cut their real hero icon straight off the minimap into our strip + lane missing tracker!
-                if let Some((sprite, patch)) = captured {
-                    if rgb_patch_std(&patch) >= 14.0 {
-                        self.record_unknown_minimap_cluster((cu, cv), sprite, patch, now);
-                        cluster_spots.push((cu, cv));
+                // Fallback when enemy roster is not full yet and cluster shows rich hero portrait texture:
+                if !roster_full {
+                    if let Some((sprite, patch)) = captured {
+                        if rgb_patch_std(&patch) >= 22.0 {
+                            self.record_unknown_minimap_cluster((cu, cv), sprite, patch, now);
+                            cluster_spots.push((cu, cv));
+                        }
                     }
                 }
             }
@@ -3047,6 +3138,26 @@ impl VisionTracker {
                 let c = self.console_discovered_heroes.entry(key).or_insert(0);
                 *c = c.saturating_add(1);
             }
+        }
+        if self.console_log_offset == 0 || self.console_log_offset > len {
+            self.console_log_offset = len;
+        } else if len > self.console_log_offset {
+            let delta_len = (len - self.console_log_offset).min(64 * 1024) as usize;
+            let start = len - delta_len as u64;
+            if f.seek(SeekFrom::Start(start)).is_ok() {
+                let mut dbuf = vec![0u8; delta_len];
+                if f.read_to_end(&mut dbuf).is_ok() {
+                    let delta = String::from_utf8_lossy(&dbuf);
+                    let (rosh, aegis_lost) = extract_combat_log_roshan_events(&delta);
+                    if rosh {
+                        self.console_roshan_killed = true;
+                    }
+                    if aegis_lost {
+                        self.console_aegis_lost = true;
+                    }
+                }
+            }
+            self.console_log_offset = len;
         }
     }
 
@@ -3583,6 +3694,12 @@ impl VisionTracker {
             if secs > 65 {
                 continue;
             }
+            if out
+                .iter()
+                .any(|m| (m.u - track.last_uv.0).hypot(m.v - track.last_uv.1) < 0.05)
+            {
+                continue;
+            }
             let icon = meta
                 .cached_hero_portrait_if_ready(key)
                 .or_else(|| meta.request_hero_icon(key))
@@ -3605,7 +3722,7 @@ impl VisionTracker {
                 continue;
             };
             let secs = now.duration_since(since).as_secs().max(1) as u32;
-            if secs > 65 {
+            if secs > 25 {
                 continue;
             }
             if out
@@ -4641,7 +4758,7 @@ fn find_minimap_enemy_hero_clusters_scaled(
     let h = frame.h;
     let map_scale = w as f32 / 240.0;
     let mul = hero_sz_mul.clamp(0.75, 1.85);
-    let min_span = ((if minimap_large { 11.0 } else { 10.0 }) * map_scale * mul).round() as usize;
+    let min_span = ((if minimap_large { 13.0 } else { 11.5 }) * map_scale * mul).round() as usize;
     let max_span = ((if minimap_large { 42.0 } else { 38.0 }) * map_scale * mul).round() as usize;
     let mut visited = vec![false; w * h];
     let mut out = Vec::new();
@@ -4703,7 +4820,7 @@ fn find_minimap_enemy_hero_clusters_scaled(
 
             let bw = max_x - min_x + 1;
             let bh = max_y - min_y + 1;
-            if count < 22 || bw < min_span || bh < min_span || bw > max_span || bh > max_span {
+            if count < 28 || bw < min_span || bh < min_span || bw > max_span || bh > max_span {
                 continue;
             }
             let u = ((sum_x as f32 / count as f32) + 0.5) / w as f32;
@@ -4753,6 +4870,31 @@ pub fn extract_combat_log_heroes(text: &str) -> Vec<String> {
         }
     }
     out
+}
+
+pub fn extract_combat_log_roshan_events(text: &str) -> (bool, bool) {
+    let mut roshan_killed = false;
+    let mut aegis_lost = false;
+    for line in text.lines() {
+        let l = line.to_ascii_lowercase();
+        if l.contains("precache") || l.contains("model") || l.contains("particle") {
+            continue;
+        }
+        if l.contains("npc_dota_roshan") && (l.contains("killed") || l.contains("kills")) {
+            roshan_killed = true;
+        }
+        if l.contains("aegis")
+            && (l.contains("uses item_aegis")
+                || l.contains("reincarnat")
+                || l.contains("denied")
+                || l.contains("expired")
+                || l.contains("consumed")
+                || l.contains("reclaim"))
+        {
+            aegis_lost = true;
+        }
+    }
+    (roshan_killed, aegis_lost)
 }
 
 fn extract_minimap_hero_sprite_scaled(
@@ -5328,7 +5470,7 @@ mod tests {
 
         // Only 2 provisional heroes known so far (even without loaded icons) -> panel STILL shows all 5 slots!
         tracker.topbar_enemy_votes[2].insert("lion".to_string(), 1.5);
-        tracker.minimap_discovered_enemies.insert("pudge".to_string(), 1);
+        tracker.target_discovered_enemies.insert("pudge".to_string(), 1);
         tracker.sync_static_enemies(&[], "juggernaut", true);
 
         let slots = tracker.minimap_strip_slots(&[], &[], &meta);
@@ -6044,5 +6186,51 @@ mod tests {
         assert!(!lich_snap.is_visible && lich_snap.missing_secs >= 34);
         let axe_snap = snaps.iter().find(|s| s.hero_key == "axe").unwrap();
         assert!(axe_snap.is_dead && !axe_snap.is_visible && axe_snap.missing_secs == 0);
+    }
+
+    #[test]
+    fn rejects_single_hit_minimap_phantom_and_parses_console_roshan() {
+        // 1. Single-hit minimap hallucination (e.g. "lion" over Witch Doctor/spells) must NOT enter enemy strip
+        let mut tracker = VisionTracker::default();
+        tracker.minimap_discovered_enemies.insert("lion".to_string(), 1);
+        tracker.sync_static_enemies(&["nevermore".to_string()], "ember_spirit", true);
+        assert!(
+            !tracker.detected_enemies().contains(&"lion".to_string()),
+            "1-hit minimap hallucination must never enter enemy roster"
+        );
+
+        // Once 3+ consistent hits are observed, it unlocks cleanly
+        tracker.minimap_discovered_enemies.insert("lion".to_string(), 3);
+        tracker.sync_static_enemies(&["nevermore".to_string()], "ember_spirit", true);
+        assert!(tracker.detected_enemies().contains(&"lion".to_string()));
+
+        // 2. Small red creep dot (< 28 red px) must NOT form a hero cluster
+        let mut creep_frame = CapturedRgba {
+            w: 240,
+            h: 240,
+            rgba: vec![20; 240 * 240 * 4],
+        };
+        for a in creep_frame.rgba.chunks_exact_mut(4) {
+            a[3] = 255;
+        }
+        for y in 120..124 {
+            for x in 120..124 {
+                let i = (y * 240 + x) * 4;
+                creep_frame.rgba[i] = 230;
+                creep_frame.rgba[i + 1] = 20;
+                creep_frame.rgba[i + 2] = 20;
+            }
+        }
+        assert!(find_minimap_enemy_hero_clusters(&creep_frame, false, &[]).is_empty());
+
+        // 3. Console combat log Roshan kill & Aegis consumption parser
+        let (k1, l1) = extract_combat_log_roshan_events(
+            "[Combat] npc_dota_hero_sven kills npc_dota_roshan\nModel precache item_aegis\n",
+        );
+        assert!(k1 && !l1);
+        let (k2, l2) = extract_combat_log_roshan_events(
+            "[Combat] npc_dota_hero_sven uses item_aegis\n[Combat] Aegis of the Immortal expired!\n",
+        );
+        assert!(!k2 && l2);
     }
 }

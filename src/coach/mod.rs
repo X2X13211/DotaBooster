@@ -6,8 +6,8 @@ pub mod wards;
 use crate::audio::CueTone;
 use crate::coach::heroes::find_catalog_hero;
 use crate::gsi::types::{
-    format_ability_name, format_hero_name, GsiAbility, GsiHero, GsiItem, GsiMap, GsiPlayer,
-    MatchPhase, NormalizedDraft, NormalizedGameState,
+    format_ability_name, format_hero_name, format_item_name, GsiAbility, GsiHero, GsiItem, GsiMap,
+    GsiPlayer, MatchPhase, NormalizedDraft, NormalizedGameState,
 };
 use crate::meta::normalize_hero_key;
 use crate::vision::TrackedEnemySnapshot;
@@ -236,6 +236,591 @@ pub struct OutgoingAlert {
     pub duration: Duration,
 }
 
+/// Detects active teamfight/combat from GSI hero telemetry with 4-second hysteresis
+/// so the overlay smoothly fades out during fights without flickering.
+#[derive(Debug, Clone, Default)]
+pub struct CombatTracker {
+    last_match_id: String,
+    prev_health: Option<i32>,
+    prev_alive: Option<bool>,
+    prev_ab_cds: HashMap<String, i32>,
+    prev_item_cds: HashMap<String, i32>,
+    hold_until: Option<std::time::Instant>,
+}
+
+impl CombatTracker {
+    pub fn reset(&mut self) {
+        self.prev_health = None;
+        self.prev_alive = None;
+        self.prev_ab_cds.clear();
+        self.prev_item_cds.clear();
+        self.hold_until = None;
+    }
+
+    pub fn update(
+        &mut self,
+        state: Option<&NormalizedGameState>,
+        now: std::time::Instant,
+    ) -> bool {
+        let Some(st) = state else {
+            self.reset();
+            return false;
+        };
+        if !st.map.matchid.is_empty() && st.map.matchid != self.last_match_id {
+            self.last_match_id = st.map.matchid.clone();
+            self.reset();
+        }
+        if st.phase() != MatchPhase::InProgress || !st.hero.alive {
+            self.prev_health = None;
+            self.prev_alive = Some(st.hero.alive);
+            self.prev_ab_cds.clear();
+            self.prev_item_cds.clear();
+            self.hold_until = None;
+            return false;
+        }
+
+        let in_fountain = is_hero_in_own_fountain(st);
+        let just_respawned = self.prev_alive == Some(false) && st.hero.alive;
+        let mut triggered = false;
+
+        if !just_respawned && !in_fountain {
+            if let Some(prev_hp) = self.prev_health {
+                let threshold = (st.hero.max_health.max(100) * 3 / 100).max(28);
+                if prev_hp - st.hero.health >= threshold {
+                    triggered = true;
+                }
+            }
+            if st.hero.stunned
+                || st.hero.silenced
+                || st.hero.hexed
+                || st.hero.disarmed
+                || st.hero.magicimmune
+            {
+                triggered = true;
+            }
+            if st.hero.health_percent > 0 && st.hero.health_percent <= 38 {
+                triggered = true;
+            }
+            for ab in &st.abilities {
+                if ab.name.is_empty() || ab.passive {
+                    continue;
+                }
+                let prev = self.prev_ab_cds.get(&ab.name).copied().unwrap_or(0);
+                if prev == 0 && ab.cooldown >= 2 {
+                    triggered = true;
+                }
+            }
+            for (_, it) in &st.main_items {
+                if it.name.is_empty() {
+                    continue;
+                }
+                let lower = it.name.to_ascii_lowercase();
+                if lower.contains("ward") || lower.contains("tpscroll") {
+                    continue;
+                }
+                let prev = self.prev_item_cds.get(&it.name).copied().unwrap_or(0);
+                if prev == 0 && it.cooldown >= 3 {
+                    triggered = true;
+                }
+            }
+        }
+
+        self.prev_health = Some(st.hero.health);
+        self.prev_alive = Some(st.hero.alive);
+        self.prev_ab_cds.clear();
+        for ab in &st.abilities {
+            if !ab.name.is_empty() {
+                self.prev_ab_cds.insert(ab.name.clone(), ab.cooldown);
+            }
+        }
+        self.prev_item_cds.clear();
+        for (_, it) in &st.main_items {
+            if !it.name.is_empty() {
+                self.prev_item_cds.insert(it.name.clone(), it.cooldown);
+            }
+        }
+
+        if triggered {
+            self.hold_until = Some(now + Duration::from_secs(4));
+        }
+
+        self.hold_until.map(|until| now < until).unwrap_or(false)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PostGameSummary {
+    pub hero_key: String,
+    pub hero_name: String,
+    pub role: Role,
+    pub match_won: Option<bool>,
+    pub grade: &'static str,
+    pub score_total: u8,
+    pub duration_secs: i32,
+    pub kills: i32,
+    pub deaths: i32,
+    pub assists: i32,
+    pub gpm: i32,
+    pub xpm: i32,
+    pub cs: i32,
+    pub denies: i32,
+    pub cs_at_10m: Option<i32>,
+    pub cs_at_20m: Option<i32>,
+    pub cs_10m_target: i32,
+    pub first_major_item: Option<(String, i32, i32)>,
+    pub unspent_gold_secs: i32,
+    pub deaths_no_buyback_late: i32,
+    pub sub_scores: [(&'static str, u8); 4],
+    pub badges: Vec<String>,
+    pub takeaways: [String; 3],
+    pub next_game_focus: String,
+    pub overlay_title: String,
+    pub voice_line: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PostGameTracker {
+    match_id: String,
+    hero_key: String,
+    hero_name: String,
+    player_is_radiant: Option<bool>,
+    win_team: String,
+    role: Role,
+    finalized: bool,
+    peak_clock: i32,
+    kills: i32,
+    deaths: i32,
+    assists: i32,
+    gpm: i32,
+    xpm: i32,
+    cs: i32,
+    denies: i32,
+    cs_at_10m: Option<i32>,
+    cs_at_20m: Option<i32>,
+    first_major_item: Option<(String, i32, i32)>,
+    unspent_gold_acc: f32,
+    deaths_no_buyback_late: i32,
+    prev_alive: Option<bool>,
+}
+
+impl Default for PostGameTracker {
+    fn default() -> Self {
+        Self {
+            match_id: String::new(),
+            hero_key: String::new(),
+            hero_name: String::new(),
+            player_is_radiant: None,
+            win_team: String::new(),
+            role: Role::Carry,
+            finalized: false,
+            peak_clock: 0,
+            kills: 0,
+            deaths: 0,
+            assists: 0,
+            gpm: 0,
+            xpm: 0,
+            cs: 0,
+            denies: 0,
+            cs_at_10m: None,
+            cs_at_20m: None,
+            first_major_item: None,
+            unspent_gold_acc: 0.0,
+            deaths_no_buyback_late: 0,
+            prev_alive: None,
+        }
+    }
+}
+
+impl PostGameTracker {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn update(
+        &mut self,
+        state: Option<&NormalizedGameState>,
+        role: Role,
+        build: Option<&crate::coach::build::LiveBuildPlan>,
+        dt: f32,
+    ) -> Option<PostGameSummary> {
+        let st = state?;
+        let phase = st.phase();
+        let incoming_id = st.map.matchid.as_str();
+
+        if phase != MatchPhase::PostGame {
+            let diff_real_id = !incoming_id.is_empty()
+                && incoming_id != "0"
+                && !self.match_id.is_empty()
+                && self.match_id != "0"
+                && incoming_id != self.match_id;
+            let new_game_started = self.finalized
+                && (matches!(phase, MatchPhase::Drafting | MatchPhase::PreGame)
+                    || (phase == MatchPhase::InProgress
+                        && st.map.clock_time < 30
+                        && self.peak_clock >= 60));
+            if diff_real_id || new_game_started {
+                self.reset();
+            }
+        }
+
+        if !incoming_id.is_empty() && incoming_id != "0" && self.match_id.is_empty() {
+            self.match_id = incoming_id.to_string();
+        }
+
+        if phase == MatchPhase::InProgress {
+            let clock = st.map.clock_time;
+            if !st.hero.name.is_empty() {
+                self.hero_key = crate::meta::normalize_hero_key(&st.hero.name);
+                self.hero_name = format_hero_name(&st.hero.name);
+            }
+            let is_rad = match st.player.team_name.trim().to_ascii_lowercase().as_str() {
+                "radiant" => Some(true),
+                "dire" => Some(false),
+                _ => st.draft.player_team_is_radiant,
+            };
+            if let Some(is_rad) = is_rad {
+                self.player_is_radiant = Some(is_rad);
+            }
+            self.role = role;
+            self.peak_clock = self.peak_clock.max(clock);
+            self.kills = st.player.kills;
+            self.deaths = st.player.deaths;
+            self.assists = st.player.assists;
+            self.gpm = st.player.gpm;
+            self.xpm = st.player.xpm;
+            self.cs = st.player.lasthits;
+            self.denies = st.player.denies;
+
+            if clock >= 600 && self.cs_at_10m.is_none() {
+                self.cs_at_10m = Some(st.player.lasthits);
+            }
+            if clock >= 1200 && self.cs_at_20m.is_none() {
+                self.cs_at_20m = Some(st.player.lasthits);
+            }
+
+            if self.first_major_item.is_none() {
+                if let Some(plan) = build {
+                    if let Some(item) = plan.core_path.iter().find(|it| {
+                        it.owned
+                            && it.cost >= 2100
+                            && !matches!(
+                                it.key.as_str(),
+                                "power_treads"
+                                    | "phase_boots"
+                                    | "arcane_boots"
+                                    | "tranquil_boots"
+                                    | "boots_of_bearing"
+                                    | "guardian_greaves"
+                                    | "travel_boots"
+                                    | "travel_boots_2"
+                            )
+                    }) {
+                        let target_min = item
+                            .target_time_label
+                            .split(|c: char| !c.is_ascii_digit())
+                            .find(|s| !s.is_empty())
+                            .and_then(|s| s.parse::<i32>().ok())
+                            .unwrap_or(18)
+                            .max(10);
+                        self.first_major_item = Some((
+                            item.name.clone(),
+                            clock.max(0),
+                            target_min * 60,
+                        ));
+                    }
+                }
+            }
+
+            if st.hero.alive && clock >= 300 && st.player.gold >= 1100 {
+                self.unspent_gold_acc += dt.clamp(0.0, 1.0);
+            }
+
+            if self.prev_alive == Some(true)
+                && !st.hero.alive
+                && clock >= 1500
+                && st.hero.buyback_cost > 0
+                && st.player.gold < st.hero.buyback_cost
+            {
+                self.deaths_no_buyback_late += 1;
+            }
+            self.prev_alive = Some(st.hero.alive);
+            return None;
+        }
+
+        if phase == MatchPhase::PostGame
+            && !self.finalized
+            && self.peak_clock >= 60
+            && !self.hero_key.is_empty()
+        {
+            self.finalized = true;
+            if !st.map.win_team.is_empty() {
+                self.win_team = st.map.win_team.clone();
+            }
+            if st.player.gpm > 0 {
+                self.gpm = st.player.gpm;
+                self.xpm = st.player.xpm;
+                self.kills = st.player.kills;
+                self.deaths = st.player.deaths;
+                self.assists = st.player.assists;
+                self.cs = st.player.lasthits;
+                self.denies = st.player.denies;
+            }
+            return Some(self.build_summary());
+        }
+
+        None
+    }
+
+    fn build_summary(&self) -> PostGameSummary {
+        let target_10 = self.role.cs_target_at_10m();
+        let mut score: i32 = 74;
+        let farm_score: i32;
+        let timing_score: i32;
+        let discipline_score: i32;
+        let mut badges: Vec<String> = Vec::new();
+
+        let kda_ratio = (self.kills + self.assists) as f32 / (self.deaths.max(1) as f32);
+        let fight_score: i32 = if kda_ratio >= 5.0 {
+            95
+        } else if kda_ratio >= 3.5 {
+            86
+        } else if kda_ratio >= 2.2 {
+            74
+        } else if kda_ratio >= 1.4 {
+            60
+        } else {
+            46
+        };
+
+        let line1 = if !self.role.is_support() {
+            if let Some(cs10) = self.cs_at_10m {
+                let diff = cs10 - target_10;
+                score += (diff / 2).clamp(-14, 14);
+                farm_score = (76 + diff * 2).clamp(32, 98);
+                if diff >= 6 {
+                    badges.push("Топ ластхит 10:00".to_string());
+                }
+                format!(
+                    "10:00 крипы: {cs10} (цель {target_10}) · {} GPM",
+                    self.gpm
+                )
+            } else {
+                let mins = (self.peak_clock.max(60) as f32 / 60.0).max(1.0);
+                let exp = ((target_10 as f32) * (mins / 10.0).min(1.0)).round() as i32;
+                let diff = self.cs - exp;
+                score += (diff / 2).clamp(-12, 12);
+                farm_score = (74 + diff * 2).clamp(32, 98);
+                format!("Крипы: {} (цель ~{exp}) · {} GPM", self.cs, self.gpm)
+            }
+        } else {
+            if kda_ratio >= 4.0 {
+                score += 12;
+                badges.push("Сильный вклад в драки".to_string());
+            } else if kda_ratio >= 2.5 {
+                score += 5;
+            } else if kda_ratio < 1.3 {
+                score -= 8;
+            }
+            farm_score = if self.gpm >= 380 {
+                84
+            } else if self.gpm >= 300 {
+                72
+            } else {
+                56
+            };
+            format!(
+                "Участие в драках: КДА {}/{}/{} · {} GPM",
+                self.kills, self.deaths, self.assists, self.gpm
+            )
+        };
+
+        let line2 = if let Some((ref name, got_clk, tgt_clk)) = self.first_major_item {
+            let delta_min = (tgt_clk - got_clk) / 60;
+            if got_clk <= tgt_clk + 60 {
+                score += 9;
+                timing_score = (88 + delta_min * 4).clamp(78, 98);
+                badges.push("Снайпер тайминга".to_string());
+                if delta_min >= 1 {
+                    format!("{name} на {} — быстрее плана на {delta_min} м", format_clock(got_clk))
+                } else {
+                    format!("{name} на {} — точно по таймингу", format_clock(got_clk))
+                }
+            } else {
+                let late_min = ((got_clk - tgt_clk) / 60).max(1);
+                score -= (late_min * 2).clamp(2, 10);
+                timing_score = (72 - late_min * 5).clamp(36, 70);
+                format!("{name} собран на {} (+{late_min} м к плану)", format_clock(got_clk))
+            }
+        } else if !self.role.is_support() && self.peak_clock >= 900 {
+            score -= 6;
+            timing_score = 52;
+            "Ключевой кор-слот не успел собраться вовремя".to_string()
+        } else {
+            timing_score = fight_score;
+            format!("Добивания: {} крипов / {} денаев", self.cs, self.denies)
+        };
+
+        let idle_secs = self.unspent_gold_acc.round() as i32;
+        let line3 = if self.deaths_no_buyback_late > 0 {
+            score -= (self.deaths_no_buyback_late * 7).clamp(7, 15);
+            discipline_score = (62 - self.deaths_no_buyback_late * 14).clamp(25, 65);
+            badges.push("Риск без байбэка".to_string());
+            format!(
+                "Смертей без байбека после 25:00: {} — береги золото на выкуп",
+                self.deaths_no_buyback_late
+            )
+        } else if idle_secs >= 75 {
+            score -= if idle_secs >= 180 { 12 } else { 6 };
+            discipline_score = if idle_secs >= 180 { 54 } else { 70 };
+            badges.push("Застой золота".to_string());
+            format!(
+                "Держал 1100+ з. без покупки: {}с — быстрее заказывай предметы",
+                idle_secs
+            )
+        } else {
+            score += 5;
+            discipline_score = 92;
+            badges.push("Железный байбэк".to_string());
+            "Отличная дисциплина золота и выкупа в драках".to_string()
+        };
+
+        let grade = if score >= 88 {
+            "S"
+        } else if score >= 74 {
+            "A"
+        } else if score >= 58 {
+            "B"
+        } else {
+            "C"
+        };
+
+        let match_won = match (
+            self.player_is_radiant,
+            self.win_team.trim().to_ascii_lowercase().as_str(),
+        ) {
+            (Some(true), w) if w == "radiant" || w == "good_guys" => Some(true),
+            (Some(false), w) if w == "dire" || w == "bad_guys" => Some(true),
+            (Some(_), w) if !w.is_empty() && w != "none" => Some(false),
+            _ => None,
+        };
+
+        let sub_scores = [
+            ("Фарм", farm_score.clamp(25, 99) as u8),
+            ("Драки", fight_score.clamp(25, 99) as u8),
+            ("Тайминги", timing_score.clamp(25, 99) as u8),
+            ("Дисциплина", discipline_score.clamp(25, 99) as u8),
+        ];
+
+        let min_pillar = sub_scores.iter().min_by_key(|(_, v)| *v).map(|(k, _)| *k);
+        let next_game_focus = match min_pillar {
+            Some("Фарм") if !self.role.is_support() => {
+                "Цель на след. матч: не пропускай первые пачки до 10:00 и подфармливай лес между волнами.".to_string()
+            }
+            Some("Драки") => {
+                "Цель на след. матч: играй вторым темпом вокруг вижена и не отдавай лишние смерти.".to_string()
+            }
+            Some("Тайминги") => {
+                "Цель на след. матч: держи квикбай под ключевой слот и реализуй его сразу после доставки.".to_string()
+            }
+            _ if self.deaths_no_buyback_late > 0 => {
+                "Цель на след. матч: после 25:00 оставляй золотой резерв под Стража выкупа.".to_string()
+            }
+            _ => {
+                "Цель на след. матч: закрепляй темп — выходи в смок сразу после доставки ключевого предмета.".to_string()
+            }
+        };
+
+        let compact_takeaway = format!("{line1} · {line3}");
+        let overlay_title = format!(
+            "Разбор {} · Оценка {grade} · КДА {}/{}/{} · {} GPM\n{compact_takeaway}",
+            self.hero_name, self.kills, self.deaths, self.assists, self.gpm
+        );
+        let voice_line = match grade {
+            "S" => "Матч завершён, отличная оценка Эс! Полная карточка разбора на экране.".to_string(),
+            "A" => "Матч завершён, хорошая оценка А. Карточка разбора на экране.".to_string(),
+            "B" => "Матч завершён, оценка Бэ. Посмотри точки роста на карточке матча.".to_string(),
+            _ => "Матч завершён, оценка Цэ. Разбор за пять секунд открыт на экране.".to_string(),
+        };
+
+        PostGameSummary {
+            hero_key: self.hero_key.clone(),
+            hero_name: self.hero_name.clone(),
+            role: self.role,
+            match_won,
+            grade,
+            score_total: score.clamp(25, 99) as u8,
+            duration_secs: self.peak_clock,
+            kills: self.kills,
+            deaths: self.deaths,
+            assists: self.assists,
+            gpm: self.gpm,
+            xpm: self.xpm,
+            cs: self.cs,
+            denies: self.denies,
+            cs_at_10m: self.cs_at_10m,
+            cs_at_20m: self.cs_at_20m,
+            cs_10m_target: target_10,
+            first_major_item: self.first_major_item.clone(),
+            unspent_gold_secs: idle_secs,
+            deaths_no_buyback_late: self.deaths_no_buyback_late,
+            sub_scores,
+            badges,
+            takeaways: [line1, line2, line3],
+            next_game_focus,
+            overlay_title,
+            voice_line,
+        }
+    }
+}
+
+/// Builds a rich preview Post-Game Card for desktop testing before playing a full match.
+pub fn build_sample_post_game_summary(role: Role, hero_key: &str) -> PostGameSummary {
+    let norm = crate::meta::normalize_hero_key(if hero_key.is_empty() {
+        "juggernaut"
+    } else {
+        hero_key
+    });
+    let name = format_hero_name(&norm);
+    PostGameSummary {
+        hero_key: norm,
+        hero_name: name.clone(),
+        role,
+        match_won: Some(true),
+        grade: "S",
+        score_total: 91,
+        duration_secs: 2145,
+        kills: 11,
+        deaths: 2,
+        assists: 14,
+        gpm: 675,
+        xpm: 740,
+        cs: 268,
+        denies: 16,
+        cs_at_10m: Some(74),
+        cs_at_20m: Some(178),
+        cs_10m_target: role.cs_target_at_10m(),
+        first_major_item: Some(("Battle Fury".to_string(), 820, 900)),
+        unspent_gold_secs: 18,
+        deaths_no_buyback_late: 0,
+        sub_scores: [("Фарм", 94), ("Драки", 92), ("Тайминги", 90), ("Дисциплина", 92)],
+        badges: vec![
+            "Топ ластхит 10:00".to_string(),
+            "Снайпер тайминга".to_string(),
+            "Железный байбэк".to_string(),
+        ],
+        takeaways: [
+            format!("10:00 крипы: 74 (цель {}) · 675 GPM", role.cs_target_at_10m()),
+            "Battle Fury на 13:40 — быстрее плана на 1 м".to_string(),
+            "Отличная дисциплина золота и выкупа в драках".to_string(),
+        ],
+        next_game_focus: format!(
+            "{name}: закрепляй темп — выходи под Рошана сразу после сборки ключевого слота."
+        ),
+        overlay_title: format!("Разбор {name} · Оценка S · КДА 11/2/14 · 675 GPM"),
+        voice_line: "Тестовая карточка разбора матча открыта.".to_string(),
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct NotificationDispatch {
     last_match_id: String,
@@ -244,6 +829,13 @@ pub struct NotificationDispatch {
     press_bkb_warned: bool,
     low_mana_warned: bool,
     last_low_mana_clock: i32,
+    prev_hero_alive: Option<bool>,
+    was_in_fountain: bool,
+    fountain_no_tp_prompted: bool,
+    last_fountain_tp_clock: i32,
+    last_pull_clock: i32,
+    had_ready_buyback: bool,
+    last_buyback_guard_clock: i32,
 }
 
 impl NotificationDispatch {
@@ -253,6 +845,13 @@ impl NotificationDispatch {
         self.press_bkb_warned = false;
         self.low_mana_warned = false;
         self.last_low_mana_clock = 0;
+        self.prev_hero_alive = None;
+        self.was_in_fountain = false;
+        self.fountain_no_tp_prompted = false;
+        self.last_fountain_tp_clock = 0;
+        self.last_pull_clock = 0;
+        self.had_ready_buyback = false;
+        self.last_buyback_guard_clock = 0;
     }
 
     fn try_fire(&mut self, key: &str, cycle: i32) -> bool {
@@ -375,10 +974,13 @@ impl NotificationDispatch {
                         duration: Duration::from_secs(5),
                     });
                 }
-            } else if clock >= 250 && policy.power_runes {
+            } else if (250..2100).contains(&clock) && policy.power_runes {
                 let next_power = next_event_timestamp(clock, 360, 120);
                 let left = next_power - clock;
-                if (14..=22).contains(&left) && self.try_fire("power_soon", next_power) {
+                if next_power < 2100
+                    && (14..=22).contains(&left)
+                    && self.try_fire("power_soon", next_power)
+                {
                     alerts.push(OutgoingAlert {
                         category: AlertCategory::Rune,
                         title: format!("Руна усиления через {}", format_seconds_ru(left)),
@@ -387,7 +989,7 @@ impl NotificationDispatch {
                         tone: CueTone::Timing,
                         duration: Duration::from_secs(5),
                     });
-                } else if clock >= 360
+                } else if (360..2100).contains(&clock)
                     && (clock - 360) % 120 <= 2
                     && self.try_fire("power_spawn", clock - ((clock - 360) % 120))
                 {
@@ -503,12 +1105,14 @@ impl NotificationDispatch {
             }
         }
 
-        // 5. Roshan & Aegis milestones
+        // 5. Roshan & Aegis milestones (8:00–11:00 modern respawn window)
         if prefs.roshan {
             if let Some(killed_at) = roshan.killed_at_clock {
                 let elapsed = clock - killed_at;
-                let max_respawn = (480 - (roshan.kill_count - 1).max(0) * 60).max(300);
-                if (268..=275).contains(&elapsed) && self.try_fire("aegis_30s", killed_at) {
+                if (268..=275).contains(&elapsed)
+                    && !roshan.aegis_consumed
+                    && self.try_fire("aegis_30s", killed_at)
+                {
                     alerts.push(OutgoingAlert {
                         category: AlertCategory::Roshan,
                         title: "Аегис закончится через 30 секунд!".to_string(),
@@ -518,25 +1122,24 @@ impl NotificationDispatch {
                         tone: CueTone::Warning,
                         duration: Duration::from_secs(6),
                     });
-                } else if (300..=304).contains(&elapsed)
+                } else if (480..=485).contains(&elapsed)
                     && self.try_fire("roshan_window_open", killed_at)
                 {
                     alerts.push(OutgoingAlert {
                         category: AlertCategory::Roshan,
-                        title: "Окно Рошана открыто (5–8 мин)".to_string(),
-                        detail: "Аегис исчез, Рошан может появиться в любую минуту — проверь вижн."
+                        title: "Окно Рошана открыто (8–11 мин)".to_string(),
+                        detail: "Рошан может возродиться в любой момент — обновите вижн и соберитесь к логову."
                             .to_string(),
                         severity: TipSeverity::Timing,
                         tone: CueTone::Timing,
                         duration: Duration::from_secs(6),
                     });
-                } else if elapsed >= max_respawn
-                    && elapsed <= max_respawn + 4
+                } else if (660..=665).contains(&elapsed)
                     && self.try_fire("roshan_guaranteed", killed_at)
                 {
                     alerts.push(OutgoingAlert {
                         category: AlertCategory::Roshan,
-                        title: "Рошан гарантированно возродился!".to_string(),
+                        title: "Рошан гарантированно возродился (11 мин)!".to_string(),
                         detail: "Проверь логово смоком и готовь контроль под Рошана.".to_string(),
                         severity: TipSeverity::Warning,
                         tone: CueTone::Timing,
@@ -553,6 +1156,39 @@ impl NotificationDispatch {
                     tone: CueTone::Info,
                     duration: Duration::from_secs(6),
                 });
+            }
+        }
+
+        // 5b. Nightfall vision warning & early Siege/Catapult push windows (5:00 & 10:00)
+        if prefs.hero_alerts && state.phase() == MatchPhase::InProgress {
+            if state.map.daytime && (250..1800).contains(&clock) {
+                let next_night = next_event_timestamp(clock, 300, 600);
+                let left = next_night - clock;
+                if (12..=18).contains(&left) && self.try_fire("nightfall", next_night) {
+                    alerts.push(OutgoingAlert {
+                        category: AlertCategory::Hero,
+                        title: format!("Через {} наступит ночь — держи обзор глубже", format_seconds_ru(left)),
+                        detail: "Ночью радиус обзора падает, а враги быстрее смещаются по линиям."
+                            .to_string(),
+                        severity: TipSeverity::Timing,
+                        tone: CueTone::Info,
+                        duration: Duration::from_secs(5),
+                    });
+                }
+            }
+            if !role.is_support() && matches!(clock, 282..=287 | 582..=587) {
+                let wave_t = if clock < 400 { 300 } else { 600 };
+                if self.try_fire("catapult_wave", wave_t) {
+                    alerts.push(OutgoingAlert {
+                        category: AlertCategory::Hero,
+                        title: "Скоро катапульта — можно давить вышку!".to_string(),
+                        detail: "Осадный крип выходит каждые 5 минут — используй волну для сноса T1."
+                            .to_string(),
+                        severity: TipSeverity::Timing,
+                        tone: CueTone::Info,
+                        duration: Duration::from_secs(5),
+                    });
+                }
             }
         }
 
@@ -626,19 +1262,24 @@ impl NotificationDispatch {
                 }
             }
 
-            // Mana-hungry Carry / Mid warning + Q casts calculation (e.g. Viper Poison Attack)
-            if matches!(role, Role::Carry | Role::Mid) && state.phase() == MatchPhase::InProgress {
-                if !state.hero.alive || state.hero.mana_percent >= 62 {
+            // Holistic mana check across full leveled ability/item combo (plus Q-orb carries)
+            if state.phase() == MatchPhase::InProgress {
+                if !state.hero.alive || state.hero.mana_percent >= 64 {
                     self.low_mana_warned = false;
                 }
                 if state.hero.alive && state.hero.max_mana > 0 && clock >= 45 {
                     if let Some(ms) = evaluate_hero_mana_status(state, role) {
-                        let few_casts = ms.q_casts_left.map(|c| c <= 5).unwrap_or(false);
-                        let low_trigger = ms.mana_hungry
-                            && !ms.has_regen_item
-                            && (state.hero.mana_percent <= 35
-                                || (few_casts && state.hero.mana_percent <= 48));
-                        if low_trigger
+                        let out_of_combo = ms.mana_deficit > 0 && state.hero.mana_percent <= 46;
+                        let few_q = ms.q_casts_left.map(|c| c <= 5).unwrap_or(false)
+                            && state.hero.mana_percent <= 48;
+                        let critical_low = if matches!(role, Role::Carry | Role::Mid) {
+                            ms.mana_hungry
+                                && !ms.has_regen_item
+                                && (out_of_combo || few_q || state.hero.mana_percent <= 32)
+                        } else {
+                            !ms.has_regen_item && ms.mana_deficit > 0 && state.hero.mana_percent <= 24 && clock >= 150
+                        };
+                        if critical_low
                             && !self.low_mana_warned
                             && (self.last_low_mana_clock == 0
                                 || clock - self.last_low_mana_clock >= 90)
@@ -647,28 +1288,40 @@ impl NotificationDispatch {
                             self.last_low_mana_clock = clock;
                             let norm_key = normalize_hero_key(&state.hero.name);
                             let msg = if norm_key == "viper" {
-                                match ms.q_casts_left {
-                                    Some(0) => "Мана на нуле! Первый скилл Вайпера не стреляет — срочно докупи мана-реген!".to_string(),
-                                    Some(c) => format!(
-                                        "Мало маны! Вайпер, на первый скилл осталось {c} {} — докупи мана-реген!",
+                                match (ms.mana_deficit > 0, ms.q_casts_left) {
+                                    (_, Some(0)) => "Мана на нуле! Вайпер без скиллов и Q — срочно докупи мана-реген!".to_string(),
+                                    (true, Some(c)) => format!(
+                                        "Не хватает {} маны на прокаст (Q: {c} {}) — докупи мана-реген!",
+                                        ms.mana_deficit,
                                         plural_shot_ru(c)
                                     ),
-                                    None => "Мана заканчивается — Вайпер, докупи мана-реген!".to_string(),
+                                    (_, Some(c)) => format!(
+                                        "Мало маны! Вайпер, на Q осталось {c} {} — докупи мана-реген!",
+                                        plural_shot_ru(c)
+                                    ),
+                                    _ => "Мана заканчивается — Вайпер, докупи мана-реген!".to_string(),
                                 }
-                            } else if let Some(c) = ms.q_casts_left.filter(|&c| c <= 6) {
+                            } else if ms.mana_deficit > 0 {
                                 format!(
-                                    "Заканчивается мана — на первый скилл осталось {c} {}, докупи мана-реген!",
-                                    plural_cast_ru(c)
+                                    "Не хватает {} маны на полный прокаст (нужно {}) — докупи мана-реген!",
+                                    ms.mana_deficit, ms.full_combo_cost
+                                )
+                            } else if let Some(c) = ms.combos_left.filter(|&c| c <= 1) {
+                                format!(
+                                    "Маны ровно на {c} полный прокаст — возьми Кларити/Манго под драку!"
                                 )
                             } else {
-                                "Герой тратит много маны — докупи кларити или мана-реген!".to_string()
+                                "Мана заканчивается — докупи Кларити или мана-реген под следующий бой!".to_string()
                             };
                             alerts.push(OutgoingAlert {
                                 category: AlertCategory::Hero,
                                 title: msg,
                                 detail: format!(
-                                    "Остаток маны {} / {} ({}%).",
-                                    state.hero.mana, state.hero.max_mana, state.hero.mana_percent
+                                    "Мана {} / {} ({}%), стоимость прокаста ≈ {} маны.",
+                                    state.hero.mana,
+                                    state.hero.max_mana,
+                                    state.hero.mana_percent,
+                                    ms.full_combo_cost
                                 ),
                                 severity: TipSeverity::Warning,
                                 tone: CueTone::Timing,
@@ -697,7 +1350,45 @@ impl NotificationDispatch {
             }
 
             let has_tp = state.tp_scroll.is_some() || state.has_item_containing("travel_boots");
-            if clock >= 180 && !has_tp && self.try_fire("no_tp", clock / 75) {
+            let in_fountain = state.phase() == MatchPhase::InProgress
+                && is_hero_in_own_fountain(state);
+            let just_respawned = self.prev_hero_alive == Some(false) && state.hero.alive;
+            if !state.hero.alive || just_respawned || (!in_fountain && self.was_in_fountain) {
+                self.fountain_no_tp_prompted = false;
+            }
+            self.was_in_fountain = in_fountain;
+            self.prev_hero_alive = Some(state.hero.alive);
+
+            if in_fountain && clock >= 120 {
+                if has_tp {
+                    self.fountain_no_tp_prompted = true;
+                } else if !self.fountain_no_tp_prompted
+                    && (self.last_fountain_tp_clock == 0 || clock - self.last_fountain_tp_clock >= 45)
+                {
+                    self.fountain_no_tp_prompted = true;
+                    self.last_fountain_tp_clock = clock;
+                    // Suppress redundant field TP alert during the same window.
+                    self.fired_cycles.insert("no_tp".to_string(), clock / 150);
+                    alerts.push(OutgoingAlert {
+                        category: AlertCategory::Hero,
+                        title: "Ты на базе без свитка ТП — купи перед выходом!".to_string(),
+                        detail: if clock >= 600 {
+                            "Мидгейм — без Town Portal Scroll не успеешь в драку или на защиту вышки."
+                        } else {
+                            "Купи Town Portal Scroll на фонтане, пока не ушёл с базы."
+                        }
+                        .to_string(),
+                        severity: TipSeverity::Warning,
+                        tone: CueTone::Warning,
+                        duration: Duration::from_secs(6),
+                    });
+                }
+            } else if state.hero.alive
+                && !in_fountain
+                && clock >= 240
+                && !has_tp
+                && self.try_fire("no_tp", clock / 150)
+            {
                 alerts.push(OutgoingAlert {
                     category: AlertCategory::Hero,
                     title: "Нет свитка телепорта!".to_string(),
@@ -708,15 +1399,145 @@ impl NotificationDispatch {
                     duration: Duration::from_secs(5),
                 });
             }
+
+            // Buyback Guard: protect late-game buyback threshold from impulsive spending
+            let bb = evaluate_buyback(state);
+            if state.phase() == MatchPhase::InProgress && state.hero.alive && bb.cost > 0 {
+                let guard_cd_ok = self.last_buyback_guard_clock == 0
+                    || clock - self.last_buyback_guard_clock >= 120;
+                if self.had_ready_buyback
+                    && !bb.ready
+                    && bb.cooldown == 0
+                    && clock >= 1200
+                    && bb.gold_needed > 0
+                    && bb.gold_needed <= 550
+                    && guard_cd_ok
+                {
+                    self.last_buyback_guard_clock = clock;
+                    alerts.push(OutgoingAlert {
+                        category: AlertCategory::Hero,
+                        title: format!(
+                            "Страж выкупа: ты спустил байбэк (-{} з.)!",
+                            bb.gold_needed
+                        ),
+                        detail: format!(
+                            "Цена выкупа {} з. — добери золото и не покупай компоненты перед дракой.",
+                            bb.cost
+                        ),
+                        severity: TipSeverity::Warning,
+                        tone: CueTone::Warning,
+                        duration: Duration::from_secs(6),
+                    });
+                } else if bb.risk_spending && clock >= 1320 && guard_cd_ok {
+                    self.last_buyback_guard_clock = clock;
+                    alerts.push(OutgoingAlert {
+                        category: AlertCategory::Hero,
+                        title: format!(
+                            "Страж выкупа: запас всего {} з.",
+                            bb.reserve_after_buyback
+                        ),
+                        detail: format!(
+                            "Не трать на мелкие слоты — любая покупка закроет выкуп ({} з.).",
+                            bb.cost
+                        ),
+                        severity: TipSeverity::Warning,
+                        tone: CueTone::Timing,
+                        duration: Duration::from_secs(6),
+                    });
+                } else if bb.almost_ready && clock >= 1500 && guard_cd_ok {
+                    self.last_buyback_guard_clock = clock;
+                    alerts.push(OutgoingAlert {
+                        category: AlertCategory::Hero,
+                        title: format!("До выкупа не хватает {} з.", bb.gold_needed),
+                        detail: format!(
+                            "Страж выкупа: не скупай компоненты, нужно {} з. перед заходом на ХГ/Рошана.",
+                            bb.cost
+                        ),
+                        severity: TipSeverity::Warning,
+                        tone: CueTone::Timing,
+                        duration: Duration::from_secs(5),
+                    });
+                }
+            }
+            self.had_ready_buyback = bb.ready && bb.cooldown == 0 && state.hero.alive;
         }
 
         alerts
     }
 
-    /// Evaluates vision-driven tactical voice alerts:
+    /// Evaluates one-shot matchup/itemization alerts driven by detected 5v5 enemies:
+    /// neutral tier upgrades + enchantments and first midgame 3-second teamfight focus callout.
+    pub fn collect_match_context_alerts(
+        &mut self,
+        state: &NormalizedGameState,
+        role: Role,
+        enemies: &[String],
+        focus: Option<&crate::coach::build::FocusPriorityAdvice>,
+        prefs: &AlertPrefs,
+    ) -> Vec<OutgoingAlert> {
+        let mut out = Vec::new();
+        if !prefs.hero_alerts || state.phase() != MatchPhase::InProgress {
+            return out;
+        }
+        let clock = state.map.clock_time;
+        if clock < 0 || state.hero.name.is_empty() {
+            return out;
+        }
+
+        let neutral = evaluate_neutral_advisor(state, role, enemies);
+        if neutral.tier >= 2 && neutral.upgrade_due && clock >= 905 {
+            if self.try_fire("neutral_tier_up", neutral.tier as i32) {
+                let top_art = neutral
+                    .top_artifacts
+                    .first()
+                    .copied()
+                    .unwrap_or("нейтралку");
+                out.push(OutgoingAlert {
+                    category: AlertCategory::Hero,
+                    title: format!(
+                        "Открыт тир {} нейтралок: бери {top_art} + {}",
+                        neutral.tier, neutral.enchant_label
+                    ),
+                    detail: format!("{} — {}.", neutral.archetype, neutral.enchant_reason),
+                    severity: TipSeverity::Timing,
+                    tone: CueTone::Info,
+                    duration: Duration::from_secs(6),
+                });
+            }
+        }
+
+        if let Some(fp) = focus {
+            if clock >= 600 && !fp.primary.is_empty() && enemies.len() >= 3 {
+                if self.try_fire("midgame_focus_callout", 1) {
+                    let target = &fp.primary[0];
+                    let avoid_sfx = fp
+                        .avoid
+                        .first()
+                        .map(|a| format!(" (не лезь в {})", a.hero_name))
+                        .unwrap_or_default();
+                    out.push(OutgoingAlert {
+                        category: AlertCategory::Hero,
+                        title: format!(
+                            "Фокус в драке №1: {} — {}{avoid_sfx}",
+                            target.hero_name, target.reason
+                        ),
+                        detail: fp.summary.clone(),
+                        severity: TipSeverity::Timing,
+                        tone: CueTone::Info,
+                        duration: Duration::from_secs(6),
+                    });
+                }
+            }
+        }
+
+        out
+    }
+
+    /// Evaluates vision-driven & lane-equilibrium tactical alerts:
     /// 1) Mid warning at 5:00-6:00 when enemy support is MIA > 30s
     /// 2) Enemy support spotted inside our Triangle or Main Jungle (possible ward)
     /// 3) Support smoke-gank callout when 3+ enemies show on one lane and an enemy core is exposed
+    /// 4) Support pull timings (:15 and :45) when lane equilibrium is pushed away from our tower
     pub fn collect_tactical_vision_alerts(
         &mut self,
         state: &NormalizedGameState,
@@ -726,14 +1547,54 @@ impl NotificationDispatch {
         cluster_uvs: &[(Option<String>, f32, f32)],
     ) -> Vec<OutgoingAlert> {
         let mut alerts = Vec::new();
-        if !prefs.hero_alerts
-            || state.phase() != MatchPhase::InProgress
+        if state.phase() != MatchPhase::InProgress
             || !state.hero.alive
             || state.hero.name.is_empty()
         {
             return alerts;
         }
         let clock = state.map.clock_time;
+
+        // 4. Support Lane Pull Timings (:17 & :47) right as lane creeps pass T2->T1 (after 1:45, never collides with :53 stacks)
+        if prefs.stacks && role.is_support() && (105..=660).contains(&clock) {
+            let sec = clock % 60;
+            let pull_window = if (13..=16).contains(&sec) {
+                Some(":17")
+            } else if (43..=46).contains(&sec) {
+                Some(":47")
+            } else {
+                None
+            };
+            if let Some(window) = pull_window {
+                let enough_gap =
+                    self.last_pull_clock == 0 || clock - self.last_pull_clock >= 75;
+                if enough_gap {
+                    if let Some((camp_name, detail)) =
+                        evaluate_support_pull_equilibrium(state, role, tracked_enemies)
+                    {
+                        if self.try_fire("lane_pull", clock / 30) {
+                            self.last_pull_clock = clock;
+                            if window == ":47" {
+                                // Do not stack a competing :53 stack alert on the same wave when a pull is needed
+                                self.fired_cycles.insert("stack_window".to_string(), clock / 60);
+                            }
+                            alerts.push(OutgoingAlert {
+                                category: AlertCategory::Stack,
+                                title: format!("Отвод на {window} — тяни {camp_name}"),
+                                detail: detail.to_string(),
+                                severity: TipSeverity::Timing,
+                                tone: CueTone::Timing,
+                                duration: Duration::from_secs(5),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        if !prefs.hero_alerts {
+            return alerts;
+        }
 
         // 1. Mid role BEFORE 6:00 (strictly clock < 360): enemy missing >= 30s on Enemy Strip Panel -> warn about mid rune gank.
         // Never fires at or after 6:00 (`clock >= 360`).
@@ -787,7 +1648,8 @@ impl NotificationDispatch {
         }
 
         // 2. Enemy support entered our Triangle ("тройка") or Main Jungle ("лес") -> possible ward
-        if clock >= 75 {
+        // Strictly active before 35:00 (`clock < 2100`), when macro warding stops being early/mid sneaky scouting.
+        if (75..2100).contains(&clock) {
             let team_is_radiant = if state.player.team_name.eq_ignore_ascii_case("radiant") {
                 true
             } else if state.player.team_name.eq_ignore_ascii_case("dire") {
@@ -819,7 +1681,27 @@ impl NotificationDispatch {
         }
 
         // 3. Support Smoke-Gank timing: ONLY when 3–4 enemies are grouped on a single lane
-        // AND the enemy Mid or Carry is completely isolated on another lane (NEVER fire during standard 2-1-2!).
+        // 3b. Late-midgame 4+ enemy MIA smoke danger alert (clock >= 12:00)
+        if role.is_support() || clock >= 720 {
+            let dead_count = tracked_enemies.iter().filter(|e| !e.hero_key.starts_with("__mm_") && e.is_dead).count();
+            let mia_12s: Vec<&TrackedEnemySnapshot> = tracked_enemies
+                .iter()
+                .filter(|e| !e.hero_key.starts_with("__mm_") && !e.is_dead && !e.is_visible && e.missing_secs >= 12)
+                .collect();
+            let named_total = tracked_enemies.iter().filter(|e| !e.hero_key.starts_with("__mm_")).count();
+            if named_total >= 5 && dead_count == 0 && mia_12s.len() >= 4 && !is_hero_in_own_fountain(state) {
+                if self.try_fire("all_mia_smoke", clock / 90) {
+                    alerts.push(OutgoingAlert {
+                        category: AlertCategory::Hero,
+                        title: "Осторожно: враги пропали с карты — возможен смок-ганг!".to_string(),
+                        detail: "Четверо или пятеро врагов не видны на линиях — отступи от одиночного фарма.".to_string(),
+                        severity: TipSeverity::Warning,
+                        tone: CueTone::Warning,
+                        duration: Duration::from_secs(6),
+                    });
+                }
+            }
+        }
         if role.is_support() && clock >= 240 && !cluster_uvs.is_empty() {
             let mut top_pts = Vec::new();
             let mut mid_pts = Vec::new();
@@ -902,9 +1784,133 @@ impl NotificationDispatch {
     }
 }
 
+fn state_team_is_radiant(state: &NormalizedGameState) -> bool {
+    if state.player.team_name.eq_ignore_ascii_case("radiant") {
+        true
+    } else if state.player.team_name.eq_ignore_ascii_case("dire") {
+        false
+    } else {
+        state.hero.xpos <= 0 || state.hero.ypos <= 0
+    }
+}
+
+fn is_hero_in_own_fountain(state: &NormalizedGameState) -> bool {
+    if !state.hero.alive || (state.hero.xpos == 0 && state.hero.ypos == 0) {
+        return false;
+    }
+    let radiant = if state.player.team_name.eq_ignore_ascii_case("radiant") {
+        true
+    } else if state.player.team_name.eq_ignore_ascii_case("dire") {
+        false
+    } else if state.hero.xpos <= -5500 && state.hero.ypos <= -5500 {
+        return true;
+    } else if state.hero.xpos >= 5500 && state.hero.ypos >= 5500 {
+        return true;
+    } else {
+        return false;
+    };
+    if radiant {
+        state.hero.xpos <= -5500 && state.hero.ypos <= -5500
+    } else {
+        state.hero.xpos >= 5500 && state.hero.ypos >= 5500
+    }
+}
+
+/// Evaluates whether a support's lane is pushed enough to justify pulling at :15 or :45.
+/// All coordinates are normalized into the Radiant frame `(lu, lv)` via `mirror(u, v) = (1-u, 1-v)` for Dire.
+fn evaluate_support_pull_equilibrium(
+    state: &NormalizedGameState,
+    role: Role,
+    tracked_enemies: &[TrackedEnemySnapshot],
+) -> Option<(&'static str, &'static str)> {
+    if state.hero.xpos == 0 && state.hero.ypos == 0 {
+        return None;
+    }
+    let radiant = state_team_is_radiant(state);
+    let (pu, pv) = crate::vision::world_to_minimap_uv(state.hero.xpos, state.hero.ypos);
+    let norm = |u: f32, v: f32| if radiant { (u, v) } else { (1.0 - u, 1.0 - v) };
+    let (plu, plv) = norm(pu, pv);
+    if plu <= 0.18 && plv >= 0.82 {
+        // Still on own fountain
+        return None;
+    }
+
+    let lane_enemies: Vec<(f32, f32)> = tracked_enemies
+        .iter()
+        .filter(|e| e.is_visible && !e.is_dead)
+        .map(|e| norm(e.u, e.v))
+        .collect();
+
+    match role {
+        Role::Support5 => {
+            // Safe lane / bottom-right in Radiant-normalized coords
+            if !(plu >= 0.56 && plv >= 0.44) {
+                return None;
+            }
+            let safe_enemies: Vec<(f32, f32)> = lane_enemies
+                .into_iter()
+                .filter(|&(elu, elv)| elu >= 0.60 && elv >= 0.40)
+                .collect();
+            if safe_enemies
+                .iter()
+                .any(|&(elu, elv)| elu >= 0.62 && elv >= 0.78)
+            {
+                // Enemies pushing into our Safe T1 -> never abandon core to pull
+                return None;
+            }
+            let pushed_forward = safe_enemies
+                .iter()
+                .any(|&(elu, elv)| elu >= 0.68 && elv <= 0.74);
+            let player_pushed_deep = safe_enemies.is_empty() && plu >= 0.79 && plv <= 0.72;
+            if pushed_forward || player_pushed_deep {
+                Some((
+                    "малый кемп",
+                    "Волна подходит к вышке, линия запушена — тяни малый кемп на :17 / :47.",
+                ))
+            } else {
+                None
+            }
+        }
+        Role::Support4 => {
+            // Offlane / top-left in Radiant-normalized coords
+            if !(plu <= 0.46 && plv <= 0.48) {
+                return None;
+            }
+            let off_enemies: Vec<(f32, f32)> = lane_enemies
+                .into_iter()
+                .filter(|&(elu, elv)| elu <= 0.48 && elv <= 0.50)
+                .collect();
+            if off_enemies
+                .iter()
+                .any(|&(elu, elv)| elu <= 0.25 && elv >= 0.30)
+            {
+                // Wave already under our Offlane T1
+                return None;
+            }
+            let pushed_forward = off_enemies
+                .iter()
+                .any(|&(elu, elv)| elu >= 0.12 && elv <= 0.24);
+            let player_pushed_deep = off_enemies.is_empty() && plv <= 0.22 && plu >= 0.22;
+            if pushed_forward || player_pushed_deep {
+                Some((
+                    "большой кемп",
+                    "Линия далеко у вражеской вышки — отведи большой кемп на :17 / :47.",
+                ))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct HeroManaStatus {
     pub q_casts_left: Option<i32>,
+    pub full_combo_cost: i32,
+    pub combos_left: Option<i32>,
+    pub mana_deficit: i32,
+    pub hud_badge: String,
     pub mana_hungry: bool,
     pub has_regen_item: bool,
 }
@@ -940,13 +1946,99 @@ fn q_ability_mana_cost(hero_key: &str, q_level: i32) -> i32 {
         "weaver" => 65,
         "arc_warden" => 75,
         "gyrocopter" => [105, 110, 115, 120][idx],
-        _ => 0,
+        "invoker" => 90,
+        "juggernaut" => [110, 110, 110, 110][idx],
+        "sven" => [110, 115, 120, 125][idx],
+        "axe" => [125, 125, 125, 125][idx],
+        "earthshaker" => [120, 130, 140, 150][idx],
+        "sand_king" => [110, 120, 130, 140][idx],
+        _ => 80 + idx as i32 * 10,
     }
 }
 
-/// Evaluates whether a Carry or Mid hero is heavily mana-reliant and computes how many Q casts remain.
+fn spell_mana_cost(hero_key: &str, ab: &crate::gsi::types::GsiAbility) -> i32 {
+    if ab.passive || ab.level <= 0 || ab.name.starts_with("special_bonus_") {
+        return 0;
+    }
+    let idx = (ab.level.clamp(1, 4) - 1) as usize;
+    let uidx = (ab.level.clamp(1, 3) - 1) as usize;
+    match (hero_key, ab.slot_index) {
+        (_, 0) => q_ability_mana_cost(hero_key, ab.level),
+        ("ember_spirit", 1) => 65,
+        ("ember_spirit", 2) => [80, 90, 100, 110][idx],
+        ("ember_spirit", _) if ab.ultimate => 150,
+        ("storm_spirit", 1) => [60, 70, 80, 90][idx],
+        ("storm_spirit", _) if ab.ultimate => 120,
+        ("void_spirit", 1) => [105, 115, 125, 135][idx],
+        ("void_spirit", 2) => [100, 110, 120, 130][idx],
+        ("void_spirit", _) if ab.ultimate => 100,
+        ("viper", 1) => [60, 70, 80, 90][idx],
+        ("viper", _) if ab.ultimate => [100, 150, 200][uidx],
+        ("puck", 1) => [100, 110, 120, 130][idx],
+        ("puck", 2) => 0,
+        ("puck", _) if ab.ultimate => [100, 150, 200][uidx],
+        ("lina", 1) => [100, 105, 110, 115][idx],
+        ("lina", _) if ab.ultimate => [250, 400, 550][uidx],
+        ("zuus", 1) => [120, 125, 130, 135][idx],
+        ("zuus", 2) => [70, 80, 90, 100][idx],
+        ("zuus", _) if ab.ultimate => [300, 400, 500][uidx],
+        ("queenofpain", 1) => 65,
+        ("queenofpain", 2) => [85, 100, 115, 130][idx],
+        ("queenofpain", _) if ab.ultimate => [250, 400, 550][uidx],
+        ("dazzle", 1) => [90, 100, 110, 120][idx],
+        ("dazzle", 2) => [80, 95, 110, 125][idx],
+        ("dazzle", _) if ab.ultimate => [100, 125, 150][uidx],
+        ("lion", 1) => [125, 150, 175, 200][idx],
+        ("lion", _) if ab.ultimate => [600, 625, 650][uidx],
+        ("juggernaut", 2) => [110, 120, 130, 140][idx],
+        ("juggernaut", _) if ab.ultimate => [200, 275, 350][uidx],
+        ("sven", 2) => 25,
+        ("sven", _) if ab.ultimate => [100, 150, 200][uidx],
+        ("axe", 1) => 65,
+        ("axe", _) if ab.ultimate => [60, 90, 120][uidx],
+        ("sand_king", 1) => 70,
+        ("sand_king", _) if ab.ultimate => 175,
+        ("earthshaker", 1) => 70,
+        ("earthshaker", _) if ab.ultimate => [145, 205, 265][uidx],
+        _ => {
+            if ab.ultimate {
+                [125, 175, 225][uidx]
+            } else {
+                75 + idx as i32 * 10
+            }
+        }
+    }
+}
+
+fn active_item_mana_cost(item_name: &str) -> i32 {
+    let clean = item_name.strip_prefix("item_").unwrap_or(item_name);
+    if clean.contains("sheepstick") {
+        250
+    } else if clean.contains("refresher") {
+        350
+    } else if clean.contains("gleipnir") {
+        200
+    } else if clean.contains("cyclone") || clean.contains("wind_waker") || clean.contains("lotus_orb") {
+        175
+    } else if clean.contains("dagon") {
+        140
+    } else if clean.contains("manta") {
+        125
+    } else if clean.contains("force_staff") || clean.contains("ethereal_blade") {
+        100
+    } else if clean.contains("shivas_guard") || clean.contains("orchid") || clean.contains("bloodthorn") {
+        75
+    } else if clean.contains("black_king_bar") {
+        50
+    } else {
+        0
+    }
+}
+
+/// Evaluates holistic mana status across all leveled spells + active items,
+/// as well as Q-orb charges when relevant.
 pub fn evaluate_hero_mana_status(state: &NormalizedGameState, role: Role) -> Option<HeroManaStatus> {
-    if !matches!(role, Role::Carry | Role::Mid) || state.hero.name.is_empty() {
+    if state.hero.name.is_empty() || state.hero.max_mana <= 0 {
         return None;
     }
     let hero_key = normalize_hero_key(&state.hero.name);
@@ -956,44 +2048,84 @@ pub fn evaluate_hero_mana_status(state: &NormalizedGameState, role: Role) -> Opt
         .find(|a| a.slot_index == 0)
         .map(|a| a.level)
         .unwrap_or(if state.hero.level > 0 { 1 } else { 0 });
-    let q_cost = q_ability_mana_cost(&hero_key, q_lvl);
-    let q_casts_left = if q_cost > 0 {
-        Some((state.hero.mana.max(0)) / q_cost)
+    let is_q_orb = matches!(
+        hero_key.as_str(),
+        "viper" | "drow_ranger" | "silencer" | "clinkz" | "obsidian_destroyer"
+    );
+    let q_cost = if is_q_orb {
+        q_ability_mana_cost(&hero_key, q_lvl)
     } else {
-        None
+        0
+    };
+    let q_casts_left = (q_cost > 0).then(|| (state.hero.mana.max(0)) / q_cost);
+
+    let mut full_combo_cost = 0_i32;
+    for ab in &state.abilities {
+        full_combo_cost += spell_mana_cost(&hero_key, ab);
+    }
+    if full_combo_cost == 0 && state.hero.level > 0 {
+        full_combo_cost = 150 + state.hero.level.clamp(1, 18) * 18;
+    }
+    for (_, it) in &state.main_items {
+        full_combo_cost += active_item_mana_cost(&it.name);
+    }
+
+    let mana = state.hero.mana.max(0);
+    let combos_left = (full_combo_cost > 0).then(|| mana / full_combo_cost);
+    let mana_deficit = (full_combo_cost - mana).max(0);
+
+    let hud_badge = if full_combo_cost > 0 {
+        if mana_deficit > 0 {
+            format!("Мана -{mana_deficit}")
+        } else if let Some(c) = combos_left {
+            if is_q_orb {
+                if let Some(q) = q_casts_left {
+                    format!("Прокаст ×{c} · Q×{q}")
+                } else {
+                    format!("Прокаст ×{c}")
+                }
+            } else {
+                format!("Прокаст ×{c}")
+            }
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
     };
 
-    let mana_hungry = q_cost > 0
-        || matches!(
-            hero_key.as_str(),
-            "viper"
-                | "storm_spirit"
-                | "leshrac"
-                | "zuus"
-                | "tinker"
-                | "skywrath_mage"
-                | "lina"
-                | "puck"
-                | "queenofpain"
-                | "pugna"
-                | "death_prophet"
-                | "obsidian_destroyer"
-                | "invoker"
-                | "ember_spirit"
-                | "void_spirit"
-                | "morphling"
-                | "medusa"
-                | "clinkz"
-                | "weaver"
-                | "razor"
-                | "windrunner"
-                | "necrolyte"
-                | "arc_warden"
-                | "luna"
-                | "gyrocopter"
-                | "drow_ranger"
-                | "silencer"
-        );
+    let mana_hungry = matches!(role, Role::Carry | Role::Mid)
+        && (full_combo_cost >= 220
+            || matches!(
+                hero_key.as_str(),
+                "viper"
+                    | "storm_spirit"
+                    | "leshrac"
+                    | "zuus"
+                    | "tinker"
+                    | "skywrath_mage"
+                    | "lina"
+                    | "puck"
+                    | "queenofpain"
+                    | "pugna"
+                    | "death_prophet"
+                    | "obsidian_destroyer"
+                    | "invoker"
+                    | "ember_spirit"
+                    | "void_spirit"
+                    | "morphling"
+                    | "medusa"
+                    | "clinkz"
+                    | "weaver"
+                    | "razor"
+                    | "windrunner"
+                    | "necrolyte"
+                    | "arc_warden"
+                    | "luna"
+                    | "gyrocopter"
+                    | "drow_ranger"
+                    | "silencer"
+            ));
 
     let has_bottle_charges = state
         .main_items
@@ -1018,6 +2150,10 @@ pub fn evaluate_hero_mana_status(state: &NormalizedGameState, role: Role) -> Opt
 
     Some(HeroManaStatus {
         q_casts_left,
+        full_combo_cost,
+        combos_left,
+        mana_deficit,
+        hud_badge,
         mana_hungry,
         has_regen_item,
     })
@@ -1034,20 +2170,6 @@ fn plural_shot_ru(n: i32) -> &'static str {
         "выстрела"
     } else {
         "выстрелов"
-    }
-}
-
-fn plural_cast_ru(n: i32) -> &'static str {
-    let m100 = n.abs() % 100;
-    let m10 = m100 % 10;
-    if (11..=14).contains(&m100) {
-        "кастов"
-    } else if m10 == 1 {
-        "каст"
-    } else if (2..=4).contains(&m10) {
-        "каста"
-    } else {
-        "кастов"
     }
 }
 
@@ -1185,7 +2307,25 @@ pub struct BuybackStatus {
     pub ready: bool,
     pub gold_needed: i32,
     pub cooldown: i32,
+    pub cost: i32,
+    pub current_gold: i32,
+    pub reliable_gold: i32,
+    pub reserve_after_buyback: i32,
+    pub guard_active: bool,
+    pub risk_spending: bool,
+    pub almost_ready: bool,
     pub label: String,
+    pub guard_hint: Option<String>,
+}
+
+impl BuybackStatus {
+    /// Returns true when purchasing `item_cost` would drop an active late-game buyback below cost.
+    pub fn purchase_breaks_buyback(&self, item_cost: i32) -> bool {
+        self.guard_active
+            && self.ready
+            && item_cost > 0
+            && (self.current_gold - item_cost) < self.cost
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1202,6 +2342,7 @@ pub struct RoshanTracker {
     pub killed_at_clock: Option<i32>,
     pub kill_count: i32,
     pub auto_detected: bool,
+    pub aegis_consumed: bool,
     last_gsi_alive: Option<bool>,
     last_event_time: Option<i32>,
     had_aegis_item: bool,
@@ -1212,74 +2353,125 @@ impl RoshanTracker {
         self.killed_at_clock = Some(clock_time);
         self.kill_count += 1;
         self.auto_detected = false;
+        self.aegis_consumed = false;
+    }
+
+    pub fn mark_aegis_consumed(&mut self) {
+        if self.killed_at_clock.is_some() {
+            self.aegis_consumed = true;
+        }
     }
 
     pub fn reset(&mut self) {
         self.killed_at_clock = None;
         self.kill_count = 0;
         self.auto_detected = false;
+        self.aegis_consumed = false;
         self.last_gsi_alive = None;
         self.last_event_time = None;
         self.had_aegis_item = false;
     }
 
     /// Automatically starts/updates Roshan & Aegis countdown using GSI `roshan`,
-    /// `map.roshan_state`, `events`, and `item_aegis` appearing in the hero's inventory.
+    /// `map.roshan_state` / `roshan_state_end_seconds`, `events`, and `item_aegis`.
     pub fn sync_from_gsi(&mut self, state: &NormalizedGameState) -> Option<OutgoingAlert> {
         let clock = state.map.clock_time;
         let mut triggered_now = false;
 
-        // 1. GSI `roshan` block (alive transitions to false, or phase_time_remaining active)
+        // 1. GSI `roshan` block (alive transitions to false, or back to true)
         if let Some(ref r) = state.roshan {
             if let Some(alive) = r.alive {
                 if !alive && self.last_gsi_alive != Some(false) {
                     self.killed_at_clock = Some(clock);
                     self.kill_count += 1;
                     self.auto_detected = true;
+                    self.aegis_consumed = false;
                     triggered_now = true;
-                } else if alive && self.last_gsi_alive == Some(false) {
+                } else if alive
+                    && (self.last_gsi_alive == Some(false)
+                        || self.killed_at_clock.map(|k| clock - k >= 450).unwrap_or(false))
+                {
                     self.killed_at_clock = None;
+                    self.aegis_consumed = false;
                 }
                 self.last_gsi_alive = Some(alive);
             }
         }
 
-        // 2. GSI `map.roshan_state`
+        // 2. GSI `map.roshan_state` + `roshan_state_end_seconds` (Dota 2 modern 8:00–11:00 timer)
         if !triggered_now {
             if let Some(ref rs) = state.map.roshan_state {
-                if rs == "respawning" && self.killed_at_clock.is_none() {
-                    self.killed_at_clock = Some(clock);
-                    self.kill_count += 1;
-                    self.auto_detected = true;
-                    triggered_now = true;
-                } else if rs == "alive" && self.auto_detected {
-                    self.killed_at_clock = None;
-                }
-            }
-        }
-
-        // 3. GSI `events` (`roshan_killed` / `aegis_picked_up`)
-        if !triggered_now {
-            for ev in &state.events {
-                if (ev.event_type == "roshan_killed" || ev.event_type == "aegis_picked_up")
-                    && self.last_event_time != Some(ev.game_time)
-                {
-                    self.last_event_time = Some(ev.game_time);
-                    let already_tracked = self
+                let rs_lc = rs.to_ascii_lowercase();
+                if rs_lc == "alive" {
+                    let past_min_spawn = self
                         .killed_at_clock
-                        .map(|k| (clock - k).abs() <= 20)
+                        .map(|k| clock - k >= 450)
                         .unwrap_or(false);
-                    if !already_tracked {
+                    if self.auto_detected || past_min_spawn {
+                        self.killed_at_clock = None;
+                        self.aegis_consumed = false;
+                    }
+                } else if rs_lc == "respawn_base" {
+                    if let Some(end_s) = state.map.roshan_state_end_seconds {
+                        let est_kill = clock + end_s - 480;
+                        if self.killed_at_clock.is_none() {
+                            self.killed_at_clock = Some(est_kill);
+                            self.kill_count += 1;
+                            self.auto_detected = true;
+                            self.aegis_consumed = false;
+                            triggered_now = true;
+                        } else if self.auto_detected {
+                            self.killed_at_clock = Some(est_kill);
+                        }
+                    } else if self.killed_at_clock.is_none() {
                         self.killed_at_clock = Some(clock);
                         self.kill_count += 1;
                         self.auto_detected = true;
+                        self.aegis_consumed = false;
                         triggered_now = true;
                     }
+                } else if rs_lc == "respawn_variable" {
+                    if let Some(end_s) = state.map.roshan_state_end_seconds {
+                        let est_kill = clock + end_s - 660;
+                        self.aegis_consumed = true;
+                        if self.killed_at_clock.is_none() || self.auto_detected {
+                            self.killed_at_clock = Some(est_kill);
+                        }
+                    }
+                } else if rs_lc == "respawning" && self.killed_at_clock.is_none() {
+                    self.killed_at_clock = Some(clock);
+                    self.kill_count += 1;
+                    self.auto_detected = true;
+                    self.aegis_consumed = false;
+                    triggered_now = true;
                 }
             }
         }
 
-        // 4. Live match fallback: `item_aegis` appearing in your hero's GSI inventory
+        // 3. GSI `events` (`roshan_killed`, `aegis_picked_up`, `aegis_denied` / `aegis_consumed`)
+        for ev in &state.events {
+            let et = ev.event_type.as_str();
+            if (et == "roshan_killed" || et == "aegis_picked_up")
+                && self.last_event_time != Some(ev.game_time)
+            {
+                self.last_event_time = Some(ev.game_time);
+                let already_tracked = self
+                    .killed_at_clock
+                    .map(|k| (clock - k).abs() <= 20)
+                    .unwrap_or(false);
+                if !already_tracked && !triggered_now {
+                    self.killed_at_clock = Some(clock);
+                    self.kill_count += 1;
+                    self.auto_detected = true;
+                    self.aegis_consumed = false;
+                    triggered_now = true;
+                }
+            } else if matches!(et, "aegis_denied" | "aegis_consumed" | "aegis_lost" | "roshan_reclaim") {
+                self.aegis_consumed = true;
+            }
+        }
+
+        // 4. Live match fallback: `item_aegis` appearing OR being lost early in player's own inventory
         let has_aegis = state.has_item_containing("aegis");
         if !triggered_now && has_aegis && !self.had_aegis_item {
             let already_tracked = self
@@ -1290,7 +2482,15 @@ impl RoshanTracker {
                 self.killed_at_clock = Some(clock);
                 self.kill_count += 1;
                 self.auto_detected = true;
+                self.aegis_consumed = false;
                 triggered_now = true;
+            }
+        } else if self.had_aegis_item && !has_aegis {
+            // Player held Aegis and lost/reincarnated before 5:00 expiry
+            if let Some(k) = self.killed_at_clock {
+                if (clock - k) < 292 {
+                    self.aegis_consumed = true;
+                }
             }
         }
         self.had_aegis_item = has_aegis;
@@ -1298,7 +2498,7 @@ impl RoshanTracker {
         triggered_now.then(|| OutgoingAlert {
             category: AlertCategory::Roshan,
             title: "Рошан убит · Аегис 5:00".to_string(),
-            detail: "Таймер запущен автоматически — следи за временем Аегиса и респавном 5–8 мин."
+            detail: "Таймер запущен автоматически — Аегис 5 мин, окно Рошана 8–11 мин."
                 .to_string(),
             severity: TipSeverity::Timing,
             tone: CueTone::Timing,
@@ -1308,23 +2508,29 @@ impl RoshanTracker {
 
     pub fn status_text(&self, clock_time: i32, gsi_roshan_state: Option<&str>) -> Option<String> {
         if let Some(state_str) = gsi_roshan_state {
-            if !state_str.is_empty() && state_str != "alive" && self.killed_at_clock.is_none() {
+            if !state_str.is_empty()
+                && !state_str.eq_ignore_ascii_case("alive")
+                && self.killed_at_clock.is_none()
+            {
                 return Some(format!("Рошан: {state_str}"));
             }
         }
         let killed_at = self.killed_at_clock?;
         let elapsed = (clock_time - killed_at).max(0);
-        let max_respawn = (480 - (self.kill_count - 1).max(0) * 60).max(300);
+        const ROSHAN_MIN: i32 = 480;
+        const ROSHAN_MAX: i32 = 660;
 
-        if elapsed < 300 {
+        if elapsed < 300 && !self.aegis_consumed {
             Some(format!("Аегис: {}", format_clock(300 - elapsed)))
-        } else if elapsed <= max_respawn {
+        } else if elapsed < ROSHAN_MIN {
+            Some(format!("Рошан через {}", format_clock(ROSHAN_MIN - elapsed)))
+        } else if elapsed <= ROSHAN_MAX {
             Some(format!(
                 "Окно Рошана (ещё {})",
-                format_clock(max_respawn - elapsed)
+                format_clock(ROSHAN_MAX - elapsed)
             ))
         } else {
-            Some("Рошан уже возродился".to_string())
+            Some("Рошан возродился (11+ мин)".to_string())
         }
     }
 }
@@ -1957,6 +3163,386 @@ pub fn current_neutral_tier(clock_time: i32) -> u8 {
 }
 
 #[derive(Debug, Clone)]
+pub struct NeutralAdvisorPlan {
+    pub tier: u8,
+    pub archetype: &'static str,
+    pub top_artifacts: Vec<&'static str>,
+    pub enchant_key: &'static str,
+    pub enchant_label: &'static str,
+    pub enchant_reason: &'static str,
+    pub equipped_name: Option<String>,
+    pub equipped_tier: Option<u8>,
+    pub equipped_enchant: Option<String>,
+    pub upgrade_due: bool,
+    pub board_title: String,
+    pub board_detail: String,
+}
+
+fn infer_equipped_neutral_tier(raw_key: &str) -> Option<u8> {
+    let clean = raw_key
+        .trim()
+        .to_ascii_lowercase()
+        .strip_prefix("item_")
+        .unwrap_or(raw_key)
+        .to_string();
+    match clean.as_str() {
+        "arcane_ring"
+        | "lance_of_pursuit"
+        | "occult_bracelet"
+        | "seeds_of_serenity"
+        | "spark_of_courage"
+        | "sisters_shroud"
+        | "rippers_lash"
+        | "dormant_curio"
+        | "kobold_cup"
+        | "orb_of_destruction"
+        | "pig_pole"
+        | "safety_bubble"
+        | "royal_jelly" => Some(1),
+        "brigands_blade"
+        | "essence_ring"
+        | "gossamer_cape"
+        | "grove_bow"
+        | "iron_talon"
+        | "mana_draught"
+        | "pogo_stick"
+        | "searing_signet"
+        | "tumblers_toy"
+        | "vambrace"
+        | "dragon_scale"
+        | "pupils_gift" => Some(2),
+        "craggy_coat"
+        | "dandelion_amulet"
+        | "defiant_shell"
+        | "doubloon"
+        | "elven_tunic"
+        | "enchanted_quiver"
+        | "gale_guard"
+        | "nemesis_curse"
+        | "paladin_sword"
+        | "psychic_headband"
+        | "serrated_shiv"
+        | "whisper_of_the_dread"
+        | "jidi_pollen_bag" => Some(3),
+        "ancient_guardian"
+        | "avianas_feather"
+        | "crippling_crossbow"
+        | "dezun_bloodrite"
+        | "giants_ring"
+        | "havoc_hammer"
+        | "magnifying_monocle"
+        | "martyrs_plate"
+        | "mind_breaker"
+        | "ninja_gear"
+        | "pyrrhic_cloak"
+        | "rattlecage"
+        | "stormcrafter"
+        | "trickster_cloak" => Some(4),
+        "apex" | "arcanists_armor" | "book_of_dead" | "fallen_sky" | "mirror_shield"
+        | "pirate_hat" | "seers_stone" | "stygian_desolator" | "unrelenting_eye" => Some(5),
+        _ => None,
+    }
+}
+
+/// Recommends optimal neutral artifact archetype + enchantment ("чары") tailored to hero,
+/// role, live resource needs, and enemy team damage/control profile.
+pub fn evaluate_neutral_advisor(
+    state: &NormalizedGameState,
+    role: Role,
+    enemies: &[String],
+) -> NeutralAdvisorPlan {
+    let tier = current_neutral_tier(state.map.clock_time);
+    let hero_key = normalize_hero_key(&state.hero.name);
+    let style = crate::coach::heroes::find_catalog_hero(&hero_key).map(|h| h.style);
+
+    let mut enemy_magic = 0usize;
+    let mut enemy_phys = 0usize;
+    let mut enemy_control = 0usize;
+    for raw in enemies {
+        let ek = normalize_hero_key(raw);
+        if matches!(
+            ek.as_str(),
+            "zuus"
+                | "skywrath_mage"
+                | "lina"
+                | "leshrac"
+                | "tinker"
+                | "invoker"
+                | "venomancer"
+                | "necrolyte"
+                | "earthshaker"
+                | "sand_king"
+                | "pugna"
+                | "queenofpain"
+        ) {
+            enemy_magic += 1;
+        }
+        if matches!(
+            ek.as_str(),
+            "phantom_assassin"
+                | "sven"
+                | "drow_ranger"
+                | "templar_assassin"
+                | "sniper"
+                | "slark"
+                | "juggernaut"
+                | "troll_warlord"
+                | "clinkz"
+                | "ursa"
+                | "chaos_knight"
+                | "luna"
+        ) {
+            enemy_phys += 1;
+        }
+        if matches!(
+            ek.as_str(),
+            "lion"
+                | "shadow_shaman"
+                | "bane"
+                | "enigma"
+                | "magnus"
+                | "tidehunter"
+                | "puck"
+                | "disruptor"
+                | "doom_bringer"
+        ) {
+            enemy_control += 1;
+        }
+    }
+
+    let is_cast_range_user = role.is_support()
+        || matches!(
+            hero_key.as_str(),
+            "pudge"
+                | "rubick"
+                | "lion"
+                | "shadow_shaman"
+                | "oracle"
+                | "dazzle"
+                | "bane"
+                | "zuus"
+                | "skywrath_mage"
+                | "invoker"
+                | "lina"
+                | "puck"
+                | "magnus"
+                | "enigma"
+        );
+    let is_caster = matches!(
+        style,
+        Some(
+            crate::coach::heroes::BuildStyle::SupportBackline5
+                | crate::coach::heroes::BuildStyle::SupportRoam4
+                | crate::coach::heroes::BuildStyle::MidMagicCast
+                | crate::coach::heroes::BuildStyle::MidTempoBottle
+        )
+    ) || role.is_support();
+    let is_tank = matches!(
+        style,
+        Some(
+            crate::coach::heroes::BuildStyle::OfflaneInitiator
+                | crate::coach::heroes::BuildStyle::OfflaneAuraTank
+        )
+    ) || role == Role::Offlane;
+    let is_ranged_carry = matches!(
+        style,
+        Some(crate::coach::heroes::BuildStyle::CarryRanged)
+    ) || matches!(
+        hero_key.as_str(),
+        "sniper" | "drow_ranger" | "medusa" | "luna" | "muerta" | "templar_assassin" | "clinkz"
+    );
+
+    let (archetype, top_artifacts): (&'static str, Vec<&'static str>) = match tier {
+        1 => {
+            if is_caster {
+                (
+                    "Мана-реген / Выживание",
+                    vec!["Occult Bracelet", "Kobold Cup", "Sister's Shroud"],
+                )
+            } else if is_tank {
+                (
+                    "Выживание / Размен",
+                    vec!["Sister's Shroud", "Dormant Curio", "Pig Pole"],
+                )
+            } else {
+                (
+                    "Урон / Темп фарма",
+                    vec!["Spark of Courage", "Ripper's Lash", "Orb of Destruction"],
+                )
+            }
+        }
+        2 => {
+            if is_caster {
+                (
+                    "Мана / Дальность / Сейв",
+                    vec!["Mana Draught", "Essence Ring", "Searing Signet"],
+                )
+            } else if is_ranged_carry {
+                (
+                    "Атака / Уклонение",
+                    vec!["Brigand's Blade", "Gossamer Cape", "Grove Bow"],
+                )
+            } else if is_tank {
+                (
+                    "Плотность / Инициация",
+                    vec!["Essence Ring", "Tumbler's Toy", "Dragon Scale"],
+                )
+            } else {
+                (
+                    "Физ. урон / Мобильность",
+                    vec!["Brigand's Blade", "Poor Man's Shield", "Orb of Destruction"],
+                )
+            }
+        }
+        3 => {
+            if is_caster {
+                (
+                    "Каст-рейндж / Щит",
+                    vec!["Psychic Headband", "Whisper of the Dread", "Gale Guard"],
+                )
+            } else if is_tank {
+                (
+                    "Барьер / Ауры",
+                    vec!["Gale Guard", "Jidi Pollen Bag", "Defiant Shell"],
+                )
+            } else {
+                (
+                    "Пробитие / Крит / Щит",
+                    vec!["Serrated Shiv", "Nemesis Curse", "Gale Guard"],
+                )
+            }
+        }
+        _ => {
+            if is_caster {
+                (
+                    "Лейт каст-рейндж / Урон",
+                    vec!["Magnifying Monocle", "Dezun Bloodrite", "Pyrrhic Cloak"],
+                )
+            } else if is_tank {
+                (
+                    "Максимум плотности / Анти-фокус",
+                    vec!["Giant's Ring", "Pyrrhic Cloak", "Rattlecage"],
+                )
+            } else {
+                (
+                    "Сайленс / ДПС / Эвейд",
+                    vec!["Crippling Crossbow", "Mind Breaker", "Giant's Ring"],
+                )
+            }
+        }
+    };
+
+    let (enchant_key, enchant_label, enchant_reason) = if enemy_magic >= 2
+        && (!matches!(role, Role::Carry) || state.map.clock_time >= 1500)
+    {
+        (
+            "mystical",
+            "Mystical (+маг. резист/мана)",
+            "режет маг. прокаст врагов",
+        )
+    } else if is_cast_range_user && tier >= 2 {
+        (
+            "keen_eyed",
+            "Keen-Eyed (+дальность)",
+            "даёт безопасную дистанцию под скиллы",
+        )
+    } else if enemy_phys >= 2 && (is_tank || is_caster || enemy_control == 0) {
+        (
+            "tough",
+            "Tough (+броня/урон)",
+            "держит физ. урон вражеского кора",
+        )
+    } else if is_ranged_carry || (!is_caster && !is_tank) {
+        if state.hero.mana_percent <= 45 && tier <= 2 {
+            (
+                "greedy",
+                "Greedy (+GPM/мана)",
+                "ускоряет ранний фарм слотов",
+            )
+        } else if tier >= 3 {
+            (
+                "vampiric",
+                "Vampiric / Alert (+вампиризм/ДПС)",
+                "даёт сустейн и скорость атаки в драке",
+            )
+        } else {
+            (
+                "alert",
+                "Alert (+скорость атаки)",
+                "ускоряет добивания и размен",
+            )
+        }
+    } else if tier <= 2 {
+        (
+            "brawny",
+            "Brawny (+HP)",
+            "запас здоровья в ранних стычках",
+        )
+    } else {
+        (
+            "quickened",
+            "Quickened (+КДР/мувспид)",
+            "чаще нажимаешь ключевые кнопки",
+        )
+    };
+
+    let equipped_name = state
+        .neutral_item
+        .as_ref()
+        .map(|n| format_item_name(&n.name));
+    let equipped_tier = state
+        .neutral_item
+        .as_ref()
+        .and_then(|n| infer_equipped_neutral_tier(&n.name));
+    let equipped_enchant = state.neutral_enhancement.as_ref().map(|e| {
+        let clean = e.name.strip_prefix("item_enhancement_").unwrap_or(&e.name);
+        format_item_name(clean)
+    });
+
+    let upgrade_due = match (&equipped_name, equipped_tier) {
+        (None, _) => true,
+        (Some(_), Some(eq_t)) => eq_t < tier,
+        (Some(_), None) => false,
+    };
+
+    let board_title = if upgrade_due && tier >= 2 {
+        format!("ОБНОВИ НЕЙТРАЛКУ · ТИР {tier} ({archetype})")
+    } else {
+        format!("НЕЙТРАЛКА · ТИР {tier} ({archetype})")
+    };
+
+    let top_joined = top_artifacts.iter().take(2).copied().collect::<Vec<_>>().join(" / ");
+    let board_detail = if let Some(ref eq) = equipped_name {
+        let enh_str = equipped_enchant
+            .as_deref()
+            .map(|e| format!(" (+{e})"))
+            .unwrap_or_default();
+        if upgrade_due {
+            format!("Сейчас: {eq}{enh_str} · Цель Т{tier}: {top_joined} · Чары: {enchant_label}")
+        } else {
+            format!("Есть: {eq}{enh_str} · Лучшие чары: {enchant_label} ({enchant_reason})")
+        }
+    } else {
+        format!("Бери Т{tier}: {top_joined} · Чары: {enchant_label} ({enchant_reason})")
+    };
+
+    NeutralAdvisorPlan {
+        tier,
+        archetype,
+        top_artifacts,
+        enchant_key,
+        enchant_label,
+        enchant_reason,
+        equipped_name,
+        equipped_tier,
+        equipped_enchant,
+        upgrade_due,
+        board_title,
+        board_detail,
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct CoachSnapshot {
     pub tip: CoachTip,
     pub timers: Vec<MapTimerItem>,
@@ -2000,17 +3586,27 @@ fn evaluate_buyback(state: &NormalizedGameState) -> BuybackStatus {
     let cost = state.hero.buyback_cost;
     let cd = state.hero.buyback_cooldown;
     let gold = state.player.gold;
+    let reliable = state.player.gold_reliable;
+    let clock = state.map.clock_time;
 
-    if state.map.clock_time < 0 || cost <= 0 {
+    if clock < 0 || cost <= 0 {
         return BuybackStatus {
             ready: false,
             gold_needed: 0,
             cooldown: cd,
-            label: if state.map.clock_time < 0 {
+            cost,
+            current_gold: gold,
+            reliable_gold: reliable,
+            reserve_after_buyback: 0,
+            guard_active: false,
+            risk_spending: false,
+            almost_ready: false,
+            label: if clock < 0 {
                 "До горна".to_string()
             } else {
                 "Нет данных".to_string()
             },
+            guard_hint: None,
         };
     }
     if cd > 0 {
@@ -2018,23 +3614,63 @@ fn evaluate_buyback(state: &NormalizedGameState) -> BuybackStatus {
             ready: false,
             gold_needed: (cost - gold).max(0),
             cooldown: cd,
+            cost,
+            current_gold: gold,
+            reliable_gold: reliable,
+            reserve_after_buyback: 0,
+            guard_active: false,
+            risk_spending: false,
+            almost_ready: false,
             label: format!("Выкуп КД {} ({cost}з)", format_clock(cd)),
+            guard_hint: None,
         };
     }
+    let guard_active = clock >= 1200;
     if gold >= cost {
+        let reserve = gold - cost;
+        let risk_spending = guard_active && reserve < 260;
+        let guard_hint = if risk_spending {
+            Some(format!("Страж выкупа: запас {reserve}з"))
+        } else if guard_active {
+            Some(format!("Выкуп цел (+{reserve}з)"))
+        } else {
+            None
+        };
         BuybackStatus {
             ready: true,
             gold_needed: 0,
             cooldown: 0,
+            cost,
+            current_gold: gold,
+            reliable_gold: reliable,
+            reserve_after_buyback: reserve,
+            guard_active,
+            risk_spending,
+            almost_ready: false,
             label: format!("Выкуп · {cost}з"),
+            guard_hint,
         }
     } else {
         let needed = cost - gold;
+        let almost_ready = guard_active && needed <= 380;
+        let guard_hint = if almost_ready {
+            Some(format!("До выкупа -{needed}з — не трать!"))
+        } else {
+            None
+        };
         BuybackStatus {
             ready: false,
             gold_needed: needed,
             cooldown: 0,
+            cost,
+            current_gold: gold,
+            reliable_gold: reliable,
+            reserve_after_buyback: 0,
+            guard_active,
+            risk_spending: false,
+            almost_ready,
             label: format!("Выкуп {cost}з (+{needed})"),
+            guard_hint,
         }
     }
 }
@@ -2109,7 +3745,7 @@ pub fn compute_map_timers_for_role(
                 highlight: left <= 22,
             });
         }
-    } else if policy.power_runes {
+    } else if clock < 2100 && policy.power_runes {
         let left = next_interval_from(clock, 360, 120);
         items.push(MapTimerItem {
             label: "Руна усиления".to_string(),
@@ -2299,7 +3935,7 @@ fn pick_primary_tip(
 
     if let Some(killed_at) = roshan.killed_at_clock {
         let elapsed = clock - killed_at;
-        if (265..300).contains(&elapsed) {
+        if (265..300).contains(&elapsed) && !roshan.aegis_consumed {
             return CoachTip {
                 category: AlertCategory::Roshan,
                 headline: format!("Аегис закончится через {}", format_seconds_ru(300 - elapsed)),
@@ -2418,13 +4054,28 @@ fn pick_primary_tip(
         && !buyback.ready
         && buyback.cooldown == 0
         && buyback.gold_needed > 0
-        && buyback.gold_needed <= 350
+        && buyback.gold_needed <= 380
     {
         return CoachTip {
             category: AlertCategory::Hero,
-            headline: format!("До выкупа не хватает {} з.", buyback.gold_needed),
+            headline: format!("Страж выкупа: не хватает {} з.", buyback.gold_needed),
             detail: "Не трать золото на мелкий компонент — добери сумму на байбэк перед дракой."
                 .to_string(),
+            severity: TipSeverity::Warning,
+        };
+    }
+
+    if buyback.risk_spending && clock >= 1320 {
+        return CoachTip {
+            category: AlertCategory::Hero,
+            headline: format!(
+                "Страж выкупа: запас всего {} з.",
+                buyback.reserve_after_buyback
+            ),
+            detail: format!(
+                "Не покупай лишнее — потеряешь байбэк ({} з.) в ключевой момент.",
+                buyback.cost
+            ),
             severity: TipSeverity::Warning,
         };
     }
@@ -2584,6 +4235,7 @@ impl MatchSimulator {
                     active_team: 2,
                     time_remaining: self.draft_secs,
                     is_pick_turn: true,
+                    player_team_is_radiant: Some(true),
                     allied_picks: vec!["npc_dota_hero_lion".to_string()],
                     enemy_picks: vec![
                         "npc_dota_hero_phantom_lancer".to_string(),
@@ -2732,6 +4384,7 @@ impl MatchSimulator {
                 active_team: 0,
                 time_remaining: 0,
                 is_pick_turn: false,
+                player_team_is_radiant: Some(true),
                 allied_picks: vec![
                     if role.is_support() {
                         "npc_dota_hero_crystal_maiden".to_string()
@@ -2808,14 +4461,27 @@ mod tests {
     fn tracks_roshan_aegis_and_respawn_window() {
         let mut rosh = RoshanTracker::default();
         rosh.mark_killed(1200);
+        // Active Aegis 1200..1500
         assert_eq!(rosh.status_text(1300, None).as_deref(), Some("Аегис: 3:20"));
+        // Modern Dota 2 respawn: 8:00..11:00 (480..660s -> 1680..1860)
         assert_eq!(
             rosh.status_text(1550, None).as_deref(),
-            Some("Окно Рошана (ещё 2:10)")
+            Some("Рошан через 2:10")
         );
         assert_eq!(
             rosh.status_text(1700, None).as_deref(),
-            Some("Рошан уже возродился")
+            Some("Окно Рошана (ещё 2:40)")
+        );
+        assert_eq!(
+            rosh.status_text(1900, None).as_deref(),
+            Some("Рошан возродился (11+ мин)")
+        );
+
+        // Consuming/dropping Aegis early hides Aegis countdown and switches straight to Roshan timer
+        rosh.mark_aegis_consumed();
+        assert_eq!(
+            rosh.status_text(1300, None).as_deref(),
+            Some("Рошан через 6:20")
         );
     }
 
@@ -3351,5 +5017,684 @@ mod tests {
         assert_eq!(rec_am15.tier, 15);
         assert!(rec_am15.best_wr.is_some());
         assert!(rec_am15.best_wr.unwrap() >= rec_am15.alt_wr.unwrap_or(0.0));
+    }
+
+    #[test]
+    fn support_pull_timings_respect_lane_equilibrium_and_no_stack_collision() {
+        let mut dispatch = NotificationDispatch::default();
+        let roshan = RoshanTracker::default();
+        let prefs = AlertPrefs::default();
+
+        // Radiant Pos 5 standing near small camp (3400, -5000 -> u ≈ 0.70, v ≈ 0.80)
+        let mut st = NormalizedGameState {
+            map: GsiMap {
+                matchid: "pull_test".to_string(),
+                clock_time: 74, // 1:14 (too early in match; lane creeps not settled yet)
+                game_state: "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string(),
+                ..Default::default()
+            },
+            player: GsiPlayer {
+                team_name: "radiant".to_string(),
+                ..Default::default()
+            },
+            hero: GsiHero {
+                name: "npc_dota_hero_dazzle".to_string(),
+                alive: true,
+                xpos: 3400,
+                ypos: -5000,
+                health: 700,
+                max_health: 700,
+                health_percent: 100,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let enemies_pushed_forward = vec![TrackedEnemySnapshot {
+            hero_key: "axe".to_string(),
+            hero_name: "Axe".to_string(),
+            is_visible: true,
+            is_dead: false,
+            u: 0.84,
+            v: 0.62,
+            missing_secs: 0,
+            last_seen_secs_ago: 0,
+        }];
+
+        // 0. Never fire early at 1:14 (clock < 105) or when walking past small camp with no lane info
+        let too_early_match = dispatch.collect_tactical_vision_alerts(
+            &st,
+            Role::Support5,
+            &prefs,
+            &enemies_pushed_forward,
+            &[],
+        );
+        assert!(too_early_match.iter().all(|a| !a.title.contains("Отвод")));
+
+        st.map.clock_time = 186; // 3:06 -> creeps nowhere near Safe T1 yet
+        let too_early_wave = dispatch.collect_tactical_vision_alerts(
+            &st,
+            Role::Support5,
+            &prefs,
+            &enemies_pushed_forward,
+            &[],
+        );
+        assert!(too_early_wave.iter().all(|a| !a.title.contains("Отвод")));
+
+        // 1. Enemies crashing into Radiant bot T1 (lu=0.80, lv=0.86) at 3:14 -> must NOT pull
+        st.map.clock_time = 194; // 3:14 (:17 window, sec=14)
+        let enemies_diving_our_t1 = vec![TrackedEnemySnapshot {
+            hero_key: "axe".to_string(),
+            hero_name: "Axe".to_string(),
+            is_visible: true,
+            is_dead: false,
+            u: 0.80,
+            v: 0.86,
+            missing_secs: 0,
+            last_seen_secs_ago: 0,
+        }];
+        let none_when_diving = dispatch.collect_tactical_vision_alerts(
+            &st,
+            Role::Support5,
+            &prefs,
+            &enemies_diving_our_t1,
+            &[],
+        );
+        assert!(
+            !none_when_diving.iter().any(|a| a.title.contains("Отвод")),
+            "Must NOT ask Pos 5 to pull when enemies push our T1: {none_when_diving:?}"
+        );
+
+        // 2. Carry must NEVER receive support pull alerts even when lane is pushed
+        let carry_alerts = dispatch.collect_tactical_vision_alerts(
+            &st,
+            Role::Carry,
+            &prefs,
+            &enemies_pushed_forward,
+            &[],
+        );
+        assert!(!carry_alerts.iter().any(|a| a.title.contains("Отвод")));
+
+        // 3. Pushed forward wave + Pos 5 at :14..:16 window (`194s` = 3:14) -> fires "Отвод на :17 — тяни малый кемп"
+        let pull_17 = dispatch.collect_tactical_vision_alerts(
+            &st,
+            Role::Support5,
+            &prefs,
+            &enemies_pushed_forward,
+            &[],
+        );
+        assert!(
+            pull_17
+                .iter()
+                .any(|a| a.title.contains("Отвод на :17") && a.title.contains("малый кемп")),
+            "Expected :17 pull callout: {pull_17:?}"
+        );
+
+        // 4. At 4:45 (`285s`), no enemies visible so pull does NOT blindly fire -> normal :53 stack fires cleanly
+        st.map.clock_time = 285;
+        let tactical_no_push =
+            dispatch.collect_tactical_vision_alerts(&st, Role::Support5, &prefs, &[], &[]);
+        let stack_alerts = dispatch.collect_alerts(&st, Role::Support5, &roshan, &prefs);
+        assert!(!tactical_no_push.iter().any(|a| a.title.contains("Отвод")));
+        assert!(stack_alerts.iter().any(|a| a.title.contains(":53")));
+
+        // 5. Past 75s spacing in :47 window (`344s` = 5:44) with pushed enemies -> fires :47 pull and suppresses :53 stack on same minute
+        st.map.clock_time = 344;
+        let pull_47 = dispatch.collect_tactical_vision_alerts(
+            &st,
+            Role::Support5,
+            &prefs,
+            &enemies_pushed_forward,
+            &[],
+        );
+        let suppressed_stack = dispatch.collect_alerts(&st, Role::Support5, &roshan, &prefs);
+        assert!(
+            pull_47.iter().any(|a| a.title.contains("Отвод на :47")),
+            "Expected :47 pull callout: {pull_47:?}"
+        );
+        assert!(!suppressed_stack.iter().any(|a| a.title.contains(":53")));
+
+        // 6. Dire Pos 4 symmetry (`1 - u, 1 - v`): Dire offlane (bot) -> pulls big camp at :17 when pushed toward Radiant T1
+        let st_dire = NormalizedGameState {
+            map: GsiMap {
+                matchid: "pull_dire_p4".to_string(),
+                clock_time: 194, // 3:14 (:17 window)
+                game_state: "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string(),
+                ..Default::default()
+            },
+            player: GsiPlayer {
+                team_name: "dire".to_string(),
+                ..Default::default()
+            },
+            hero: GsiHero {
+                name: "npc_dota_hero_hoodwink".to_string(),
+                alive: true,
+                xpos: 4200,
+                ypos: -3600, // u ≈ 0.75, v ≈ 0.72 -> Dire-norm (0.25, 0.28)
+                health: 700,
+                max_health: 700,
+                health_percent: 100,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut dispatch_dire = NotificationDispatch::default();
+        let dire_enemies_pushed = vec![TrackedEnemySnapshot {
+            hero_key: "crystal_maiden".to_string(),
+            hero_name: "Crystal Maiden".to_string(),
+            is_visible: true,
+            is_dead: false,
+            u: 0.76,
+            v: 0.80, // Dire-norm (0.24, 0.20) <= 0.24 -> pushed toward Radiant safe T1
+            missing_secs: 0,
+            last_seen_secs_ago: 0,
+        }];
+        let p4_alerts = dispatch_dire.collect_tactical_vision_alerts(
+            &st_dire,
+            Role::Support4,
+            &prefs,
+            &dire_enemies_pushed,
+            &[],
+        );
+        assert!(
+            p4_alerts
+                .iter()
+                .any(|a| a.title.contains("Отвод на :17") && a.title.contains("большой кемп")),
+            "Expected Dire Pos 4 big camp pull alert: {p4_alerts:?}"
+        );
+    }
+
+    #[test]
+    fn fountain_no_tp_fires_once_per_visit_and_respawn() {
+        let mut dispatch = NotificationDispatch::default();
+        let roshan = RoshanTracker::default();
+        let prefs = AlertPrefs::default();
+
+        let mut st = NormalizedGameState {
+            map: GsiMap {
+                matchid: "tp_test".to_string(),
+                clock_time: 650,
+                game_state: "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string(),
+                ..Default::default()
+            },
+            player: GsiPlayer {
+                team_name: "radiant".to_string(),
+                ..Default::default()
+            },
+            hero: GsiHero {
+                name: "npc_dota_hero_lina".to_string(),
+                alive: true,
+                xpos: -6900,
+                ypos: -6400, // Radiant fountain
+                health: 900,
+                max_health: 900,
+                health_percent: 100,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        // 1. Standing on base without TP -> fires ONCE
+        let a1 = dispatch.collect_alerts(&st, Role::Mid, &roshan, &prefs);
+        assert!(
+            a1.iter().any(|a| a.title.contains("без свитка ТП")),
+            "Expected fountain no-TP alert: {a1:?}"
+        );
+
+        // 2. Staying on base 5s later -> MUST NOT spam
+        st.map.clock_time = 655;
+        let a2 = dispatch.collect_alerts(&st, Role::Mid, &roshan, &prefs);
+        assert!(!a2.iter().any(|a| a.title.contains("без свитка ТП")));
+
+        // 3. Leaves base -> dies -> respawns on fountain 60s later -> fires ONCE again
+        st.hero.xpos = -500;
+        st.hero.ypos = -500;
+        st.map.clock_time = 680;
+        let _ = dispatch.collect_alerts(&st, Role::Mid, &roshan, &prefs);
+        st.hero.alive = false;
+        st.map.clock_time = 700;
+        let _ = dispatch.collect_alerts(&st, Role::Mid, &roshan, &prefs);
+        st.hero.alive = true;
+        st.hero.xpos = -6900;
+        st.hero.ypos = -6400;
+        st.map.clock_time = 720;
+        let a3 = dispatch.collect_alerts(&st, Role::Mid, &roshan, &prefs);
+        assert!(
+            a3.iter().any(|a| a.title.contains("без свитка ТП")),
+            "Expected no-TP alert on respawn without TP: {a3:?}"
+        );
+
+        // 4. Buying TP or Travel Boots prevents warning
+        st.hero.alive = false;
+        st.map.clock_time = 770;
+        let _ = dispatch.collect_alerts(&st, Role::Mid, &roshan, &prefs);
+        st.hero.alive = true;
+        st.tp_scroll = Some(crate::gsi::types::GsiItem {
+            name: "item_tpscroll".to_string(),
+            charges: 1,
+            ..Default::default()
+        });
+        st.map.clock_time = 790;
+        let a4 = dispatch.collect_alerts(&st, Role::Mid, &roshan, &prefs);
+        assert!(!a4.iter().any(|a| a.title.contains("без свитка ТП")));
+    }
+
+    #[test]
+    fn combat_tracker_and_post_game_tracker_work_end_to_end() {
+        let mut ct = CombatTracker::default();
+        let t0 = std::time::Instant::now();
+        let mut st = NormalizedGameState {
+            map: GsiMap {
+                matchid: "pg1".to_string(),
+                clock_time: 610,
+                game_state: "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string(),
+                ..Default::default()
+            },
+            player: GsiPlayer {
+                kills: 8,
+                deaths: 2,
+                assists: 11,
+                lasthits: 68,
+                denies: 9,
+                gpm: 625,
+                gold: 600,
+                ..Default::default()
+            },
+            hero: GsiHero {
+                name: "npc_dota_hero_juggernaut".to_string(),
+                alive: true,
+                health: 1000,
+                max_health: 1000,
+                health_percent: 100,
+                buyback_cost: 900,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        assert!(!ct.update(Some(&st), t0));
+        st.hero.health = 720;
+        st.hero.health_percent = 72;
+        assert!(ct.update(Some(&st), t0 + Duration::from_secs(1)));
+        assert!(ct.update(Some(&st), t0 + Duration::from_secs(3)));
+        assert!(!ct.update(Some(&st), t0 + Duration::from_secs(6)));
+
+        // PostGameTracker collects 10m CS and emits summary once on PostGame
+        let mut pgt = PostGameTracker::default();
+        assert!(pgt.update(Some(&st), Role::Carry, None, 1.0).is_none());
+        st.map.clock_time = 1300;
+        let _ = pgt.update(Some(&st), Role::Carry, None, 1.0);
+        st.map.game_state = "DOTA_GAMERULES_STATE_POST_GAME".to_string();
+        let summary = pgt
+            .update(Some(&st), Role::Carry, None, 1.0)
+            .expect("PostGame summary should finalize once");
+        assert!(summary.overlay_title.contains("Оценка"));
+        assert!(summary.overlay_title.contains('\n'));
+        assert!(!summary.takeaways[0].is_empty());
+        assert!(
+            pgt.update(Some(&st), Role::Carry, None, 1.0).is_none(),
+            "Must never re-fire summary on repeated PostGame packets"
+        );
+    }
+
+    #[test]
+    fn no_ward_guess_or_power_rune_alerts_after_35_minutes() {
+        let rosh = RoshanTracker::default();
+        let prefs = AlertPrefs::default();
+        let mut disp = NotificationDispatch::default();
+
+        // At 37:58 (clock = 2278 >= 2100), neither Power Rune timer nor "возможно, поставил вард" fires.
+        let mut st = NormalizedGameState {
+            map: GsiMap {
+                clock_time: 2278,
+                game_state: "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string(),
+                ..Default::default()
+            },
+            player: GsiPlayer {
+                team_name: "radiant".to_string(),
+                ..Default::default()
+            },
+            hero: GsiHero {
+                id: 106,
+                name: "npc_dota_hero_ember_spirit".to_string(),
+                level: 23,
+                alive: true,
+                health: 1600,
+                max_health: 1600,
+                health_percent: 100,
+                mana: 700,
+                max_mana: 700,
+                mana_percent: 100,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let timers_mid = compute_map_timers_for_role(2278, true, Role::Mid);
+        assert!(
+            !timers_mid.iter().any(|t| t.label.contains("усиления")),
+            "Power runes must disappear from HUD timers after 35:00"
+        );
+
+        let a = disp.collect_alerts(&st, Role::Mid, &rosh, &prefs);
+        assert!(
+            !a.iter().any(|x| x.title.contains("усиления")),
+            "Power rune alert must not fire after 35:00"
+        );
+
+        let silencer_missing_in_triangle = TrackedEnemySnapshot {
+            hero_key: "silencer".to_string(),
+            hero_name: "Silencer".to_string(),
+            is_visible: false,
+            is_dead: false,
+            missing_secs: 6,
+            last_seen_secs_ago: 6,
+            u: 0.28,
+            v: 0.72,
+        };
+        let tact = disp.collect_tactical_vision_alerts(
+            &st,
+            Role::Mid,
+            &prefs,
+            &[silencer_missing_in_triangle],
+            &[],
+        );
+        assert!(
+            !tact.iter().any(|x| x.title.contains("поставил вард")),
+            "Enemy ward guess must stop after 35:00"
+        );
+
+        // Before 35:00 (20:00), Power Rune timer is still shown for Mid
+        st.map.clock_time = 1190;
+        let timers_early = compute_map_timers_for_role(1190, true, Role::Mid);
+        assert!(timers_early.iter().any(|t| t.label.contains("усиления")));
+    }
+
+    #[test]
+    fn roshan_early_aegis_loss_and_alive_reset_work() {
+        let mut rosh = RoshanTracker::default();
+        rosh.mark_killed(1200);
+        assert_eq!(rosh.killed_at_clock, Some(1200));
+
+        // Ally/self picks up Aegis at 1205, then uses/drops it at 1290 (elapsed 90s < 292s -> early loss)
+        let mut st = NormalizedGameState {
+            map: GsiMap {
+                clock_time: 1205,
+                game_state: "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string(),
+                roshan_state: Some("respawn_base".to_string()),
+                roshan_state_end_seconds: Some(475),
+                ..Default::default()
+            },
+            hero: GsiHero {
+                name: "npc_dota_hero_sven".to_string(),
+                alive: true,
+                ..Default::default()
+            },
+            main_items: vec![(
+                "slot0".to_string(),
+                GsiItem {
+                    name: "item_aegis".to_string(),
+                    ..Default::default()
+                },
+            )],
+            ..Default::default()
+        };
+        let _ = rosh.sync_from_gsi(&st);
+        assert!(!rosh.aegis_consumed);
+
+        st.map.clock_time = 1290;
+        st.main_items.clear();
+        let _ = rosh.sync_from_gsi(&st);
+        assert!(rosh.aegis_consumed, "Dropping/popping item_aegis early must mark Aegis consumed");
+
+        // At 1470 (30s before 5m mark), consumed Aegis must NEVER warn "Аегис закончится"
+        st.map.clock_time = 1470;
+        let a_30s = rosh.sync_from_gsi(&st);
+        assert!(
+            a_30s.is_none(),
+            "Should not warn about Aegis expiry once Aegis was already lost/popped"
+        );
+        assert!(
+            rosh.status_text(1470, st.map.roshan_state.as_deref())
+                .is_some_and(|s| s.starts_with("Рошан через")),
+            "Status text should immediately switch to Roshan countdown after Aegis is lost"
+        );
+
+        // Once roshan_state reports "alive" after respawn window (>=480s), tracker resets cleanly
+        st.map.clock_time = 1750;
+        st.map.roshan_state = Some("alive".to_string());
+        st.map.roshan_state_end_seconds = Some(0);
+        let _ = rosh.sync_from_gsi(&st);
+        assert!(rosh.killed_at_clock.is_none());
+    }
+
+    #[test]
+    fn holistic_mana_status_evaluates_full_combo_cost() {
+        let mut st = NormalizedGameState {
+            map: GsiMap {
+                clock_time: 1400,
+                game_state: "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string(),
+                ..Default::default()
+            },
+            hero: GsiHero {
+                id: 106,
+                name: "npc_dota_hero_ember_spirit".to_string(),
+                level: 14,
+                alive: true,
+                mana: 140,
+                max_mana: 720,
+                mana_percent: 19,
+                ..Default::default()
+            },
+            abilities: vec![
+                GsiAbility {
+                    slot_index: 0,
+                    name: "ember_spirit_searing_chains".to_string(),
+                    level: 4,
+                    ..Default::default()
+                },
+                GsiAbility {
+                    slot_index: 1,
+                    name: "ember_spirit_sleight_of_fist".to_string(),
+                    level: 4,
+                    ..Default::default()
+                },
+                GsiAbility {
+                    slot_index: 2,
+                    name: "ember_spirit_flame_guard".to_string(),
+                    level: 4,
+                    ..Default::default()
+                },
+                GsiAbility {
+                    slot_index: 3,
+                    name: "ember_spirit_fire_remnant".to_string(),
+                    level: 2,
+                    ultimate: true,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let status = evaluate_hero_mana_status(&st, Role::Mid)
+            .expect("Ember should have holistic mana status");
+        assert!(
+            status.full_combo_cost >= 300,
+            "Full combo cost should sum Q+W+E+R, got {}",
+            status.full_combo_cost
+        );
+        assert_eq!(status.combos_left, Some(0));
+        assert!(status.mana_deficit > 0);
+        assert!(
+            status.hud_badge.contains("Прокаст") || status.hud_badge.contains("Мана"),
+            "Unexpected HUD badge `{}`",
+            status.hud_badge
+        );
+
+        st.hero.mana = 720;
+        st.hero.mana_percent = 100;
+        let full = evaluate_hero_mana_status(&st, Role::Mid).expect("Ember full mana status");
+        assert!(full.combos_left >= Some(1));
+        assert_eq!(full.mana_deficit, 0);
+    }
+
+    #[test]
+    fn buyback_guard_warns_on_thin_margin_and_accidental_spend() {
+        let mut disp = NotificationDispatch::default();
+        let prefs = AlertPrefs::default();
+        let rosh = RoshanTracker::default();
+
+        // Late game: buyback cost 1600, current gold 1720 (thin margin 120 < 260)
+        let mut st = NormalizedGameState {
+            map: GsiMap {
+                matchid: "bb_guard_1".to_string(),
+                clock_time: 1560,
+                game_state: "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string(),
+                ..Default::default()
+            },
+            player: GsiPlayer {
+                gold: 1720,
+                gold_reliable: 900,
+                ..Default::default()
+            },
+            hero: GsiHero {
+                name: "npc_dota_hero_juggernaut".to_string(),
+                level: 19,
+                alive: true,
+                health_percent: 100,
+                mana_percent: 90,
+                buyback_cost: 1600,
+                buyback_cooldown: 0,
+                ..Default::default()
+            },
+            tp_scroll: Some(GsiItem {
+                name: "item_tpscroll".to_string(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        let bb = evaluate_buyback(&st);
+        assert!(bb.guard_active && bb.risk_spending);
+        assert!(bb.purchase_breaks_buyback(450));
+        assert!(!bb.purchase_breaks_buyback(100));
+
+        let a1 = disp.collect_alerts(&st, Role::Carry, &rosh, &prefs);
+        assert!(
+            a1.iter().any(|a| a.title.contains("Страж выкупа") && a.title.contains("120")),
+            "Expected thin reserve Buyback Guard alert, got {:?}",
+            a1.iter().map(|a| &a.title).collect::<Vec<_>>()
+        );
+
+        // Next fight tick after cooldown: player accidentally spent gold and dropped below buyback
+        st.map.clock_time = 1710;
+        st.player.gold = 1350;
+        let a2 = disp.collect_alerts(&st, Role::Carry, &rosh, &prefs);
+        assert!(
+            a2.iter().any(|a| a.title.contains("спустил байбэк")),
+            "Expected spent-buyback alert, got {:?}",
+            a2.iter().map(|a| &a.title).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn smart_neutral_advisor_and_match_context_alerts_work() {
+        let mut disp = NotificationDispatch::default();
+        let prefs = AlertPrefs::default();
+        let enemies = vec![
+            "zuus".to_string(),
+            "skywrath_mage".to_string(),
+            "oracle".to_string(),
+            "bristleback".to_string(),
+        ];
+
+        // At 15:20 (clock 920 -> Tier 2), support Crystal Maiden still wearing Tier 1 Arcane Ring vs heavy magic burst
+        let st = NormalizedGameState {
+            map: GsiMap {
+                matchid: "neut_1".to_string(),
+                clock_time: 920,
+                game_state: "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string(),
+                ..Default::default()
+            },
+            hero: GsiHero {
+                name: "npc_dota_hero_crystal_maiden".to_string(),
+                level: 10,
+                alive: true,
+                mana_percent: 60,
+                ..Default::default()
+            },
+            neutral_item: Some(GsiItem {
+                name: "item_arcane_ring".to_string(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        let plan = evaluate_neutral_advisor(&st, Role::Support5, &enemies);
+        assert_eq!(plan.tier, 2);
+        assert!(plan.upgrade_due, "Stale Tier 1 neutral should trigger Tier 2 upgrade");
+        assert_eq!(plan.enchant_key, "mystical");
+        assert!(plan.board_title.contains("ОБНОВИ НЕЙТРАЛКУ"));
+
+        let focus =
+            build::build_focus_priority_advice_for("crystal_maiden", Role::Support5, &enemies);
+        let ctx_alerts =
+            disp.collect_match_context_alerts(&st, Role::Support5, &enemies, Some(&focus), &prefs);
+        assert!(ctx_alerts.iter().any(|a| a.title.contains("Открыт тир 2 нейтралок")));
+        assert!(ctx_alerts.iter().any(|a| a.title.contains("Фокус в драке №1")));
+
+        // Repeat call same tier must NOT spam neutral or midgame focus again
+        let repeat =
+            disp.collect_match_context_alerts(&st, Role::Support5, &enemies, Some(&focus), &prefs);
+        assert!(repeat.is_empty());
+    }
+
+    #[test]
+    fn post_game_summary_populates_subscores_badges_and_sample() {
+        let mut pgt = PostGameTracker::default();
+        let mut st = NormalizedGameState {
+            map: GsiMap {
+                matchid: "pg_rich".to_string(),
+                clock_time: 610,
+                game_state: "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string(),
+                ..Default::default()
+            },
+            player: GsiPlayer {
+                team_name: "radiant".to_string(),
+                kills: 10,
+                deaths: 1,
+                assists: 12,
+                lasthits: 76,
+                denies: 14,
+                gpm: 680,
+                xpm: 720,
+                gold: 800,
+                ..Default::default()
+            },
+            hero: GsiHero {
+                name: "npc_dota_hero_juggernaut".to_string(),
+                alive: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(pgt.update(Some(&st), Role::Carry, None, 1.0).is_none());
+        st.map.clock_time = 1500;
+        let _ = pgt.update(Some(&st), Role::Carry, None, 1.0);
+        st.map.game_state = "DOTA_GAMERULES_STATE_POST_GAME".to_string();
+        st.map.win_team = "radiant".to_string();
+        let pg = pgt
+            .update(Some(&st), Role::Carry, None, 1.0)
+            .expect("Rich post game summary expected");
+        assert_eq!(pg.match_won, Some(true));
+        assert_eq!(pg.xpm, 720);
+        assert!(pg.score_total >= 70);
+        assert_eq!(pg.sub_scores.len(), 4);
+        assert!(!pg.badges.is_empty());
+        assert!(!pg.next_game_focus.is_empty());
+
+        let sample = build_sample_post_game_summary(Role::Mid, "ember_spirit");
+        assert_eq!(sample.hero_name, "Ember Spirit");
+        assert_eq!(sample.grade, "S");
     }
 }

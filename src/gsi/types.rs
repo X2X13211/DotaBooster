@@ -175,6 +175,7 @@ pub struct NormalizedDraft {
     pub active_team: i32,
     pub time_remaining: i32,
     pub is_pick_turn: bool,
+    pub player_team_is_radiant: Option<bool>,
     pub allied_picks: Vec<String>,
     pub enemy_picks: Vec<String>,
     pub banned_heroes: Vec<String>,
@@ -225,7 +226,9 @@ impl NormalizedGameState {
         } else if self.player.team_name.eq_ignore_ascii_case("dire") {
             Some(3)
         } else {
-            None
+            self.draft
+                .player_team_is_radiant
+                .map(|rad| if rad { 2 } else { 3 })
         }
     }
     pub fn phase(&self) -> MatchPhase {
@@ -373,7 +376,13 @@ fn extract_draft(val: Option<&serde_json::Value>, player_team: &str) -> Normaliz
     let mut radiant_picks = Vec::new();
     let mut dire_picks = Vec::new();
     let mut banned = Vec::new();
-    let mut radiant_is_home = player_team.eq_ignore_ascii_case("radiant");
+    let mut home_from_draft: Option<bool> = if player_team.eq_ignore_ascii_case("radiant") {
+        Some(true)
+    } else if player_team.eq_ignore_ascii_case("dire") {
+        Some(false)
+    } else {
+        None
+    };
 
     for (team_key, is_rad) in [
         ("radiant", true),
@@ -385,10 +394,10 @@ fn extract_draft(val: Option<&serde_json::Value>, player_team: &str) -> Normaliz
             continue;
         };
         if is_rad && team_obj.get("home_team").and_then(|h| h.as_bool()) == Some(true) {
-            radiant_is_home = true;
+            home_from_draft = Some(true);
         }
         if !is_rad && team_obj.get("home_team").and_then(|h| h.as_bool()) == Some(true) {
-            radiant_is_home = false;
+            home_from_draft = Some(false);
         }
 
         let mut picks_here = Vec::new();
@@ -418,6 +427,7 @@ fn extract_draft(val: Option<&serde_json::Value>, player_team: &str) -> Normaliz
         }
     }
 
+    let radiant_is_home = home_from_draft.unwrap_or(false);
     let (allied_picks, enemy_picks) = if radiant_is_home {
         (radiant_picks, dire_picks)
     } else {
@@ -428,6 +438,7 @@ fn extract_draft(val: Option<&serde_json::Value>, player_team: &str) -> Normaliz
         active_team,
         time_remaining,
         is_pick_turn,
+        player_team_is_radiant: home_from_draft,
         allied_picks,
         enemy_picks,
         banned_heroes: banned,

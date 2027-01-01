@@ -166,6 +166,22 @@ impl MatchBuildStage {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct FocusTargetChip {
+    pub hero_key: String,
+    pub hero_name: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FocusPriorityAdvice {
+    pub primary: Vec<FocusTargetChip>,
+    pub avoid: Vec<FocusTargetChip>,
+    pub primary_targets: Vec<String>,
+    pub avoid_first: Vec<String>,
+    pub summary: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct LiveBuildPlan {
     pub stage: MatchBuildStage,
@@ -175,6 +191,7 @@ pub struct LiveBuildPlan {
     pub situational: Vec<RecommendedItem>,
     pub matchup_notes: Vec<String>,
     pub board_threats: Vec<EnemyThreatCard>,
+    pub focus_priority: FocusPriorityAdvice,
     pub counter_advices: Vec<EnemyCounterAdvice>,
 }
 
@@ -460,6 +477,7 @@ pub fn analyze_live_build(
         .cloned();
 
     let board_threats = build_board_threat_cards_for_matchup(&hero_key, &enemy_keys);
+    let focus_priority = build_focus_priority_advice_for(&hero_key, role, &enemy_keys);
     let counter_advices: Vec<EnemyCounterAdvice> = tactical
         .counter_advices
         .into_iter()
@@ -474,7 +492,163 @@ pub fn analyze_live_build(
         situational,
         matchup_notes: tactical.notes,
         board_threats,
+        focus_priority,
         counter_advices,
+    }
+}
+
+/// Computes concise 3-second teamfight focus priority ("who to burst/lock first" & "who NOT to focus first")
+/// from detected/selected enemy heroes.
+pub fn build_focus_priority_advice(enemies: &[String]) -> FocusPriorityAdvice {
+    build_focus_priority_advice_for("", Role::Mid, enemies)
+}
+
+/// Role- and hero-aware 3-second teamfight target priority advisor.
+pub fn build_focus_priority_advice_for(
+    my_hero: &str,
+    role: Role,
+    enemies: &[String],
+) -> FocusPriorityAdvice {
+    if enemies.is_empty() {
+        return FocusPriorityAdvice::default();
+    }
+
+    let _my_norm = normalize_hero_key(my_hero);
+    let mut focus_candidates: Vec<(i32, FocusTargetChip)> = Vec::new();
+    let mut avoid_candidates: Vec<(i32, FocusTargetChip)> = Vec::new();
+
+    for raw in enemies {
+        let ek = normalize_hero_key(raw);
+        if ek.is_empty() {
+            continue;
+        }
+        let name = format_hero_name(&ek);
+        let (mut focus_score, mut focus_reason): (i32, &'static str) = match ek.as_str() {
+            "dazzle" | "oracle" | "wisp" | "io" | "winter_wyvern" => (100, "Сейв"),
+            "enigma" | "warlock" | "witch_doctor" | "phoenix" | "omniknight" => (94, "Ульт-канал"),
+            "pugna" | "shadow_shaman" | "bane" | "silencer" | "rubick" => (90, "Контроль/Сейв"),
+            "sniper" | "tinker" | "arc_warden" | "drow_ranger" | "muerta" => (88, "Тонкий кор"),
+            "zuus" | "skywrath_mage" | "lina" | "invoker" | "leshrac" | "clinkz" => {
+                (83, "Маг. берст")
+            }
+            "obsidian_destroyer" | "storm_spirit" | "puck" | "queenofpain" | "gyrocopter" => {
+                (78, "Высокий урон")
+            }
+            "luna" | "terrorblade" | "shadow_demon" | "keeper_of_the_light" => (76, "Бафф/Урон"),
+            _ => find_catalog_hero(&ek)
+                .map(|c| match c.style {
+                    BuildStyle::SupportBackline5 => (75, "Бэклайн-сейв"),
+                    BuildStyle::CarryRanged => (74, "Тонкий кор"),
+                    BuildStyle::MidMagicCast => (66, "Прокастер"),
+                    BuildStyle::SupportRoam4 => (54, "Инициация"),
+                    BuildStyle::MidTempoBottle | BuildStyle::MidRightClick => (52, "Темпо-кор"),
+                    BuildStyle::CarryProc | BuildStyle::CarryIllusion => (45, "Кор-цель"),
+                    BuildStyle::CarryCleave => (36, "Фронт-керри"),
+                    BuildStyle::OfflaneInitiator => (20, "Инициатор"),
+                    BuildStyle::OfflaneAuraTank => (8, "Жирный танк"),
+                })
+                .unwrap_or((40, "Приоритет")),
+        };
+
+        // Supports prioritize stopping divers & channeling threats before chasing deep backliners.
+        if role.is_support() {
+            match ek.as_str() {
+                "enigma" | "witch_doctor" | "bane" | "crystal_maiden" | "shadow_shaman" => {
+                    focus_score += 12;
+                    focus_reason = "Сбей каст";
+                }
+                "slark" | "phantom_assassin" | "storm_spirit" | "riki" | "ember_spirit"
+                | "antimage" | "weaver" => {
+                    focus_score = focus_score.max(82) + 8;
+                    focus_reason = "Врывается";
+                }
+                _ => {}
+            }
+        }
+
+        if !focus_candidates.iter().any(|(_, c)| c.hero_key == ek) {
+            focus_candidates.push((
+                focus_score,
+                FocusTargetChip {
+                    hero_key: ek.clone(),
+                    hero_name: name.clone(),
+                    reason: focus_reason.to_string(),
+                },
+            ));
+        }
+
+        let (avoid_score, avoid_reason) = match ek.as_str() {
+            "bristleback" => (100, "Иглы со спины"),
+            "medusa" => (98, "Щит маны"),
+            "abaddon" => (95, "Ульт-лечение"),
+            "wraith_king" | "skeleton_king" => (92, "2-я жизнь"),
+            "centaur" | "axe" => (90, "Обратка/Агр"),
+            "tidehunter" => (88, "Контр-ульт"),
+            "underlord" | "timbersaw" | "shredder" => (85, "Броня/Аура"),
+            "spectre" | "primal_beast" | "undying" | "dragon_knight" => (78, "Впитывает урон"),
+            _ => (0, ""),
+        };
+        if avoid_score >= 78 && !avoid_candidates.iter().any(|(_, c)| c.hero_key == ek) {
+            avoid_candidates.push((
+                avoid_score,
+                FocusTargetChip {
+                    hero_key: ek,
+                    hero_name: name,
+                    reason: avoid_reason.to_string(),
+                },
+            ));
+        }
+    }
+
+    focus_candidates.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.hero_name.cmp(&b.1.hero_name))
+    });
+    avoid_candidates.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.hero_name.cmp(&b.1.hero_name))
+    });
+
+    let primary: Vec<FocusTargetChip> = focus_candidates
+        .into_iter()
+        .filter(|(sc, _)| *sc >= 62)
+        .take(2)
+        .map(|(_, c)| c)
+        .collect();
+    let avoid: Vec<FocusTargetChip> = avoid_candidates
+        .into_iter()
+        .filter(|(_, c)| !primary.iter().any(|p| p.hero_key == c.hero_key))
+        .take(2)
+        .map(|(_, c)| c)
+        .collect();
+
+    let primary_targets: Vec<String> = primary.iter().map(|c| c.hero_name.clone()).collect();
+    let avoid_first: Vec<String> = avoid.iter().map(|c| c.hero_name.clone()).collect();
+
+    let focus_phrase = primary
+        .iter()
+        .map(|c| format!("{} ({})", c.hero_name, c.reason))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let avoid_phrase = avoid
+        .iter()
+        .map(|c| c.hero_name.clone())
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let summary = match (focus_phrase.is_empty(), avoid_phrase.is_empty()) {
+        (false, false) => format!("Фокус №1: {focus_phrase} · Не врывайся в {avoid_phrase}"),
+        (false, true) => format!("Фокус №1: {focus_phrase}"),
+        (true, false) => format!("Не сливай фокус в {avoid_phrase}"),
+        (true, true) => String::new(),
+    };
+
+    FocusPriorityAdvice {
+        primary,
+        avoid,
+        primary_targets,
+        avoid_first,
+        summary,
     }
 }
 
@@ -4100,5 +4274,33 @@ mod tests {
             "Expected distinct hero-specific starter packs, got only {}: {unique_packs:?}",
             unique_packs.len()
         );
+    }
+
+    #[test]
+    fn focus_priority_highlights_backline_savers_and_avoids_bait_tanks() {
+        let enemies = vec![
+            "bristleback".to_string(),
+            "dazzle".to_string(),
+            "sniper".to_string(),
+            "centaur".to_string(),
+            "earthshaker".to_string(),
+        ];
+        let fp = build_focus_priority_advice(&enemies);
+        assert!(fp.primary_targets.iter().any(|h| h == "Dazzle"));
+        assert!(fp.avoid_first.iter().any(|h| h == "Bristleback"));
+        assert!(fp.primary.iter().any(|c| c.hero_key == "dazzle" && c.reason == "Сейв"));
+        assert!(fp.avoid.iter().any(|c| c.hero_key == "bristleback" && !c.reason.is_empty()));
+        assert!(fp.summary.contains("Фокус №1"));
+        assert!(fp.summary.contains("Не врывайся"));
+
+        // Supports prioritize stopping divers/channellers when relevant
+        let dive_enemies = vec![
+            "slark".to_string(),
+            "enigma".to_string(),
+            "tidehunter".to_string(),
+        ];
+        let sup_fp = build_focus_priority_advice_for("lion", Role::Support5, &dive_enemies);
+        assert!(sup_fp.primary.iter().any(|c| c.hero_key == "enigma" && c.reason == "Сбей каст"));
+        assert!(sup_fp.primary.iter().any(|c| c.hero_key == "slark"));
     }
 }

@@ -28,6 +28,15 @@ pub struct ActiveWardSpot {
     pub detail: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct TrackedFriendlyWard {
+    pub u: f32,
+    pub v: f32,
+    pub is_sentry: bool,
+    pub expires_clock: i32,
+    pub exact_timer: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct WardAdvisor {
     last_match_id: String,
@@ -37,7 +46,9 @@ pub struct WardAdvisor {
     prev_sen_charges: Option<i32>,
     active_prompt_started_clock: Option<i32>,
     last_prompt_clock: Option<i32>,
+    initialized_friendly_scan: bool,
     pub active_spots: Vec<ActiveWardSpot>,
+    pub friendly_wards: Vec<TrackedFriendlyWard>,
 }
 
 impl WardAdvisor {
@@ -48,7 +59,86 @@ impl WardAdvisor {
         self.prev_sen_charges = None;
         self.active_prompt_started_clock = None;
         self.last_prompt_clock = None;
+        self.initialized_friendly_scan = false;
         self.active_spots.clear();
+        self.friendly_wards.clear();
+    }
+
+    pub fn prompt_remaining_secs(&self, clock: i32) -> Option<u16> {
+        self.active_prompt_started_clock
+            .map(|start| (30 - (clock - start)).clamp(0, 30) as u16)
+    }
+
+    /// Tracks friendly Observer (360s) and Sentry (420s) wards on `minimap_objects`.
+    /// Immediately prunes any dewarded or expired wards, and avoids fabricating false 6:00 timers
+    /// for pre-existing wards when attaching mid-match.
+    pub fn update_friendly_ward_timers(&mut self, state: &NormalizedGameState) {
+        if !state.map.matchid.is_empty() && state.map.matchid != self.last_match_id {
+            self.last_match_id = state.map.matchid.clone();
+            self.reset();
+        }
+        if !matches!(state.phase(), MatchPhase::PreGame | MatchPhase::InProgress) {
+            self.friendly_wards.clear();
+            self.initialized_friendly_scan = false;
+            return;
+        }
+        if state.my_team_id().is_none() {
+            return;
+        }
+
+        let clock = state.map.clock_time;
+        let (obs_uvs, sen_uvs) = existing_friendly_wards_uv(state);
+        let mut observed: Vec<(bool, f32, f32)> =
+            Vec::with_capacity(obs_uvs.len() + sen_uvs.len());
+        for (u, v) in obs_uvs {
+            observed.push((false, u, v));
+        }
+        for (u, v) in sen_uvs {
+            observed.push((true, u, v));
+        }
+
+        let mid_match_first_scan = !self.initialized_friendly_scan
+            && state.phase() == MatchPhase::InProgress
+            && clock > 45;
+
+        let mut next_wards: Vec<TrackedFriendlyWard> = Vec::with_capacity(observed.len());
+        let mut used_prev = vec![false; self.friendly_wards.len()];
+
+        for (is_sentry, u, v) in observed {
+            let best_idx = self
+                .friendly_wards
+                .iter()
+                .enumerate()
+                .filter(|(idx, w)| !used_prev[*idx] && w.is_sentry == is_sentry)
+                .map(|(idx, w)| (idx, (w.u - u).hypot(w.v - v)))
+                .filter(|&(_, d)| d <= 0.045)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(idx, _)| idx);
+
+            if let Some(idx) = best_idx {
+                used_prev[idx] = true;
+                let mut prev = self.friendly_wards[idx].clone();
+                prev.u = u;
+                prev.v = v;
+                if !prev.exact_timer || clock < prev.expires_clock {
+                    next_wards.push(prev);
+                }
+            } else {
+                let ttl = if is_sentry { 420 } else { 360 };
+                next_wards.push(TrackedFriendlyWard {
+                    u,
+                    v,
+                    is_sentry,
+                    expires_clock: clock + ttl,
+                    exact_timer: !mid_match_first_scan,
+                });
+            }
+        }
+
+        self.friendly_wards = next_wards;
+        if !state.minimap_objects.is_empty() || state.phase() == MatchPhase::InProgress {
+            self.initialized_friendly_scan = true;
+        }
     }
 
     fn try_fire(&mut self, key: &str, cycle: i32) -> bool {
@@ -95,6 +185,7 @@ impl WardAdvisor {
             self.last_match_id = state.map.matchid.clone();
             self.reset();
         }
+        self.update_friendly_ward_timers(state);
 
         if !enabled || matches!(role, Role::Carry | Role::Offlane) {
             self.active_spots.clear();
@@ -1140,5 +1231,58 @@ mod tests {
             obs.u,
             obs.v
         );
+    }
+
+    #[test]
+    fn tracks_friendly_ward_timers_and_prunes_when_dewarded() {
+        let mut adv = WardAdvisor::default();
+        let mut st = NormalizedGameState {
+            map: GsiMap {
+                matchid: "live_wards".to_string(),
+                clock_time: 10,
+                game_state: "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS".to_string(),
+                ..Default::default()
+            },
+            player: GsiPlayer {
+                team_name: "radiant".to_string(),
+                ..Default::default()
+            },
+            hero: GsiHero {
+                alive: true,
+                ..Default::default()
+            },
+            minimap_objects: vec![
+                crate::gsi::types::GsiMinimapObject {
+                    unitname: "npc_dota_observer_wards".to_string(),
+                    image: "minimap_ward_obs".to_string(),
+                    team: 2,
+                    xpos: 0,
+                    ypos: 0,
+                },
+                crate::gsi::types::GsiMinimapObject {
+                    unitname: "npc_dota_sentry_wards".to_string(),
+                    image: "minimap_ward_sentry".to_string(),
+                    team: 2,
+                    xpos: 1200,
+                    ypos: 800,
+                },
+            ],
+            ..Default::default()
+        };
+
+        adv.update_friendly_ward_timers(&st);
+        assert_eq!(adv.friendly_wards.len(), 2);
+        let obs = adv.friendly_wards.iter().find(|w| !w.is_sentry).unwrap();
+        let sen = adv.friendly_wards.iter().find(|w| w.is_sentry).unwrap();
+        assert!(obs.exact_timer);
+        assert_eq!(obs.expires_clock, 370); // 10 + 360
+        assert_eq!(sen.expires_clock, 430); // 10 + 420
+
+        // Deward observer -> prunes immediately
+        st.map.clock_time = 100;
+        st.minimap_objects.retain(|o| o.unitname.contains("sentry"));
+        adv.update_friendly_ward_timers(&st);
+        assert_eq!(adv.friendly_wards.len(), 1);
+        assert!(adv.friendly_wards[0].is_sentry);
     }
 }

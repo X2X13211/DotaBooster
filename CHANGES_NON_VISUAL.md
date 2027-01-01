@@ -113,3 +113,41 @@
   - `audio` — **2** (валидация 38×2 клипов `24 kHz`, маршрутизация динамических реплик в TTS и `wav_volume_and_wsola_speed_scaling_preserve_valid_riff`);
   - `overlay::win32_overlay` — **1** (`embeds_and_draws_db_avatar_in_dock_hud_and_board` — 5 тем `AppTheme::ALL`, HUD, меню, оверлей драфта и доска).
 - **Собранный бинарник**: `target\release\dotabuster.exe` / `target\release\DotaBooster.exe`.
+
+---
+
+## 4. Последующие доработки после коммита `b1d41c2b`
+
+### 4.1. Изменённые файлы (список)
+1. [`src/coach/mod.rs`](./src/coach/mod.rs) — отводы, фонтан ТП, `CombatTracker`, целостная мана, лимит `35:00`, Рошан 8–11 мин + ранний Аегис, Страж выкупа, подбор нейтралки/чар, расширенная аналитика `PostGameSummary`.
+2. [`src/coach/build.rs`](./src/coach/build.rs) — стартовые сборки Dota2ProTracker, 3-секундный фокус-приоритет (`FocusTargetChip`, `build_focus_priority_advice_for`).
+3. [`src/coach/draft.rs`](./src/coach/draft.rs) — командный шанс победы `ours_win_pct`, `ally_synergy_and_balance_bonus`, `compute_team_draft_winchance`.
+4. [`src/coach/wards.rs`](./src/coach/wards.rs) — трекинг живых дружеских вардов `TrackedFriendlyWard` (`update_friendly_ward_timers`) и точное снятие при деварде.
+5. [`src/vision/mod.rs`](./src/vision/mod.rs) — геометрия драфта `106×34` (~133 px шаг), отключение `scan_topbar_teams` в `Drafting`, защита миникарты от фантомов/1-кадровых MIA, парсер `console.log` для Рошана/Аегиса (`extract_combat_log_roshan_events`).
+6. [`src/gsi/types.rs`](./src/gsi/types.rs) — `NormalizedDraft.player_team_is_radiant`, обработка `roshan_state` / `roshan_state_end_seconds`.
+7. [`src/overlay/mod.rs`](./src/overlay/mod.rs) — центровка и таймеры вардов на миникарте `256×256`, затухание панелей в бою, `%` драфта команды, HUD-индикатор Стража выкупа, футер 3-сек. фокуса в `BuildWindowData`, постоянное окно «Карточка матча» (`hwnd_postgame`).
+8. [`src/ui/mod.rs`](./src/ui/mod.rs) — интеграция фокуса, Стража выкупа, нейтралок/чар, `ConsumeAegis`, `DismissPostGame` и `TestPostGameCard` в `LiveCoachCore` и интерфейсе.
+9. [`src/audio/mod.rs`](./src/audio/mod.rs) — реплики и проговаривание новых событий тренера.
+
+### 4.2. Подробное описание изменений
+- **Отводы, ТП и замесы (`src/coach/mod.rs`, `src/overlay/mod.rs`)**:
+  - Тайминги отводов саппортов `:15` и `:45` привязываются к отпушенности линии (`evaluate_support_pull_equilibrium`), пропуская слишком раннее `0:15`, когда крипы ещё не дошли до вышки.
+  - На фонтане при пустом слоте `tp_scroll` звучит одноразовое напоминание до выхода с базы.
+  - `CombatTracker` отслеживает получение/нанесение урона в замесе с гистерезисом 4с и плавно снижает непрозрачность оверлея, чтобы не мешать кликать.
+- **Стартовые закупы, Драфтер и фокус за 3 секунды (`src/coach/build.rs`, `src/coach/draft.rs`, `src/vision/mod.rs`, `src/gsi/types.rs`)**:
+  - Стартовые паки обновлены с опорой на Dota2ProTracker.
+  - Починен драфтер в All Pick: пересчитана область захвата верхних портретов `scan_draft_header_teams`, добавлен фоллбэк стороны команды `player_team_is_radiant`, а в `DraftAdvice` добавлены расчёт шанса победы пика команды `ours_win_pct` и синергия с союзниками.
+  - В `FocusPriorityAdvice` добавлены структурированные цели `primary`/`avoid` с причинами («Сейв», «Ульт-канал», «Врывается», «Сбей каст», «Иглы со спины», «2-я жизнь») и ролевой корректировкой (`build_focus_priority_advice_for`); цель №1 выводится прямо внизу окна сборки за < 3 секунды и разовым алертом в мидгейме.
+- **Мана, 35-я минута, Рошан/Аегис и фантомы миникарты (`src/coach/mod.rs`, `src/vision/mod.rs`, `src/ui/mod.rs`)**:
+  - `evaluate_hero_mana_status` считает стоимость полного прокаста (`Q+W+E+R` + активные предметы) и дефицит/остаток комбо (исправлено `.then(|| ...)` вместо энергичного `.then_some` с делением на ноль).
+  - После `35:00` (`clock >= 2100`) полностью отключаются оповещения «возможно, поставил вард» в тройке/лесу, а также таймеры и алерты «Рун усиления».
+  - Исправлен таймер Рошана под современный патч (**8:00–11:00**, `480..=660с`), поддержана ранняя потеря Аегиса (через исчезновение `item_aegis` `< 292с`, GSI `events`, `console.log`, кнопку «Аегис слит»), сброс по `roshan_state == "alive"` и прямой показ «Рошан через M:SS» после слива.
+  - На миникарте убраны ложные 1-кадровые враги (`minimap_discovered_enemies` требует `>= 3` попаданий; порог `0.72` / `+0.05`, `rgb_patch_std >= 20.0`), при уже известных 5 врагах новые герои не выдумываются, кластерный детектор требует `count >= 28`, а переход в MIA закрыт при `seen_hits < 2`.
+- **Страж выкупа, Нейтралки/Чары и Постоянная Карточка матча (`src/coach/mod.rs`, `src/overlay/mod.rs`, `src/ui/mod.rs`)**:
+  - **Страж выкупа (`BuybackStatus`)**: с 20:00 отслеживает запас золота после байбэка (`reserve_after_buyback < 260`), дефицит (`<= 380`), предупреждает при потере выкупа, подавляет тост покупки дорогого слота (кроме BKB) при риске потери выкупа и подсвечивает предупреждение в HUD/окне сборки.
+  - **Нейтралка и чары (`evaluate_neutral_advisor`)**: подбирает артефакты и зачарование (`Mystical`, `Keen-Eyed`, `Tough`, `Vampiric/Alert`, `Greedy`, `Brawny`, `Quickened`) под героя, роль и пик врагов, выявляет устаревший тир и разово напоминает при открытии Т2–Т4.
+  - **Карточка матча (`hwnd_postgame`)**: после окончания игры открывается отдельное постоянное окно с результатом, XPM, оценкой, 4 шкалами (`Фарм`, `Драки`, `Тайминги`, `Дисциплина`), бейджами, выводами и фокусом на следующий матч (без тост-уведомления; закрывается только по кнопке «Закрыть ×» или старту следующей игры).
+
+### 4.3. Проверка (обновлено)
+- `cargo test --release --bin dotabuster`: **76 passed; 0 failed; 1 ignored** (`meta::tests::live_winhttp_fetches_opendota`).
+- `cargo build --release --bin dotabuster` → `target\release\dotabuster.exe` / `target\release\DotaBooster.exe`.

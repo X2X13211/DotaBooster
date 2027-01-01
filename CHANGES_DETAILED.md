@@ -88,3 +88,24 @@
 ## Итоговая проверка и релизная сборка
 - `cargo test --release --bin dotabuster`: **63 passed; 0 failed; 1 ignored** (`meta::tests::live_winhttp_fetches_opendota`), 0 новых предупреждений Rust.
 - `cargo build --release --bin dotabuster` → собран `target\release\dotabuster.exe` / `target\release\DotaBooster.exe`.
+
+---
+
+## Обновление после коммита `b1d41c2b` (все доработки в ветке `develop_branch_1`)
+
+### Изменённые файлы (9 файлов кода + документация)
+| Файл | Суть изменений |
+|---|---|
+| [`src/coach/mod.rs`](./src/coach/mod.rs) | Отводы саппортов (`:15` / `:45` по отпушу волны, пропуск раннего 0:15), одноразовый алерт ТП на фонтане, `CombatTracker`, целостный анализ маны (`evaluate_hero_mana_status` по полному прокасту `Q+W+E+R` + активные предметы + защита `.then(\|\|)`), отключение вардов/рун усиления после `35:00` (`clock >= 2100`), Рошан `480..=660с` + ранний слив/трата Аегиса, ночь/катапульты/4+ MIA смок, **Страж выкупа** (`BuybackStatus`, потеря/тонкий резерв), **умный подбор нейтралки и чар** (`evaluate_neutral_advisor`), расширенная **«Карточка матча»** (`PostGameTracker`/`PostGameSummary`: исход, XPM, 4 шкалы, бейджи, цель на след. матч) |
+| [`src/coach/build.rs`](./src/coach/build.rs) | Обновление стартовых закупов под Dota2ProTracker; ролевой/героический приоритет фокуса в замесе за 3 секунды (`FocusTargetChip`, `FocusPriorityAdvice::primary`/`avoid`, `build_focus_priority_advice_for`) |
+| [`src/coach/draft.rs`](./src/coach/draft.rs) | Механики драфтера из PTS Booster: командный процент победы пика (`DraftAdvice::ours_win_pct`), `ally_synergy_and_balance_bonus` и `compute_team_draft_winchance` |
+| [`src/coach/wards.rs`](./src/coach/wards.rs) | Живые таймеры жизни своих Observer (`360с`) и Sentry (`420с`) вардов на миникарте (`TrackedFriendlyWard`, `update_friendly_ward_timers`), мгновенное удаление при деварде |
+| [`src/vision/mod.rs`](./src/vision/mod.rs) | Реальная сетка All Pick в `scan_draft_header_teams` (`106×34`, шаг ~133 px) и отключение `scan_topbar_teams` на драфте; подавление 1-кадровых фантомов и ложных MIA-меток (`minimap_discovered_enemies >= 3`, порог `0.72` / `+0.05`, `rgb_patch_std >= 20.0`, `count >= 28` в `find_minimap_enemy_hero_clusters_scaled`, `seen_hits >= 2` для MIA, лимит 25с для неизвестных меток); инкрементальный разбор `console.log` для Рошана/Аегиса (`extract_combat_log_roshan_events`, `take_console_roshan_events`) |
+| [`src/gsi/types.rs`](./src/gsi/types.rs) | `NormalizedDraft.player_team_is_radiant` (определение стороны до выбора героя) и поддержка `roshan_state` / `roshan_state_end_seconds` / `events` |
+| [`src/overlay/mod.rs`](./src/overlay/mod.rs) | Точное центрирование колец и живых таймеров вардов на миникарте (`MinimapFriendlyWardPin`, `stroke_arc_ring`); полупрозрачность панелей в замесе (`set_combat_state`); процент пика `ПИК X%` и сводка врагов в оверлее драфта; жёлтая подсветка Стража выкупа в HUD (`status_warning`); нижняя 3-сек. строка Фокуса / Стража выкупа в окне сборки (`compute_build_window_layout_ext`); отдельное постоянное окно **«Карточка матча»** `hwnd_postgame` (`PostGameOverlayData`, `render_postgame_overlay`, кнопка `Закрыть ×`, не уведомление-тост) |
+| [`src/ui/mod.rs`](./src/ui/mod.rs) | Синхронизация `sync_post_game_overlay` и `HotkeyEvent::DismissPostGame` / `TestPostGameCard`, кнопка «Аегис слит» (`ConsumeAegis`), передача событий `console.log`, блоки «Приоритет фокуса за 3 секунды» и карточки нейтралок/чар во вкладке «Матч», защита от траты на дорогой слот при Страже выкупа |
+| [`src/audio/mod.rs`](./src/audio/mod.rs) | Поддержка озвучки новых реплик тренера (ТП на фонтане, отводы, Рошан/Аегис, Страж выкупа, нейтралки, разбор матча) |
+
+### Итоговая проверка сборки и тестов (актуально)
+- `cargo test --release --bin dotabuster`: **76 passed; 0 failed; 1 ignored** (`meta::tests::live_winhttp_fetches_opendota`).
+- `cargo build --release --bin dotabuster` → обновлён `target\release\dotabuster.exe` / `target\release\DotaBooster.exe`.
