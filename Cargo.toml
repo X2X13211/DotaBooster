@@ -1,6 +1,6 @@
 [package]
 name = "dotabuster"
-version = "0.1.0"
+version = "0.3.6"
 edition = "2021"
 description = "Minimal Dota 2 GSI companion and live in-game overlay coach for Windows"
 

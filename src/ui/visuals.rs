@@ -2,6 +2,29 @@ use crate::coach::draft::{HeroAttr, HeroProfile};
 use crate::coach::{MapTimerItem, Role};
 use crate::overlay::OverlayPosition;
 use eframe::egui::{self, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Stroke, Vec2};
+use std::sync::{Mutex, OnceLock};
+
+fn dota_minimap_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    static MINIMAP_TEX: OnceLock<Mutex<Option<egui::TextureHandle>>> = OnceLock::new();
+    const DOTA_MINIMAP_PNG: &[u8] = include_bytes!("../../assets/dota_minimap.png");
+
+    let slot = MINIMAP_TEX.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = slot.lock() {
+        if let Some(ref handle) = *guard {
+            return Some(handle.clone());
+        }
+        if let Ok(dyn_img) = image::load_from_memory(DOTA_MINIMAP_PNG) {
+            let rgba = dyn_img.into_rgba8();
+            let (w, h) = rgba.dimensions();
+            let cimg =
+                egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw());
+            let tex = ctx.load_texture("dota_minimap_bg", cimg, egui::TextureOptions::LINEAR);
+            *guard = Some(tex.clone());
+            return Some(tex);
+        }
+    }
+    None
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum AppTheme {
@@ -9,7 +32,8 @@ pub enum AppTheme {
     #[serde(alias = "FrostLight")]
     CrimsonDark,
     MidnightBlue,
-    EmeraldGrove,
+    #[serde(alias = "EmeraldGrove")]
+    Burgundy,
     VoidAmethyst,
     ImmortalGold,
 }
@@ -18,7 +42,7 @@ impl AppTheme {
     pub const ALL: [AppTheme; 5] = [
         AppTheme::CrimsonDark,
         AppTheme::MidnightBlue,
-        AppTheme::EmeraldGrove,
+        AppTheme::Burgundy,
         AppTheme::VoidAmethyst,
         AppTheme::ImmortalGold,
     ];
@@ -27,9 +51,19 @@ impl AppTheme {
         match self {
             Self::CrimsonDark => "Багряная",
             Self::MidnightBlue => "Полночь",
-            Self::EmeraldGrove => "Изумруд",
+            Self::Burgundy => "Бургунди",
             Self::VoidAmethyst => "Пустота",
             Self::ImmortalGold => "Золото",
+        }
+    }
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::CrimsonDark => "crimson",
+            Self::MidnightBlue => "midnight",
+            Self::Burgundy => "burgundy",
+            Self::VoidAmethyst => "void",
+            Self::ImmortalGold => "gold",
         }
     }
 
@@ -126,34 +160,34 @@ const THEMES: [ThemePalette; 5] = [
         red: Color32::from_rgb(232, 92, 104),
         blue: Color32::from_rgb(98, 178, 252),
     },
-    // 2: EmeraldGrove ("Изумруд")
+    // 2: Burgundy ("Бургунди")
     ThemePalette {
-        sidebar_bg: Color32::from_rgb(13, 21, 19),
-        bg: Color32::from_rgb(16, 25, 22),
-        card: Color32::from_rgb(22, 33, 29),
-        card_hero: Color32::from_rgb(19, 40, 32),
-        card_alt: Color32::from_rgb(29, 43, 38),
-        hover: Color32::from_rgb(36, 54, 47),
-        active: Color32::from_rgb(32, 48, 42),
-        press: Color32::from_rgb(28, 62, 48),
-        pill_bg: Color32::from_rgb(24, 38, 33),
-        pill_hover: Color32::from_rgb(34, 52, 45),
-        pill_press: Color32::from_rgb(42, 64, 55),
-        pill_border: Color32::from_rgb(46, 68, 59),
-        track_bg: Color32::from_rgb(40, 58, 51),
-        toggle_on_bg: Color32::from_rgb(22, 56, 40),
-        border: Color32::from_rgb(42, 62, 54),
-        border_accent: Color32::from_rgb(52, 148, 102),
-        text: Color32::from_rgb(238, 248, 242),
-        muted: Color32::from_rgb(142, 170, 156),
-        subtle: Color32::from_rgb(96, 124, 110),
-        accent: Color32::from_rgb(56, 198, 132),
-        accent_hover: Color32::from_rgb(76, 216, 150),
-        accent_press: Color32::from_rgb(40, 156, 102),
-        gold: Color32::from_rgb(232, 182, 82),
-        green: Color32::from_rgb(78, 210, 146),
-        red: Color32::from_rgb(226, 90, 98),
-        blue: Color32::from_rgb(86, 174, 232),
+        sidebar_bg: Color32::from_rgb(20, 12, 16),
+        bg: Color32::from_rgb(24, 14, 19),
+        card: Color32::from_rgb(35, 20, 27),
+        card_hero: Color32::from_rgb(47, 22, 34),
+        card_alt: Color32::from_rgb(45, 26, 35),
+        hover: Color32::from_rgb(60, 32, 45),
+        active: Color32::from_rgb(54, 28, 40),
+        press: Color32::from_rgb(76, 32, 50),
+        pill_bg: Color32::from_rgb(42, 23, 32),
+        pill_hover: Color32::from_rgb(58, 30, 43),
+        pill_press: Color32::from_rgb(72, 36, 52),
+        pill_border: Color32::from_rgb(86, 40, 58),
+        track_bg: Color32::from_rgb(56, 32, 44),
+        toggle_on_bg: Color32::from_rgb(82, 26, 46),
+        border: Color32::from_rgb(72, 36, 51),
+        border_accent: Color32::from_rgb(132, 52, 78),
+        text: Color32::from_rgb(246, 238, 242),
+        muted: Color32::from_rgb(168, 138, 152),
+        subtle: Color32::from_rgb(122, 92, 106),
+        accent: Color32::from_rgb(176, 48, 84),
+        accent_hover: Color32::from_rgb(202, 66, 104),
+        accent_press: Color32::from_rgb(138, 34, 64),
+        gold: Color32::from_rgb(232, 178, 86),
+        green: Color32::from_rgb(76, 194, 138),
+        red: Color32::from_rgb(224, 78, 96),
+        blue: Color32::from_rgb(98, 166, 236),
     },
     // 3: VoidAmethyst ("Пустота")
     ThemePalette {
@@ -285,6 +319,29 @@ pub fn draw_account_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
     painter.add(egui::Shape::line(shoulder, s));
 }
 
+/// Outlined eye icon for password visibility toggle.
+pub fn draw_eye_icon(painter: &egui::Painter, c: Pos2, revealed: bool, color: Color32) {
+    let s = Stroke::new(1.45_f32, color);
+    let mut upper = Vec::with_capacity(9);
+    let mut lower = Vec::with_capacity(9);
+    for i in 0..=8 {
+        let t = i as f32 / 8.0;
+        let x = egui::lerp((c.x - 7.0)..=(c.x + 7.0), t);
+        let arc = (std::f32::consts::PI * t).sin() * 4.4;
+        upper.push(Pos2::new(x, c.y - arc));
+        lower.push(Pos2::new(x, c.y + arc));
+    }
+    painter.add(egui::Shape::line(upper, s));
+    painter.add(egui::Shape::line(lower, s));
+    painter.circle_stroke(c, 2.2, s);
+    if !revealed {
+        painter.line_segment(
+            [Pos2::new(c.x - 6.2, c.y + 5.2), Pos2::new(c.x + 6.2, c.y - 5.2)],
+            s,
+        );
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SidebarIcon {
     Home,
@@ -294,6 +351,7 @@ pub enum SidebarIcon {
     Match,
     MyHeroes,
     Settings,
+    Bug,
 }
 
 fn cubic_bezier_pt(p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, t: f32) -> Pos2 {
@@ -486,6 +544,47 @@ pub fn draw_sidebar_icon(painter: &egui::Painter, c: Pos2, kind: SidebarIcon, co
             }
             painter.add(egui::Shape::closed_line(pts, st));
         }
+        SidebarIcon::Bug => {
+            // Antennae
+            painter.line_segment([p(8.2, 3.3), p(10.1, 5.4)], st);
+            painter.line_segment([p(15.8, 3.3), p(13.9, 5.4)], st);
+
+            // Head arch above thorax collar
+            let head_arch = vec![
+                p(8.6, 8.6),
+                p(9.1, 6.4),
+                p(10.4, 5.2),
+                p(12.0, 4.9),
+                p(13.6, 5.2),
+                p(14.9, 6.4),
+                p(15.4, 8.6),
+            ];
+            painter.add(egui::Shape::line(head_arch, st));
+
+            // Beetle body capsule (flat collar at y=8.6 down to rounded bottom at y=20.4)
+            let mut body_pts = Vec::with_capacity(14);
+            body_pts.push(p(7.2, 8.6));
+            body_pts.push(p(16.8, 8.6));
+            body_pts.push(p(16.8, 15.2));
+            for i in 1..=10 {
+                let ang = (i as f32 / 10.0) * std::f32::consts::PI;
+                let vx = 12.0 + 4.8 * ang.cos();
+                let vy = 15.2 + 5.2 * ang.sin();
+                body_pts.push(p(vx, vy));
+            }
+            painter.add(egui::Shape::closed_line(body_pts, st));
+
+            // Center wing split
+            painter.line_segment([p(12.0, 8.6), p(12.0, 20.4)], st);
+
+            // Six angled legs
+            painter.add(egui::Shape::line(vec![p(7.2, 10.8), p(5.0, 9.7), p(4.0, 8.0)], st));
+            painter.add(egui::Shape::line(vec![p(16.8, 10.8), p(19.0, 9.7), p(20.0, 8.0)], st));
+            painter.line_segment([p(7.2, 14.0), p(3.8, 14.0)], st);
+            painter.line_segment([p(16.8, 14.0), p(20.2, 14.0)], st);
+            painter.add(egui::Shape::line(vec![p(7.4, 17.0), p(5.2, 18.2), p(4.2, 20.0)], st));
+            painter.add(egui::Shape::line(vec![p(16.6, 17.0), p(18.8, 18.2), p(19.8, 20.0)], st));
+        }
     }
 }
 
@@ -576,12 +675,10 @@ pub enum SettingIcon {
     Lines,
     WaveBars,
     Speed,
-    Subtitles,
     Bell,
     WardTarget,
     FarmRoute,
     MapFold,
-    VolumeOff,
     Pin,
     MiniWindow,
 }
@@ -1935,16 +2032,6 @@ pub fn draw_setting_icon(painter: &egui::Painter, c: Pos2, kind: SettingIcon, co
             painter.line_segment([Pos2::new(c.x, c.y + 1.8), Pos2::new(c.x + 3.2, c.y - 2.2)], s);
             painter.circle_filled(Pos2::new(c.x, c.y + 1.8), 1.4, color);
         }
-        SettingIcon::Subtitles => {
-            painter.rect_stroke(
-                Rect::from_center_size(c, Vec2::new(12.0, 9.0)),
-                CornerRadius::same(2),
-                s,
-                egui::StrokeKind::Inside,
-            );
-            painter.line_segment([Pos2::new(c.x - 3.5, c.y + 1.5), Pos2::new(c.x - 0.5, c.y + 1.5)], s);
-            painter.line_segment([Pos2::new(c.x + 0.8, c.y + 1.5), Pos2::new(c.x + 3.5, c.y + 1.5)], s);
-        }
         SettingIcon::Bell => {
             painter.add(egui::Shape::closed_line(
                 vec![
@@ -1993,27 +2080,6 @@ pub fn draw_setting_icon(painter: &egui::Painter, c: Pos2, kind: SettingIcon, co
                 ],
                 s,
             ));
-        }
-        SettingIcon::VolumeOff => {
-            painter.add(egui::Shape::closed_line(
-                vec![
-                    Pos2::new(c.x - 5.2, c.y - 2.0),
-                    Pos2::new(c.x - 2.6, c.y - 2.0),
-                    Pos2::new(c.x + 0.6, c.y - 4.6),
-                    Pos2::new(c.x + 0.6, c.y + 4.6),
-                    Pos2::new(c.x - 2.6, c.y + 2.0),
-                    Pos2::new(c.x - 5.2, c.y + 2.0),
-                ],
-                s,
-            ));
-            painter.line_segment(
-                [Pos2::new(c.x + 2.6, c.y - 2.4), Pos2::new(c.x + 5.8, c.y + 2.4)],
-                s,
-            );
-            painter.line_segment(
-                [Pos2::new(c.x + 5.8, c.y - 2.4), Pos2::new(c.x + 2.6, c.y + 2.4)],
-                s,
-            );
         }
         SettingIcon::Pin => {
             painter.line_segment(
@@ -2162,47 +2228,28 @@ pub fn draw_minimap_showcase_card(
         palette::track_bg(),
     );
 
-    // Minimap terrain plate + river diagonal
-    p.rect_filled(map_rect, CornerRadius::same(7), Color32::from_rgb(28, 35, 34));
+    // Minimap terrain texture (same real Dota 2 minimap asset as website) with rounded corners
+    {
+        let p = ui.painter();
+        p.rect_filled(map_rect, CornerRadius::same(7), Color32::from_rgb(20, 26, 26));
+    }
+    if let Some(tex) = dota_minimap_texture(ui.ctx()) {
+        egui::Image::new((tex.id(), map_rect.size()))
+            .corner_radius(CornerRadius::same(7))
+            .tint(Color32::from_rgba_unmultiplied(238, 240, 244, 245))
+            .paint_at(ui, map_rect);
+    }
+    let p = ui.painter();
+    p.rect_filled(
+        map_rect,
+        CornerRadius::same(7),
+        Color32::from_rgba_unmultiplied(10, 13, 18, 38),
+    );
     p.rect_stroke(
         map_rect,
         CornerRadius::same(7),
         Stroke::new(1.1_f32, Color32::from_rgb(76, 94, 78)),
         egui::StrokeKind::Inside,
-    );
-    // Subtle inner map lines (river & lanes)
-    let mpad = 7.0;
-    let inner = map_rect.shrink(mpad);
-    p.rect_stroke(
-        inner,
-        CornerRadius::same(3),
-        Stroke::new(1.0_f32, Color32::from_rgb(48, 58, 54)),
-        egui::StrokeKind::Inside,
-    );
-    p.line_segment(
-        [inner.left_bottom(), inner.right_top()],
-        Stroke::new(3.5_f32, Color32::from_rgb(38, 52, 56)),
-    );
-    p.line_segment(
-        [inner.left_top(), inner.right_bottom()],
-        Stroke::new(1.5_f32, Color32::from_rgb(44, 54, 50)),
-    );
-    // Radiant (bottom-left green) & Dire (top-right red) anchors
-    p.rect_filled(
-        Rect::from_min_size(
-            Pos2::new(inner.left(), inner.bottom() - 10.0),
-            Vec2::splat(10.0),
-        ),
-        CornerRadius::same(2),
-        Color32::from_rgb(138, 174, 96),
-    );
-    p.rect_filled(
-        Rect::from_min_size(
-            Pos2::new(inner.right() - 10.0, inner.top()),
-            Vec2::splat(10.0),
-        ),
-        CornerRadius::same(2),
-        Color32::from_rgb(196, 86, 86),
     );
 
     // Coordinates relative to minimap center/size
@@ -2283,22 +2330,55 @@ pub fn draw_segmented_choices<T: Copy + PartialEq>(
     let mut changed = false;
     let old = *current;
     egui::Frame::NONE
-        .fill(palette::bg())
-        .stroke(Stroke::new(1.0_f32, palette::border()))
-        .corner_radius(CornerRadius::same(17))
-        .inner_margin(egui::Margin::same(3))
+        .fill(Color32::TRANSPARENT)
+        .stroke(Stroke::NONE)
+        .inner_margin(egui::Margin::symmetric(0, 2))
         .show(ui, |ui| {
             let total_w = ui.available_width().max(120.0);
             ui.set_width(total_w);
             let n = choices.len().max(1);
             let seg_w = total_w / n as f32;
             let (outer_rect, _) =
-                ui.allocate_exact_size(Vec2::new(total_w, 28.0), egui::Sense::hover());
+                ui.allocate_exact_size(Vec2::new(total_w, 30.0), egui::Sense::hover());
+
+            let active_idx = choices.iter().position(|(v, _)| *v == *current);
+            if let Some(target_idx) = active_idx {
+                let glider_id = ui.make_persistent_id((
+                    "seg_glider",
+                    n,
+                    choices.first().map(|c| c.1).unwrap_or(""),
+                ));
+                let target_f = target_idx as f32;
+                let cur_f = ui.ctx().data(|d| d.get_temp::<f32>(glider_id)).unwrap_or(target_f);
+                let next_f = if (target_f - cur_f).abs() <= 0.002 {
+                    target_f
+                } else {
+                    let dt = ui.ctx().input(|i| i.unstable_dt).clamp(0.001, 0.05);
+                    let alpha = 1.0 - (-dt * 18.0).exp();
+                    let v = cur_f + (target_f - cur_f) * alpha;
+                    ui.ctx().request_repaint();
+                    v
+                };
+                ui.ctx().data_mut(|d| d.insert_temp(glider_id, next_f));
+
+                let glider_x = outer_rect.left() + next_f * seg_w;
+                let glider_rect = Rect::from_min_size(
+                    Pos2::new(glider_x, outer_rect.top()),
+                    Vec2::new(seg_w, 30.0),
+                )
+                .shrink2(Vec2::new(3.0, 1.0));
+                ui.painter().rect_stroke(
+                    glider_rect,
+                    CornerRadius::same(14),
+                    Stroke::new(1.25_f32, palette::crimson()),
+                    egui::StrokeKind::Inside,
+                );
+            }
 
             for (i, &(val, lbl)) in choices.iter().enumerate() {
                 let seg_rect = Rect::from_min_size(
                     Pos2::new(outer_rect.left() + i as f32 * seg_w, outer_rect.top()),
-                    Vec2::new(seg_w, 28.0),
+                    Vec2::new(seg_w, 30.0),
                 );
                 let seg_id = ui.make_persistent_id(("seg_choice", i, lbl));
                 let resp = ui
@@ -2317,82 +2397,42 @@ pub fn draw_segmented_choices<T: Copy + PartialEq>(
                     d.insert_temp(seg_id, (resp.hovered(), resp.is_pointer_button_down_on()))
                 });
 
-                let acc = palette::crimson();
-                let hov_c = palette::hover();
-                if act_t > 0.02 || hov_t > 0.02 || prs_t > 0.02 {
-                    let base = Color32::from_rgba_unmultiplied(
-                        hov_c.r(),
-                        hov_c.g(),
-                        hov_c.b(),
-                        (210.0 * hov_t) as u8,
-                    );
-                    let act_fill = palette::card_hero();
-                    let act_fill = Color32::from_rgba_unmultiplied(
-                        act_fill.r(),
-                        act_fill.g(),
-                        act_fill.b(),
-                        (255.0 * act_t.clamp(0.0, 1.0)) as u8,
-                    );
-                    let fill = if act_t > 0.1 { act_fill } else { base };
-                    ui.painter().rect_filled(seg_rect, CornerRadius::same(14), fill);
-                    if act_t > 0.05 {
-                        ui.painter().rect_stroke(
-                            seg_rect,
-                            CornerRadius::same(14),
-                            Stroke::new(
-                                1.0_f32,
-                                Color32::from_rgba_unmultiplied(
-                                    acc.r(),
-                                    acc.g(),
-                                    acc.b(),
-                                    (255.0 * act_t.clamp(0.0, 1.0)) as u8,
-                                ),
+                if !active && (hov_t > 0.02 || prs_t > 0.02) {
+                    let hov_border = blend_color(palette::subtle(), palette::crimson(), 0.58 + prs_t * 0.42);
+                    let alpha = ((hov_t * 170.0).max(prs_t * 220.0)).round() as u8;
+                    let pill_box = seg_rect.shrink2(Vec2::new(3.0, 1.0));
+                    ui.painter().rect_stroke(
+                        pill_box,
+                        CornerRadius::same(14),
+                        Stroke::new(
+                            1.0_f32,
+                            Color32::from_rgba_unmultiplied(
+                                hov_border.r(),
+                                hov_border.g(),
+                                hov_border.b(),
+                                alpha,
                             ),
-                            egui::StrokeKind::Inside,
-                        );
-                    }
+                        ),
+                        egui::StrokeKind::Inside,
+                    );
                 }
 
-                let txt_col = if active || resp.hovered() {
-                    palette::text()
-                } else {
-                    palette::muted()
-                };
+                let hi_t = act_t.max(hov_t * 0.85).max(prs_t);
+                let txt_col = blend_color(palette::muted(), Color32::WHITE, hi_t);
                 let galley = ui.painter().layout_no_wrap(
                     lbl.to_string(),
-                    FontId::proportional(11.8),
+                    FontId::new(12.0, egui::FontFamily::Name("heading".into())),
                     txt_col,
                 );
                 let cy = seg_rect.center().y;
-                if active {
-                    let check_w = 10.0;
-                    let gap = 4.0;
-                    let combined_w = check_w + gap + galley.size().x;
-                    let start_x = seg_rect.center().x - combined_w * 0.5;
-                    let ck = Stroke::new(1.5_f32, acc);
-                    ui.painter().line_segment(
-                        [Pos2::new(start_x + 1.0, cy + 0.2), Pos2::new(start_x + 3.8, cy + 3.2)],
-                        ck,
-                    );
-                    ui.painter().line_segment(
-                        [Pos2::new(start_x + 3.8, cy + 3.2), Pos2::new(start_x + 9.2, cy - 3.0)],
-                        ck,
-                    );
-                    ui.painter().galley(
-                        Pos2::new(start_x + check_w + gap, cy - galley.size().y * 0.5),
-                        galley,
-                        txt_col,
-                    );
-                } else {
-                    ui.painter().galley(
-                        Pos2::new(
-                            seg_rect.center().x - galley.size().x * 0.5,
-                            cy - galley.size().y * 0.5,
-                        ),
-                        galley,
-                        txt_col,
-                    );
-                }
+                ui.painter().galley(
+                    Pos2::new(
+                        seg_rect.center().x - galley.size().x * 0.5,
+                        cy - galley.size().y * 0.5,
+                    ),
+                    galley,
+                    txt_col,
+                );
 
                 if resp.clicked() {
                     *current = val;
@@ -2448,43 +2488,51 @@ pub fn draw_account_row_icon(painter: &egui::Painter, c: Pos2, kind: u8, _color:
     }
 }
 
+pub(super) fn blend_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    Color32::from_rgba_unmultiplied(
+        (a.r() as f32 * inv + b.r() as f32 * t).round() as u8,
+        (a.g() as f32 * inv + b.g() as f32 * t).round() as u8,
+        (a.b() as f32 * inv + b.b() as f32 * t).round() as u8,
+        (a.a() as f32 * inv + b.a() as f32 * t).round() as u8,
+    )
+}
+
 pub fn draw_pts_toggle(ui: &mut egui::Ui, value: &mut bool) -> bool {
     let desired = Vec2::new(38.0, 20.0);
     let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if resp.clicked() {
         *value = !*value;
     }
     let anim = ui.ctx().animate_bool(resp.id, *value);
-    let bg = if *value {
-        palette::toggle_on_bg()
-    } else {
-        palette::track_bg()
-    };
+    let hov = ui.ctx().animate_bool(resp.id.with("hov"), resp.hovered());
+    let bg = blend_color(
+        blend_color(palette::track_bg(), palette::toggle_on_bg(), anim),
+        palette::hover(),
+        hov * 0.35 * (1.0 - anim),
+    );
+    let border_col = blend_color(
+        blend_color(palette::border(), palette::border_crimson(), anim),
+        palette::crimson(),
+        hov * 0.55,
+    );
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(10), bg);
     p.rect_stroke(
         rect,
         CornerRadius::same(10),
-        Stroke::new(
-            1.0_f32,
-            if *value {
-                palette::border_crimson()
-            } else {
-                palette::border()
-            },
-        ),
+        Stroke::new(1.0_f32, border_col),
         egui::StrokeKind::Inside,
     );
     let knob_x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, anim);
-    p.circle_filled(
-        Pos2::new(knob_x, rect.center().y),
-        7.5,
-        if *value {
-            palette::crimson()
-        } else {
-            palette::muted()
-        },
+    let knob_col = blend_color(
+        blend_color(palette::muted(), palette::text(), hov * 0.65),
+        palette::crimson(),
+        anim,
     );
+    p.circle_filled(Pos2::new(knob_x, rect.center().y), 7.5 + hov * 0.4, knob_col);
     resp.clicked()
 }
 
@@ -2826,6 +2874,42 @@ fn hero_card_name_fade_mesh(rect: Rect, corner_r: f32) -> egui::Shape {
     })
 }
 
+/// Returns crisp black/dark-ink foreground on bright accents (e.g. Gold) and pure white on darker accents.
+pub fn contrast_fg_on(bg: Color32) -> Color32 {
+    let lum = 0.299 * (bg.r() as f32) + 0.587 * (bg.g() as f32) + 0.114 * (bg.b() as f32);
+    if lum > 152.0 {
+        Color32::from_rgb(20, 18, 16)
+    } else {
+        Color32::WHITE
+    }
+}
+
+/// Renders a filled circle badge with pixel-centered inked text (`galley.mesh_bounds`).
+pub fn draw_centered_circle_badge(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    fill: Color32,
+    text: &str,
+    font_size: f32,
+    fg_override: Option<Color32>,
+) {
+    painter.circle_filled(center, radius, fill);
+    let fg = fg_override.unwrap_or_else(|| contrast_fg_on(fill));
+    let galley = painter.layout_no_wrap(
+        text.to_string(),
+        FontId::new(font_size, egui::FontFamily::Name("heading".into())),
+        fg,
+    );
+    let mb = galley.mesh_bounds;
+    let offset = if mb.is_positive() {
+        mb.center().to_vec2()
+    } else {
+        galley.size() * 0.5
+    };
+    painter.galley(center - offset, galley, fg);
+}
+
 /// Fixed-height hero card modeled after PTS Booster with 3D model render and aligned uniform sizing.
 pub fn draw_hero_pool_tile(
     ui: &mut egui::Ui,
@@ -2834,32 +2918,70 @@ pub fn draw_hero_pool_tile(
     hero_portrait: Option<egui::TextureId>,
     selected: bool,
 ) -> egui::Response {
-    let attr_col = attr_color(hero.attr);
+    draw_hero_card_tile(
+        ui,
+        hero.id,
+        hero.name,
+        hero.short_code,
+        hero.attr,
+        None,
+        hero_model,
+        hero_portrait,
+        selected,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_hero_card_tile(
+    ui: &mut egui::Ui,
+    hero_id: &str,
+    hero_name: &str,
+    short_code: &str,
+    attr: HeroAttr,
+    fav_rank: Option<usize>,
+    hero_model: Option<(egui::TextureId, Vec2)>,
+    hero_portrait: Option<egui::TextureId>,
+    selected: bool,
+) -> egui::Response {
+    let attr_col = attr_color(attr);
     let tile_h = HERO_POOL_TILE_H;
     let w = ui.available_width().max(64.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, tile_h), egui::Sense::click());
     if !ui.is_rect_visible(rect) {
         return resp;
     }
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
 
-    let fill = if selected {
-        palette::card_hero()
-    } else if resp.hovered() {
-        palette::hover()
-    } else {
-        palette::card_alt()
-    };
-    let border = if selected {
-        palette::crimson()
-    } else if resp.hovered() {
-        palette::subtle()
-    } else {
-        palette::border()
-    };
+    let tile_id = ui.make_persistent_id(("pool_hero_tile", hero_id));
+    let (was_hov, was_prs) = ui
+        .ctx()
+        .data(|d| d.get_temp::<(bool, bool)>(tile_id).unwrap_or((false, false)));
+    let act_t = ui.ctx().animate_bool(tile_id.with("a"), selected);
+    let hov_t = ui.ctx().animate_bool(tile_id.with("h"), was_hov);
+    let prs_t = ui.ctx().animate_bool(tile_id.with("p"), was_prs);
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(tile_id, (resp.hovered(), resp.is_pointer_button_down_on())));
+
+    let hov_fill = blend_color(palette::hover(), palette::toggle_on_bg(), 0.25);
+    let active_fill = blend_color(palette::card(), palette::toggle_on_bg(), 0.85);
+    let fav_tint = if fav_rank.is_some() { 0.35 } else { 0.0 };
+    let fill = blend_color(
+        blend_color(blend_color(palette::card_alt(), hov_fill, hov_t), active_fill, act_t.max(fav_tint)),
+        palette::press(),
+        prs_t * 0.55,
+    );
+    let fav_border = palette::crimson().gamma_multiply(0.55);
+    let base_border = if fav_rank.is_some() { fav_border } else { palette::border() };
+    let hov_border = blend_color(palette::subtle(), palette::crimson(), 0.58);
+    let border = blend_color(
+        blend_color(base_border, hov_border, hov_t),
+        palette::crimson(),
+        act_t.max(prs_t),
+    );
 
     // Multi-layered procedural backdrop with SDF radial hero spotlight, diagonal prism beam & ground glow
     ui.painter()
-        .add(hero_card_backdrop_mesh(rect, 10.0, fill, attr_col, resp.hovered(), selected));
+        .add(hero_card_backdrop_mesh(rect, 10.0, fill, attr_col, hov_t > 0.35, selected || act_t > 0.45));
 
     let cp = ui.painter().with_clip_rect(rect.shrink(1.0));
     let stage_center = Pos2::new(rect.center().x, rect.top() + (tile_h - 32.0) * 0.48);
@@ -2940,7 +3062,7 @@ pub fn draw_hero_pool_tile(
         p.text(
             cc,
             egui::Align2::CENTER_CENTER,
-            hero.short_code,
+            short_code,
             FontId::new(13.0, egui::FontFamily::Name("heading".into())),
             palette::text(),
         );
@@ -2971,25 +3093,38 @@ pub fn draw_hero_pool_tile(
         ),
     );
 
-    // Top-left compact attribute pill with tinted hairline border
-    let badge_rect = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.top() + 6.0), Vec2::new(28.0, 15.0));
-    p.rect(
-        badge_rect,
-        CornerRadius::same(5),
-        Color32::from_rgba_unmultiplied(14, 14, 20, 215),
-        Stroke::new(
-            0.8_f32,
-            Color32::from_rgba_unmultiplied(attr_col.r(), attr_col.g(), attr_col.b(), 80),
-        ),
-        egui::StrokeKind::Inside,
-    );
-    p.text(
-        badge_rect.center(),
-        egui::Align2::CENTER_CENTER,
-        hero.attr.short(),
-        FontId::proportional(9.0),
-        attr_col,
-    );
+    // Top-left priority # badge (when from "Мои герои") or attribute pill
+    if let Some(rank) = fav_rank {
+        let badge_c = Pos2::new(rect.left() + 15.0, rect.top() + 15.0);
+        draw_centered_circle_badge(
+            p,
+            badge_c,
+            9.5,
+            palette::crimson(),
+            &rank.to_string(),
+            10.2,
+            None,
+        );
+    } else {
+        let badge_rect = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.top() + 6.0), Vec2::new(28.0, 15.0));
+        p.rect(
+            badge_rect,
+            CornerRadius::same(5),
+            Color32::from_rgba_unmultiplied(14, 14, 20, 215),
+            Stroke::new(
+                0.8_f32,
+                Color32::from_rgba_unmultiplied(attr_col.r(), attr_col.g(), attr_col.b(), 80),
+            ),
+            egui::StrokeKind::Inside,
+        );
+        p.text(
+            badge_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            attr.short(),
+            FontId::proportional(9.0),
+            attr_col,
+        );
+    }
 
     let name_bar = Rect::from_min_max(
         Pos2::new(rect.left() + 1.0, rect.bottom() - 30.0),
@@ -2999,7 +3134,7 @@ pub fn draw_hero_pool_tile(
     let max_text_w = (w - 6.0).max(40.0);
     let hero_bar_text = Color32::from_rgb(244, 243, 248);
     let mut name_size = 11.2_f32;
-    let longest_word = hero.name.split_whitespace().max_by_key(|s| s.len()).unwrap_or(hero.name);
+    let longest_word = hero_name.split_whitespace().max_by_key(|s| s.len()).unwrap_or(hero_name);
     while name_size > 9.0 {
         let test_w = p
             .layout_no_wrap(
@@ -3016,7 +3151,7 @@ pub fn draw_hero_pool_tile(
     }
 
     let mut job = egui::text::LayoutJob::simple(
-        hero.name.to_string(),
+        hero_name.to_string(),
         FontId::new(name_size, egui::FontFamily::Name("heading".into())),
         hero_bar_text,
         max_text_w,

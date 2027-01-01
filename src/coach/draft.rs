@@ -114,6 +114,40 @@ impl HeroPoolPrefs {
         self.ignored.clear();
     }
 
+    pub fn role_favorites(&self, role: Role) -> &[String] {
+        self.favorites_by_role
+            .get(Self::role_key(role))
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
+    }
+
+    pub fn favorite_rank(&self, role: Role, hero_key: &str) -> Option<usize> {
+        let norm = normalize_hero_key(hero_key);
+        self.favorites_by_role
+            .get(Self::role_key(role))
+            .and_then(|list| list.iter().position(|k| k == &norm))
+    }
+
+    pub fn move_favorite(&mut self, role: Role, hero_key: &str, to_idx: usize) {
+        let norm = normalize_hero_key(hero_key);
+        if let Some(list) = self.favorites_by_role.get_mut(Self::role_key(role)) {
+            if let Some(from_idx) = list.iter().position(|k| k == &norm) {
+                let item = list.remove(from_idx);
+                let dest = to_idx.min(list.len());
+                list.insert(dest, item);
+            }
+        }
+    }
+
+    pub fn move_ignored(&mut self, hero_key: &str, to_idx: usize) {
+        let norm = normalize_hero_key(hero_key);
+        if let Some(from_idx) = self.ignored.iter().position(|k| k == &norm) {
+            let item = self.ignored.remove(from_idx);
+            let dest = to_idx.min(self.ignored.len());
+            self.ignored.insert(dest, item);
+        }
+    }
+
     pub fn favorite_count_for(&self, role: Role) -> usize {
         self.favorites_by_role
             .get(Self::role_key(role))
