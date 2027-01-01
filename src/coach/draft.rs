@@ -68,11 +68,50 @@ impl HeroPoolPrefs {
     }
 
     pub fn is_favorite(&self, role: Role, hero_key: &str) -> bool {
+        self.favorite_rank(role, hero_key).is_some()
+    }
+
+    pub fn favorite_rank(&self, role: Role, hero_key: &str) -> Option<usize> {
         let norm = normalize_hero_key(hero_key);
         self.favorites_by_role
             .get(Self::role_key(role))
-            .map(|list| list.iter().any(|k| k == &norm))
-            .unwrap_or(false)
+            .and_then(|list| list.iter().position(|k| k == &norm))
+    }
+
+    pub fn role_favorites(&self, role: Role) -> &[String] {
+        self.favorites_by_role
+            .get(Self::role_key(role))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub fn move_favorite(&mut self, role: Role, hero_key: &str, to_index: usize) {
+        let norm = normalize_hero_key(hero_key);
+        let Some(list) = self.favorites_by_role.get_mut(Self::role_key(role)) else {
+            return;
+        };
+        let Some(from_idx) = list.iter().position(|k| k == &norm) else {
+            return;
+        };
+        let target = to_index.min(list.len().saturating_sub(1));
+        if from_idx == target {
+            return;
+        }
+        let item = list.remove(from_idx);
+        list.insert(target, item);
+    }
+
+    pub fn move_ignored(&mut self, hero_key: &str, to_index: usize) {
+        let norm = normalize_hero_key(hero_key);
+        let Some(from_idx) = self.ignored.iter().position(|k| k == &norm) else {
+            return;
+        };
+        let target = to_index.min(self.ignored.len().saturating_sub(1));
+        if from_idx == target {
+            return;
+        }
+        let item = self.ignored.remove(from_idx);
+        self.ignored.insert(target, item);
     }
 
     pub fn is_ignored(&self, hero_key: &str) -> bool {
@@ -1110,7 +1149,8 @@ fn score_draft_candidates(
         if prefs.map(|p| p.is_ignored(entry.key)).unwrap_or(false) {
             continue;
         }
-        let is_fav = prefs.map(|p| p.is_favorite(role, entry.key)).unwrap_or(false);
+        let fav_rank = prefs.and_then(|p| p.favorite_rank(role, entry.key));
+        let is_fav = fav_rank.is_some();
         if strict_favs {
             if !is_fav {
                 continue;
@@ -1180,7 +1220,13 @@ fn score_draft_candidates(
             }
         }
 
-        let score = raw_score + if is_fav { 48 } else { 0 };
+        let fav_bonus = match fav_rank {
+            Some(0) => 58,
+            Some(1) => 52,
+            Some(r) => (48_i32 - (r as i32 - 2).min(8)).max(40),
+            None => 0,
+        };
+        let score = raw_score + fav_bonus;
         let fit_pct = score_to_fit_pct(raw_score, is_fav);
 
         let base_reason = if !good_against.is_empty() {
@@ -1373,6 +1419,13 @@ mod tests {
         );
         assert_eq!(strict.recommendations.len(), 2);
         assert!(strict.recommendations.iter().all(|r| r.is_favorite));
+
+        // Moving Drow Ranger to priority #1 shifts her score boost ahead of Juggernaut on equal footing
+        assert_eq!(prefs.favorite_rank(Role::Carry, "juggernaut"), Some(0));
+        assert_eq!(prefs.favorite_rank(Role::Carry, "drow_ranger"), Some(1));
+        prefs.move_favorite(Role::Carry, "drow_ranger", 0);
+        assert_eq!(prefs.favorite_rank(Role::Carry, "drow_ranger"), Some(0));
+        assert_eq!(prefs.favorite_rank(Role::Carry, "juggernaut"), Some(1));
     }
 
     #[test]

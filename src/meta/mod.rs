@@ -3,8 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
@@ -248,6 +249,7 @@ pub struct MetaService {
     egui_ctx: egui::Context,
     icons: Arc<Mutex<HashMap<String, IconState>>>,
     icon_tx: Mutex<std::sync::mpsc::Sender<IconJob>>,
+    refresh_in_flight: Arc<AtomicBool>,
 }
 
 impl MetaService {
@@ -286,6 +288,7 @@ impl MetaService {
             egui_ctx,
             icons,
             icon_tx: Mutex::new(icon_tx),
+            refresh_in_flight: Arc::new(AtomicBool::new(false)),
         };
         svc.load_cached_and_refresh(false);
         svc.prewarm_overlay_icons();
@@ -301,6 +304,7 @@ impl MetaService {
             egui_ctx: egui::Context::default(),
             icons: Arc::new(Mutex::new(HashMap::new())),
             icon_tx: Mutex::new(icon_tx),
+            refresh_in_flight: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -839,6 +843,13 @@ impl MetaService {
         if !force_network && cache_is_fresh && cached_heroes.is_some() && cached_items.is_some() {
             return;
         }
+        if self
+            .refresh_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
 
         if let Ok(mut guard) = db.lock() {
             if guard.heroes.is_empty() || force_network {
@@ -846,7 +857,41 @@ impl MetaService {
             }
         }
 
+        let in_flight_flag = Arc::clone(&self.refresh_in_flight);
         std::thread::spawn(move || {
+            struct FlagReset(Arc<AtomicBool>);
+            impl Drop for FlagReset {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+            let _reset = FlagReset(in_flight_flag);
+
+            // Fetch heroStats FIRST so "ТОП МЕТЫ" renders immediately without blocking on heavy items JSON.
+            let mut heroes_err = None;
+            let heroes_txt = match opendota_get("/api/heroStats") {
+                Ok(body) => {
+                    let _ = write_cache(&hero_cache, &body);
+                    Some(body)
+                }
+                Err(e) => {
+                    heroes_err = Some(e);
+                    fs::read_to_string(&hero_cache).ok()
+                }
+            };
+
+            if let Ok(mut guard) = db.lock() {
+                if let Some(ref txt) = heroes_txt {
+                    populate_heroes(&mut guard, txt);
+                    ensure_builtin_heroes_present(&mut guard);
+                    guard.status = SyncStatus::Ready {
+                        updated_unix: now_unix(),
+                        from_cache: heroes_err.is_some(),
+                    };
+                }
+            }
+            ctx.request_repaint();
+
             let mut items_err = None;
             let items_txt = if !force_network && is_file_fresh(&item_cache, 24 * 3600) {
                 fs::read_to_string(&item_cache).ok()
@@ -863,25 +908,15 @@ impl MetaService {
                 }
             };
 
-            let mut heroes_err = None;
-            let heroes_txt = match opendota_get("/api/heroStats") {
-                Ok(body) => {
-                    let _ = write_cache(&hero_cache, &body);
-                    Some(body)
-                }
-                Err(e) => {
-                    heroes_err = Some(e);
-                    fs::read_to_string(&hero_cache).ok()
-                }
-            };
-
             if let Ok(mut guard) = db.lock() {
                 if let Some(ref txt) = items_txt {
                     populate_items(&mut guard, txt);
                 }
                 if let Some(ref txt) = heroes_txt {
-                    populate_heroes(&mut guard, txt);
-                    ensure_builtin_heroes_present(&mut guard);
+                    if guard.heroes.is_empty() {
+                        populate_heroes(&mut guard, txt);
+                        ensure_builtin_heroes_present(&mut guard);
+                    }
                     guard.status = SyncStatus::Ready {
                         updated_unix: now_unix(),
                         from_cache: heroes_err.is_some(),
@@ -1086,8 +1121,10 @@ pub fn populate_heroes(db: &mut MetaDatabase, json_txt: &str) {
         }
         let (high_picks, high_wins) = if r.imm_pick >= 200 {
             (r.imm_pick, r.imm_win)
-        } else {
+        } else if r.div_pick >= 100 {
             (r.div_pick, r.div_win)
+        } else {
+            (r.pub_pick, r.pub_win)
         };
         let high_wr = if high_picks > 0 {
             (high_wins as f32 / high_picks as f32) * 100.0
@@ -1527,8 +1564,21 @@ pub fn lookup_live_match_rosters(match_id: &str) -> Option<(Vec<String>, Vec<Str
 
 #[cfg(windows)]
 fn opendota_get(path: &str) -> Result<String, String> {
-    let bytes = winhttp_get_bytes("api.opendota.com", path)?;
-    String::from_utf8(bytes).map_err(|e| format!("UTF-8 error: {e}"))
+    let mut last_err = String::new();
+    for attempt in 0..2 {
+        match winhttp_get_bytes("api.opendota.com", path) {
+            Ok(bytes) => {
+                return String::from_utf8(bytes).map_err(|e| format!("UTF-8 error: {e}"));
+            }
+            Err(e) => {
+                last_err = e;
+                if attempt == 0 {
+                    std::thread::sleep(Duration::from_millis(400));
+                }
+            }
+        }
+    }
+    Err(last_err)
 }
 
 #[cfg(windows)]
@@ -1538,8 +1588,8 @@ fn winhttp_get_bytes(host_str: &str, path: &str) -> Result<Vec<u8>, String> {
     use windows_sys::Win32::Networking::WinHttp::{
         WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
         WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-        WinHttpSendRequest, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
-        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+        WinHttpSendRequest, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
     };
 
     let agent: Vec<u16> = "DotaBooster/0.3\0".encode_utf16().collect();
@@ -1558,6 +1608,7 @@ fn winhttp_get_bytes(host_str: &str, path: &str) -> Result<Vec<u8>, String> {
         if h_session.is_null() {
             return Err(format!("WinHttpOpen err={}", GetLastError()));
         }
+        WinHttpSetTimeouts(h_session, 6000, 8000, 15000, 15000);
 
         let h_connect = WinHttpConnect(h_session, host.as_ptr(), 443, 0);
         if h_connect.is_null() {

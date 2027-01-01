@@ -182,6 +182,7 @@ pub struct SavedAuthSession {
 pub struct ReleaseUpdateInfo {
     pub version: String,
     pub download_url: String,
+    pub fallback_url: String,
     pub is_newer: bool,
 }
 
@@ -252,6 +253,18 @@ struct GithubReleaseResponse {
     tag_name: String,
     #[serde(default)]
     assets: Vec<GithubReleaseAsset>,
+}
+
+#[derive(Deserialize)]
+struct SiteLatestReleaseResponse {
+    #[serde(default)]
+    ok: bool,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    download_url: String,
+    #[serde(default)]
+    mirror_url: String,
 }
 
 #[derive(Deserialize)]
@@ -1340,7 +1353,20 @@ pub fn is_newer_version(remote: &str, current: &str) -> bool {
     }
 }
 
-pub fn fetch_latest_release_info() -> Result<ReleaseUpdateInfo, String> {
+fn resolve_site_url(base_url: &str, url_or_path: &str) -> String {
+    let trimmed = url_or_path.trim();
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        trimmed.to_string()
+    } else if trimmed.starts_with('/') {
+        format!("{}{}", base_url.trim_end_matches('/'), trimmed)
+    } else if trimmed.is_empty() {
+        String::new()
+    } else {
+        format!("{}/{}", base_url.trim_end_matches('/'), trimmed)
+    }
+}
+
+fn fetch_latest_release_via_github(fallback_url: &str) -> Result<ReleaseUpdateInfo, String> {
     let parsed = parse_auth_url(GITHUB_RELEASES_API)?;
     let (status, body) = winhttp_request_bytes(
         "GET",
@@ -1349,7 +1375,7 @@ pub fn fetch_latest_release_info() -> Result<ReleaseUpdateInfo, String> {
         None,
         "Accept: application/vnd.github+json\r\n\0",
         256 * 1024,
-        6000,
+        7500,
     )?;
     if !(200..300).contains(&status) {
         return Err(format!("GitHub HTTP {status}"));
@@ -1365,12 +1391,79 @@ pub fn fetch_latest_release_info() -> Result<ReleaseUpdateInfo, String> {
             "https://github.com/X2X13211/DotaBooster_Releases/releases/latest/download/DotaBooster.exe".to_string()
         });
     let version = rel.tag_name.trim().to_string();
+    if version.is_empty() {
+        return Err("Пустая версия релиза GitHub".to_string());
+    }
     let is_newer = is_newer_version(&version, APP_VERSION);
     Ok(ReleaseUpdateInfo {
         version,
         download_url: exe_url,
+        fallback_url: fallback_url.to_string(),
         is_newer,
     })
+}
+
+fn fetch_latest_release_via_site() -> Result<ReleaseUpdateInfo, String> {
+    let base = auth_base_url();
+    let parsed = parse_auth_url(&base)?;
+    let path = resolve_site_url(&parsed.base_path, "/api/latest-release");
+    let full_path = if parsed.base_path.is_empty() {
+        "/api/latest-release".to_string()
+    } else {
+        path
+    };
+    let (status, body) = winhttp_request_bytes(
+        "GET",
+        &parsed,
+        &full_path,
+        None,
+        "Accept: application/json\r\n\0",
+        128 * 1024,
+        8500,
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("dotabooster.online HTTP {status}"));
+    }
+    let rel = serde_json::from_slice::<SiteLatestReleaseResponse>(&body)
+        .map_err(|_| "Некорректный ответ dotabooster.online".to_string())?;
+    let version = rel.version.trim().to_string();
+    if !rel.ok || version.is_empty() || version.eq_ignore_ascii_case("local") {
+        return Err("На сервере обновлений нет опубликованного релиза".to_string());
+    }
+    let mirror = resolve_site_url(
+        &base,
+        if rel.mirror_url.trim().is_empty() {
+            "/download?proxy=1"
+        } else {
+            rel.mirror_url.trim()
+        },
+    );
+    let primary = resolve_site_url(&base, &rel.download_url);
+    let download_url = if primary.is_empty() {
+        mirror.clone()
+    } else {
+        primary
+    };
+    let is_newer = is_newer_version(&version, APP_VERSION);
+    Ok(ReleaseUpdateInfo {
+        version,
+        download_url,
+        fallback_url: mirror,
+        is_newer,
+    })
+}
+
+pub fn fetch_latest_release_info() -> Result<ReleaseUpdateInfo, String> {
+    let default_mirror = format!(
+        "{}/download?proxy=1",
+        auth_base_url().trim_end_matches('/')
+    );
+    match fetch_latest_release_via_github(&default_mirror) {
+        Ok(info) => Ok(info),
+        Err(gh_err) => fetch_latest_release_via_site().map_err(|site_err| {
+            format!("{gh_err}; fallback: {site_err}")
+        }),
+    }
 }
 
 pub fn spawn_release_check(
@@ -1385,9 +1478,35 @@ pub fn spawn_release_check(
     rx
 }
 
+fn download_valid_exe_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let parsed = parse_auth_url(url)?;
+    let path = if parsed.base_path.is_empty() {
+        "/"
+    } else {
+        parsed.base_path.as_str()
+    };
+    let (status, bytes) = winhttp_request_bytes(
+        "GET",
+        &parsed,
+        path,
+        None,
+        "Accept: application/octet-stream, */*\r\n\0",
+        80 * 1024 * 1024,
+        120_000,
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("Не удалось скачать обновление (HTTP {status})"));
+    }
+    if bytes.len() < 500_000 || !bytes.starts_with(b"MZ") {
+        return Err("Скачанный файл обновления повреждён".to_string());
+    }
+    Ok(bytes)
+}
+
 #[cfg(windows)]
 pub fn spawn_install_release_update(
     download_url: String,
+    fallback_url: String,
     ctx: eframe::egui::Context,
 ) -> mpsc::Receiver<Result<(), String>> {
     use std::os::windows::process::CommandExt;
@@ -1396,27 +1515,19 @@ pub fn spawn_install_release_update(
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let res = (|| -> Result<(), String> {
-            let parsed = parse_auth_url(&download_url)?;
-            let path = if parsed.base_path.is_empty() {
-                "/"
-            } else {
-                parsed.base_path.as_str()
+            let bytes = match download_valid_exe_bytes(&download_url) {
+                Ok(b) => b,
+                Err(first_err) => {
+                    let fb = fallback_url.trim();
+                    if !fb.is_empty() && fb != download_url.trim() {
+                        download_valid_exe_bytes(fb).map_err(|fb_err| {
+                            format!("{first_err} (резервный канал dotabooster.online: {fb_err})")
+                        })?
+                    } else {
+                        return Err(first_err);
+                    }
+                }
             };
-            let (status, bytes) = winhttp_request_bytes(
-                "GET",
-                &parsed,
-                path,
-                None,
-                "Accept: application/octet-stream, */*\r\n\0",
-                80 * 1024 * 1024,
-                60_000,
-            )?;
-            if !(200..300).contains(&status) {
-                return Err(format!("Не удалось скачать обновление (HTTP {status})"));
-            }
-            if bytes.len() < 500_000 || !bytes.starts_with(b"MZ") {
-                return Err("Скачанный файл обновления повреждён".to_string());
-            }
             let current_exe =
                 std::env::current_exe().map_err(|_| "Не определён путь приложения".to_string())?;
             let dir = current_exe
@@ -1452,6 +1563,7 @@ pub fn spawn_install_release_update(
 #[cfg(not(windows))]
 pub fn spawn_install_release_update(
     _download_url: String,
+    _fallback_url: String,
     ctx: eframe::egui::Context,
 ) -> mpsc::Receiver<Result<(), String>> {
     let (tx, rx) = mpsc::channel();
@@ -1520,7 +1632,7 @@ fn winhttp_request_bytes(
             return Err("Сервер не отвечает".to_string());
         }
 
-        WinHttpSetTimeouts(h_session, 2500, 3500, recv_timeout_ms, recv_timeout_ms);
+        WinHttpSetTimeouts(h_session, 6000, 8000, recv_timeout_ms, recv_timeout_ms);
 
         let h_connect = WinHttpConnect(h_session, host.as_ptr(), target.port, 0);
         if h_connect.is_null() {
@@ -1744,5 +1856,22 @@ mod tests {
         // Over 72 UTF-8 bytes must be rejected before hitting bcrypt
         let cyrillic_40 = "ф".repeat(40);
         assert!(validate_registration_fields("valid_user", "a@b.com", &cyrillic_40, &cyrillic_40).is_err());
+    }
+
+    #[test]
+    fn parses_site_fallback_release_and_resolves_urls() {
+        let rel: SiteLatestReleaseResponse = serde_json::from_str(
+            r#"{"ok":true,"version":"v0.3.6","download_url":"https://github.com/X2X13211/DotaBooster_Releases/releases/download/v0.3.6/DotaBooster.exe","mirror_url":"/download?proxy=1"}"#,
+        )
+        .unwrap();
+        assert!(rel.ok);
+        assert_eq!(
+            resolve_site_url("https://dotabooster.online/", &rel.mirror_url),
+            "https://dotabooster.online/download?proxy=1"
+        );
+        assert_eq!(
+            resolve_site_url("https://dotabooster.online", &rel.download_url),
+            "https://github.com/X2X13211/DotaBooster_Releases/releases/download/v0.3.6/DotaBooster.exe"
+        );
     }
 }

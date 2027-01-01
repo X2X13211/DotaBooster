@@ -39,6 +39,26 @@
   --red: #e85c68;
 }
 
+[data-theme="burgundy"] {
+  --sidebar-bg: #140c10;
+  --bg: #180e13;
+  --card: rgba(35, 20, 27, 0.88);
+  --card-solid: #23141b;
+  --card-alt: #2d1a23;
+  --hover: #3c202d;
+  --border: #482433;
+  --border-accent: #84344e;
+  --text: #f6eef2;
+  --muted: #a88a98;
+  --subtle: #7a5c6a;
+  --accent: #b03054;
+  --accent-hover: #ca4268;
+  --accent-press: #8a2240;
+  --gold: #e8b256;
+  --green: #4cc28a;
+  --red: #e04e60;
+}
+
 [data-theme="emerald"] {
   --sidebar-bg: #0d1513;
   --bg: #101916;

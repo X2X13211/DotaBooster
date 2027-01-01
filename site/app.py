@@ -23,7 +23,13 @@ from pathlib import Path
 import bcrypt
 from fastapi import FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -1266,6 +1272,35 @@ async def serve_sitemap(request: Request) -> Response:
     return Response(content=xml, media_type="application/xml; charset=utf-8")
 
 
+def _resolve_latest_github_tag_html() -> dict | None:
+    """Fallback when api.github.com hits CGNAT 403 rate limits: follow /releases/latest redirect."""
+    latest_page = f"https://github.com/{GITHUB_RELEASES_REPO}/releases/latest"
+    req = urllib.request.Request(
+        latest_page,
+        method="HEAD",
+        headers={"User-Agent": "DotaBooster-Web/1.0"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
+            final_url = str(resp.geturl() or "")
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return None
+    if "/releases/tag/" not in final_url:
+        return None
+    tag = final_url.rsplit("/releases/tag/", 1)[-1].split("?", 1)[0].strip()
+    if not tag or len(tag) > 32:
+        return None
+    return {
+        "ok": True,
+        "version": tag,
+        "asset_name": "DotaBooster.exe",
+        "download_url": f"https://github.com/{GITHUB_RELEASES_REPO}/releases/download/{tag}/DotaBooster.exe",
+        "mirror_url": "/download?proxy=1",
+        "published_at": "",
+        "source": "github_tag_fallback",
+    }
+
+
 def _fetch_latest_github_release() -> dict | None:
     """Query GitHub Releases for the latest compiled DotaBooster.exe asset with short caching."""
     now = time.monotonic()
@@ -1279,12 +1314,20 @@ def _fetch_latest_github_release() -> dict | None:
             "User-Agent": "DotaBooster-Web/1.0",
         },
     )
+    payload = None
     try:
-        with urllib.request.urlopen(req, timeout=4.0) as resp:
-            if resp.status != 200:
-                return None
-            payload = json.loads(resp.read().decode("utf-8"))
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
+            if resp.status == 200:
+                payload = json.loads(resp.read().decode("utf-8"))
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+        payload = None
+
+    if not isinstance(payload, dict):
+        tag_info = _resolve_latest_github_tag_html()
+        if tag_info is not None:
+            _RELEASE_CACHE["ts"] = now
+            _RELEASE_CACHE["data"] = tag_info
+            return tag_info
         return cached
 
     assets = payload.get("assets") or []
@@ -1298,12 +1341,13 @@ def _fetch_latest_github_release() -> dict | None:
         None,
     )
     if exe_asset is None:
-        return None
+        return cached
     info = {
         "ok": True,
         "version": str(payload.get("tag_name") or "").strip(),
         "asset_name": str(exe_asset.get("name") or "DotaBooster.exe"),
         "download_url": str(exe_asset.get("browser_download_url") or ""),
+        "mirror_url": "/download?proxy=1",
         "published_at": str(payload.get("published_at") or ""),
         "source": "github_releases",
     }
@@ -1320,26 +1364,78 @@ async def get_latest_release() -> dict:
     exe_path = BASE_DIR.parent / "DotaBooster.exe"
     return {
         "ok": exe_path.is_file(),
-        "version": "local",
+        "version": "local" if exe_path.is_file() else "",
         "asset_name": "DotaBooster.exe",
         "download_url": "/download" if exe_path.is_file() else GITHUB_LATEST_EXE_FALLBACK,
+        "mirror_url": "/download?proxy=1",
         "published_at": "",
         "source": "local" if exe_path.is_file() else "github_fallback",
     }
 
 
 @app.get("/download", include_in_schema=False)
-async def download_app():
-    info = _fetch_latest_github_release()
-    if info is not None and info.get("download_url"):
-        return RedirectResponse(url=info["download_url"], status_code=status.HTTP_302_FOUND)
+async def download_app(proxy: int = 0):
     exe_path = BASE_DIR.parent / "DotaBooster.exe"
-    if not exe_path.is_file():
-        return RedirectResponse(url=GITHUB_LATEST_EXE_FALLBACK, status_code=status.HTTP_302_FOUND)
-    return FileResponse(
-        exe_path,
-        filename="DotaBooster.exe",
+    if exe_path.is_file():
+        return FileResponse(
+            exe_path,
+            filename="DotaBooster.exe",
+            media_type="application/octet-stream",
+        )
+    info = _fetch_latest_github_release()
+    target_url = (
+        info["download_url"]
+        if (info is not None and info.get("download_url"))
+        else GITHUB_LATEST_EXE_FALLBACK
+    )
+    if proxy != 1:
+        return RedirectResponse(url=target_url, status_code=status.HTTP_302_FOUND)
+
+    # Streaming pass-through relay via dotabooster.online: zero disk storage on the server.
+    req = urllib.request.Request(
+        target_url,
+        headers={
+            "Accept": "application/octet-stream, */*",
+            "User-Agent": "DotaBooster-Web/1.0",
+        },
+    )
+    try:
+        upstream = urllib.request.urlopen(req, timeout=20.0)
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Не удалось проксировать релиз с GitHub.",
+        ) from exc
+
+    if upstream.status < 200 or upstream.status >= 300:
+        upstream.close()
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Релиз временно недоступен.",
+        )
+
+    headers = {
+        "Content-Disposition": 'attachment; filename="DotaBooster.exe"',
+        "Cache-Control": "no-store",
+    }
+    content_len = upstream.headers.get("Content-Length")
+    if content_len and content_len.isdigit():
+        headers["Content-Length"] = content_len
+
+    def _chunk_iter():
+        try:
+            while True:
+                chunk = upstream.read(65536)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            upstream.close()
+
+    return StreamingResponse(
+        _chunk_iter(),
         media_type="application/octet-stream",
+        headers=headers,
     )
 
 
@@ -1796,7 +1892,7 @@ async def checkout(request: Request, payload: CheckoutRequest) -> CheckoutRespon
 
     base = _public_base_url(request)
     return_params = {"order": order_uuid, "months": str(period["months"])}
-    if payload.theme in {"crimson", "midnight", "emerald", "void", "gold"}:
+    if payload.theme in {"crimson", "midnight", "burgundy", "emerald", "void", "gold"}:
         return_params["theme"] = payload.theme
     if payload.source == "app":
         return_params["source"] = "app"

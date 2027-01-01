@@ -36,6 +36,7 @@ impl OverlayPosition {
 pub struct OverlayToast {
     pub category_tag: String,
     pub title: String,
+    pub detail: String,
     pub severity: TipSeverity,
     pub duration: Duration,
     pub icon: Option<Arc<DecodedIcon>>,
@@ -54,6 +55,13 @@ pub struct BuildWindowItem {
 }
 
 #[derive(Clone, Default)]
+pub struct BuildSituationalItem {
+    pub name: String,
+    pub owned: bool,
+    pub icon: Option<Arc<DecodedIcon>>,
+}
+
+#[derive(Clone, Default)]
 pub struct BuildCounterPin {
     pub name: String,
     pub vs_hero: String,
@@ -68,9 +76,11 @@ pub struct BuildCounterPin {
 pub struct BuildWindowData {
     pub visible: bool,
     pub stage_tag: String,
+    pub stage_title: String,
     pub role_label: String,
     pub counters: Vec<BuildCounterPin>,
     pub items: Vec<BuildWindowItem>,
+    pub situational: Vec<BuildSituationalItem>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -228,8 +238,10 @@ pub struct OverlayHudSnapshot {
     pub visible: bool,
     pub in_match: bool,
     pub hero_key: String,
+    pub hero_name: String,
     pub hero_level: i32,
     pub role_label: String,
+    pub gold_label: String,
     pub hp_pct: u8,
     pub mana_pct: u8,
     pub mana_casts_badge: String,
@@ -253,8 +265,10 @@ impl OverlayHudSnapshot {
         self.visible == other.visible
             && self.in_match == other.in_match
             && self.hero_key == other.hero_key
+            && self.hero_name == other.hero_name
             && self.hero_level == other.hero_level
             && self.role_label == other.role_label
+            && self.gold_label == other.gold_label
             && self.hp_pct == other.hp_pct
             && self.mana_pct == other.mana_pct
             && self.mana_casts_badge == other.mana_casts_badge
@@ -526,9 +540,9 @@ mod win32_overlay {
         WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
-    const LOGICAL_W: f32 = 548.0;
-    const BOARD_W: f32 = 940.0;
-    const BOARD_H: f32 = 344.0;
+    const LOGICAL_W: f32 = 720.0;
+    const BOARD_W: f32 = 1020.0;
+    const BOARD_H: f32 = 330.0;
     const BUILD_W: f32 = 382.0;
     const DOCK_W: f32 = 42.0;
     const DOCK_H: f32 = 118.0;
@@ -536,7 +550,7 @@ mod win32_overlay {
     const MENU_H_COLLAPSED: f32 = 54.0;
     const MENU_H_EXPANDED: f32 = 132.0;
     const DRAFT_W: f32 = 584.0;
-    const DRAFT_H: f32 = 166.0;
+    const DRAFT_H: f32 = 148.0;
     const HOTKEY_ROSHAN_ID: i32 = 1;
     const HOTKEY_BOARD_ID: i32 = 2;
     const DB_AVATAR_PNG: &[u8] = include_bytes!("../../assets/db_avatar.png");
@@ -1015,6 +1029,7 @@ mod win32_overlay {
                     Ok(OverlayCmd::SetBuildWindow(data)) => {
                         let changed = build_win_data.visible != data.visible
                             || build_win_data.stage_tag != data.stage_tag
+                            || build_win_data.stage_title != data.stage_title
                             || build_win_data.role_label != data.role_label
                             || build_win_data.counters.len() != data.counters.len()
                             || build_win_data.counters.iter().zip(data.counters.iter()).any(|(a, b)| {
@@ -1034,6 +1049,12 @@ mod win32_overlay {
                                     || a.owned != b.owned
                                     || a.affordable != b.affordable
                                     || a.is_counter != b.is_counter
+                                    || a.icon.is_some() != b.icon.is_some()
+                            })
+                            || build_win_data.situational.len() != data.situational.len()
+                            || build_win_data.situational.iter().zip(data.situational.iter()).any(|(a, b)| {
+                                a.name != b.name
+                                    || a.owned != b.owned
                                     || a.icon.is_some() != b.icon.is_some()
                             });
                         build_win_data = data;
@@ -1449,10 +1470,12 @@ mod win32_overlay {
                         build_dirty = false;
                         let col_count = build_win_data.items.len().clamp(1, 5);
                         let has_counters = !build_win_data.counters.is_empty();
+                        let has_situational = !build_win_data.situational.is_empty();
                         let (bx, by, bw, bh, bscale) = compute_build_window_layout(
                             vp,
                             col_count,
                             has_counters,
+                            has_situational,
                             minimap_on_left,
                             minimap_large,
                             user_scale,
@@ -1505,11 +1528,11 @@ mod win32_overlay {
                             crate::vision::minimap_rect_in_viewport(vp, minimap_on_left, minimap_large);
                         let ms = (mw as f32 / 240.0).clamp(0.65, 1.8);
                         let strip_h = if has_enemy_strip {
-                            (46.0 * ms).round() as i32
+                            (66.0 * ms).round() as i32
                         } else {
                             0
                         };
-                        let pad_px = 14;
+                        let pad_px = 22;
                         let win_w = mw + pad_px * 2;
                         let win_h = mh + pad_px * 2 + strip_h;
                         let mut mcanvas = Canvas::new(win_w as usize, win_h as usize);
@@ -2058,18 +2081,18 @@ mod win32_overlay {
     fn draft_hit_id(x_px: f32, y_px: f32, scale: f32) -> i32 {
         let lx = x_px / scale.max(0.5);
         let ly = y_px / scale.max(0.5);
-        if (6.0..=38.0).contains(&ly) {
+        if (4.0..=33.0).contains(&ly) {
             for i in 0..5 {
-                let x0 = 90.0 + i as f32 * 76.0;
-                if (x0..=(x0 + 72.0)).contains(&lx) {
+                let x0 = 6.0 + i as f32 * 96.0;
+                if (x0..=(x0 + 90.0)).contains(&lx) {
                     return i as i32;
                 }
             }
         }
-        if (53.0..=141.0).contains(&ly) {
+        if (40.0..=142.0).contains(&ly) {
             for i in 0..5 {
-                let x0 = 12.0 + i as f32 * 113.0;
-                if (x0..=(x0 + 107.0)).contains(&lx) {
+                let x0 = 6.0 + i as f32 * 115.5;
+                if (x0..=(x0 + 110.0)).contains(&lx) {
                     return 10 + i as i32;
                 }
             }
@@ -2084,353 +2107,201 @@ mod win32_overlay {
         scale: f32,
         data: &DraftOverlayData,
         hover_anims: &[f32; 10],
-        hovered_id: i32,
-        anim_secs: f32,
+        _hovered_id: i32,
+        _anim_secs: f32,
         role_flash: f32,
-        db_avatar: Option<&DecodedIcon>,
+        _db_avatar: Option<&DecodedIcon>,
     ) {
         let pal = data.theme.colors();
 
-        // Row 1: Specular Role Selector Capsule (`y = 4..42`)
-        let pill_x = 4.0 * scale;
+        // Row 1: 5 standalone sleek Role Selector Pills (`y = 4..32`)
         let pill_y = 4.0 * scale;
-        let pill_w = (DRAFT_W - 8.0) * scale;
-        let pill_h = 38.0 * scale;
-        let shimmer_u = ((anim_secs / 3.4) % 1.0).clamp(0.0, 1.0);
-        let shimmer_cx = pill_x + 28.0 * scale + (pill_w - 56.0 * scale) * shimmer_u;
-        let shimmer_alpha = (1.0 - ((shimmer_u - 0.5).abs() * 2.0).powf(1.6)).clamp(0.0, 1.0);
-        let top_fill = lerp_rgba(c32_rgba(pal.card_hero, 246), c32_rgba(pal.card, 246), 0.28);
-        let bot_fill = c32_rgba(pal.sidebar_bg, 248);
-        let border_col = lerp_rgba(c32_rgba(pal.border, 236), c32_rgba(pal.border_accent, 246), 0.65);
-        let shimmer_col = lerp_rgba(c32_rgba(pal.accent_hover, 180), [255, 255, 255, 210], 0.45);
-        c.draw_themed_capsule(
-            pill_x,
-            pill_y,
-            pill_w,
-            pill_h,
-            19.0 * scale,
-            top_fill,
-            bot_fill,
-            border_col,
-            c32_rgba(pal.accent, 28),
-            shimmer_cx,
-            shimmer_alpha,
-            shimmer_col,
-            scale,
-        );
-
-        let av_x = pill_x + 10.0 * scale;
-        let av_y = pill_y + 7.5 * scale;
-        let av_sz = 23.0 * scale;
-        c.fill_rounded_rect(
-            av_x - 1.5 * scale,
-            av_y - 1.5 * scale,
-            av_sz + 3.0 * scale,
-            av_sz + 3.0 * scale,
-            6.5 * scale,
-            c32_rgba(pal.accent, 52),
-        );
-        if let Some(av) = db_avatar {
-            c.blit_icon_rounded(av_x, av_y, av_sz, av_sz, 5.5 * scale, av, 1.0);
-        } else {
-            c.fill_rounded_rect(av_x, av_y, av_sz, av_sz, 5.5 * scale, c32_rgba(pal.accent, 235));
-        }
-
+        let pill_h = 28.0 * scale;
         let bar_cy = pill_y + pill_h * 0.5;
-        c.draw_text_clipped(
-            fonts.bold(),
-            "Роль:",
-            42.0 * scale,
-            bar_cy,
-            11.0 * scale,
-            c32_rgba(pal.muted, 235),
-            44.0 * scale,
-        );
-
-        // 5 Clickable Role Pills
         for (idx, &r) in Role::ALL.iter().enumerate() {
             let active = r == data.role;
             let hov = hover_anims[idx];
-            let rx = (90.0 + idx as f32 * 76.0) * scale;
-            let ry = pill_y + 6.0 * scale;
-            let rw = 72.0 * scale;
-            let rh = 26.0 * scale;
+            let rx = (6.0 + idx as f32 * 96.0) * scale;
+            let rw = 90.0 * scale;
 
             let r_top = if active {
-                lerp_rgba(c32_rgba(pal.accent, 225), c32_rgba(pal.accent_hover, 240), 0.25 + role_flash * 0.4)
+                lerp_rgba(
+                    c32_rgba(pal.accent, 236),
+                    c32_rgba(pal.accent_hover, 248),
+                    0.22 + role_flash * 0.35,
+                )
             } else {
-                lerp_rgba(c32_rgba(pal.pill_bg, 235), c32_rgba(pal.toggle_on_bg, 245), hov)
+                lerp_rgba(
+                    c32_rgba(pal.card, 236),
+                    c32_rgba(pal.toggle_on_bg, 246),
+                    hov,
+                )
             };
             let r_bot = if active {
-                c32_rgba(pal.accent, 200)
+                c32_rgba(pal.accent_press, 238)
             } else {
-                lerp_rgba(c32_rgba(pal.card_alt, 235), c32_rgba(pal.pill_hover, 245), hov)
+                lerp_rgba(
+                    c32_rgba(pal.sidebar_bg, 242),
+                    c32_rgba(pal.pill_hover, 246),
+                    hov,
+                )
             };
             let r_border = if active {
-                c32_rgba(pal.accent_hover, 250)
+                c32_rgba(pal.accent_hover, 245)
             } else {
-                lerp_rgba(c32_rgba(pal.pill_border, 210), c32_rgba(pal.accent, 235), hov)
+                lerp_rgba(
+                    c32_rgba(pal.border, 220),
+                    c32_rgba(pal.border_accent, 245),
+                    hov,
+                )
             };
-            c.fill_rounded_rect_grad_v(rx, ry, rw, rh, 13.0 * scale, r_top, r_bot);
-            c.stroke_rounded_rect(rx, ry, rw, rh, 13.0 * scale, 1.0 * scale, r_border);
+            c.fill_rounded_rect_grad_v(rx, pill_y, rw, pill_h, 9.0 * scale, r_top, r_bot);
+            c.stroke_rounded_rect(rx, pill_y, rw, pill_h, 9.0 * scale, 1.0 * scale, r_border);
 
             let fg = if active {
                 [255, 255, 255, 255]
             } else {
-                lerp_rgba(c32_rgba(pal.text, 235), c32_rgba(pal.accent_hover, 255), hov * 0.5)
+                lerp_rgba(c32_rgba(pal.muted, 245), c32_rgba(pal.text, 255), hov)
             };
-            draw_canvas_role_icon(c, r, rx + 12.5 * scale, bar_cy, 0.78 * scale, fg, r_bot);
+            draw_canvas_role_icon(c, r, rx + 14.5 * scale, bar_cy, 0.80 * scale, fg, r_bot);
             c.draw_text_clipped(
                 fonts.bold(),
                 r.label(),
-                rx + 22.0 * scale,
+                rx + 25.0 * scale,
                 bar_cy,
-                10.5 * scale,
+                11.0 * scale,
                 fg,
-                47.0 * scale,
+                rw - 30.0 * scale,
             );
         }
 
-        // Right Status Chip (`МЕТА ТОП-5` vs `ПРОТИВ N`)
-        let badge_x = 472.0 * scale;
-        let badge_y = pill_y + 7.5 * scale;
-        let badge_w = 102.0 * scale;
-        let badge_h = 23.0 * scale;
-        let (badge_txt, badge_col) = if data.is_meta_fallback || data.enemies_count == 0 {
-            ("МЕТА ТОП-5".to_string(), c32_rgba(pal.gold, 245))
+        // Right subtle mode caption without noisy neon capsule
+        let (mode_txt, mode_col) = if data.is_meta_fallback || data.enemies_count == 0 {
+            ("МЕТА ТОП-5".to_string(), c32_rgba(pal.muted, 210))
         } else {
             (
                 format!("ПРОТИВ {}", data.enemies_count),
-                c32_rgba(pal.green, 245),
+                c32_rgba(pal.accent_hover, 225),
             )
         };
-        c.fill_rounded_rect(
-            badge_x,
-            badge_y,
-            badge_w,
-            badge_h,
-            11.5 * scale,
-            [badge_col[0], badge_col[1], badge_col[2], 32],
-        );
-        c.stroke_rounded_rect(
-            badge_x,
-            badge_y,
-            badge_w,
-            badge_h,
-            11.5 * scale,
-            1.0 * scale,
-            [badge_col[0], badge_col[1], badge_col[2], 185],
-        );
-        let btw = c.measure_text(fonts.bold(), &badge_txt, 10.0 * scale);
+        let mtw = c.measure_text(fonts.bold(), &mode_txt, 9.8 * scale);
         c.draw_text_clipped(
             fonts.bold(),
-            &badge_txt,
-            badge_x + ((badge_w - btw).max(6.0) * 0.5),
+            &mode_txt,
+            (DRAFT_W * scale - mtw - 8.0 * scale).max(486.0 * scale),
             bar_cy,
-            10.0 * scale,
-            badge_col,
-            badge_w - 8.0 * scale,
+            9.8 * scale,
+            mode_col,
+            90.0 * scale,
         );
 
-        // Row 2: Main 5-Hero Cards Container (`y = 46..162`)
-        let box_x = 4.0 * scale;
-        let box_y = 46.0 * scale;
-        let box_w = (DRAFT_W - 8.0) * scale;
-        let box_h = 116.0 * scale;
-        c.draw_card(
-            box_x,
-            box_y,
-            box_w,
-            box_h,
-            13.0 * scale,
-            bot_fill,
-            border_col,
-        );
-        c.fill_rounded_rect_grad_v(
-            box_x + 1.0 * scale,
-            box_y + 1.0 * scale,
-            box_w - 2.0 * scale,
-            box_h - 2.0 * scale,
-            12.0 * scale,
-            top_fill,
-            bot_fill,
-        );
-        c.stroke_rounded_rect(
-            box_x,
-            box_y,
-            box_w,
-            box_h,
-            13.0 * scale,
-            1.1 * scale,
-            border_col,
-        );
-
+        // Row 2: 5 Clean Hero Recommendation Cards (`y = 40..142`)
+        let card_y = 40.0 * scale;
+        let cw = 110.0 * scale;
+        let ch = 102.0 * scale;
         for idx in 0..5 {
-            let cx = (12.0 + idx as f32 * 113.0) * scale;
-            let cy = 53.0 * scale;
-            let cw = 107.0 * scale;
-            let ch = 85.0 * scale;
+            let cx = (6.0 + idx as f32 * 115.5) * scale;
             let hov = hover_anims[5 + idx];
+            let is_top = idx == 0;
 
             let Some(hero) = data.heroes.get(idx) else {
-                c.fill_rounded_rect(cx, cy, cw, ch, 8.0 * scale, c32_rgba(pal.card_alt, 140));
-                c.stroke_rounded_rect(cx, cy, cw, ch, 8.0 * scale, 1.0 * scale, c32_rgba(pal.border, 120));
+                c.fill_rounded_rect(cx, card_y, cw, ch, 9.0 * scale, c32_rgba(pal.card, 160));
+                c.stroke_rounded_rect(cx, card_y, cw, ch, 9.0 * scale, 1.0 * scale, c32_rgba(pal.border, 150));
                 continue;
             };
 
-            let is_top = idx == 0;
             let card_top = lerp_rgba(
-                c32_rgba(pal.card_alt, 240),
-                c32_rgba(pal.toggle_on_bg, 248),
-                hov.max(if is_top { 0.22 } else { 0.0 }),
+                c32_rgba(pal.card, 242),
+                c32_rgba(pal.card_alt, 248),
+                hov.max(if is_top { 0.35 } else { 0.0 }),
             );
-            let card_bot = c32_rgba(pal.bg, 244);
+            let card_bot = c32_rgba(pal.sidebar_bg, 246);
             let card_border = if is_top {
-                lerp_rgba(c32_rgba(pal.accent, 210), c32_rgba(pal.accent_hover, 255), hov)
+                lerp_rgba(c32_rgba(pal.border_accent, 235), c32_rgba(pal.accent_hover, 255), hov)
             } else {
-                lerp_rgba(c32_rgba(pal.border, 195), c32_rgba(pal.accent, 235), hov)
+                lerp_rgba(c32_rgba(pal.border, 225), c32_rgba(pal.border_accent, 250), hov)
             };
-            c.fill_rounded_rect_grad_v(cx, cy, cw, ch, 8.0 * scale, card_top, card_bot);
-            c.stroke_rounded_rect(cx, cy, cw, ch, 8.0 * scale, (1.0 + 0.4 * hov) * scale, card_border);
+            c.draw_card(cx, card_y, cw, ch, 9.0 * scale, card_bot, card_border);
+            c.fill_rounded_rect_grad_v(
+                cx + 1.0 * scale,
+                card_y + 1.0 * scale,
+                cw - 2.0 * scale,
+                ch - 2.0 * scale,
+                8.0 * scale,
+                card_top,
+                card_bot,
+            );
+            c.stroke_rounded_rect(cx, card_y, cw, ch, 9.0 * scale, (1.05 + 0.35 * hov) * scale, card_border);
 
-            // Portrait image (`99x52`)
+            // Clean Hero Portrait at top (`102x66`) without blocking badges
             let px = cx + 4.0 * scale;
-            let py = cy + 4.0 * scale;
-            let pw = 99.0 * scale;
-            let ph = 52.0 * scale;
+            let py = card_y + 4.0 * scale;
+            let pw = cw - 8.0 * scale;
+            let ph = 66.0 * scale;
             if let Some(ref ic) = hero.icon {
-                c.blit_icon_rounded(px, py, pw, ph, 6.0 * scale, ic, 1.0);
+                c.blit_icon_rounded(px, py, pw, ph, 6.5 * scale, ic, 1.0);
             } else {
-                c.fill_rounded_rect(px, py, pw, ph, 6.0 * scale, c32_rgba(pal.pill_bg, 230));
+                c.fill_rounded_rect(px, py, pw, ph, 6.5 * scale, c32_rgba(pal.pill_bg, 230));
             }
 
-            // Rank tag top-left (`#1..#5`)
-            let rank_txt = format!("#{}", idx + 1);
-            let rk_bg = if is_top {
-                c32_rgba(pal.accent, 235)
-            } else {
-                [12, 16, 26, 210]
-            };
-            c.fill_rounded_rect(px + 3.0 * scale, py + 3.0 * scale, 22.0 * scale, 15.0 * scale, 4.5 * scale, rk_bg);
-            c.draw_text_clipped(
-                fonts.bold(),
-                &rank_txt,
-                px + 7.0 * scale,
-                py + 10.5 * scale,
-                9.5 * scale,
-                [255, 255, 255, 255],
-                18.0 * scale,
-            );
-
-            // Favorite star top-right
+            // Subtle favorite star top-right only when favorited or hovered
             if hero.is_favorite || hov > 0.25 {
                 let star_col = if hero.is_favorite {
-                    c32_rgba(pal.gold, 250)
+                    c32_rgba(pal.gold, 248)
                 } else {
-                    [230, 236, 245, (140.0 * hov) as u8]
+                    [236, 232, 240, (145.0 * hov) as u8]
                 };
-                draw_canvas_star(c, px + pw - 9.5 * scale, py + 9.5 * scale, 5.2 * scale, star_col);
+                draw_canvas_star(c, px + pw - 9.0 * scale, py + 9.0 * scale, 4.8 * scale, star_col);
             }
 
-            // Match Percentage Pill bottom-right of portrait (`96%`)
+            // Clean Footer: Hero Name on left, Fit Percentage on right (`Lifestealer   79%`)
+            let foot_cy = card_y + 86.0 * scale;
             let pct_txt = format!("{}%", hero.fit_pct);
             let pct_col = if hero.fit_pct >= 88 {
-                c32_rgba(pal.green, 255)
-            } else if hero.fit_pct >= 78 {
-                c32_rgba(pal.accent_hover, 255)
+                c32_rgba(pal.green, 250)
+            } else if is_top {
+                c32_rgba(pal.text, 250)
             } else {
-                c32_rgba(pal.text, 235)
+                c32_rgba(pal.muted, 245)
             };
-            let pct_w = 34.0 * scale;
-            let pct_h = 16.0 * scale;
-            let pct_x = px + pw - pct_w - 3.0 * scale;
-            let pct_y = py + ph - pct_h - 3.0 * scale;
-            c.fill_rounded_rect(pct_x, pct_y, pct_w, pct_h, 5.0 * scale, [10, 14, 22, 225]);
-            c.stroke_rounded_rect(
-                pct_x,
-                pct_y,
-                pct_w,
-                pct_h,
-                5.0 * scale,
-                0.9 * scale,
-                [pct_col[0], pct_col[1], pct_col[2], 190],
-            );
-            let ptw = c.measure_text(fonts.bold(), &pct_txt, 10.0 * scale);
+            let ptw = c.measure_text(fonts.bold(), &pct_txt, 10.6 * scale);
+            let pct_x = cx + cw - ptw - 8.0 * scale;
             c.draw_text_clipped(
                 fonts.bold(),
                 &pct_txt,
-                pct_x + ((pct_w - ptw).max(2.0) * 0.5),
-                pct_y + pct_h * 0.5,
-                10.0 * scale,
+                pct_x,
+                foot_cy,
+                10.6 * scale,
                 pct_col,
-                pct_w - 4.0 * scale,
+                ptw + 2.0 * scale,
             );
-
-            // Hero name below portrait
+            let name_max_w = (pct_x - (cx + 8.0 * scale) - 4.0 * scale).max(30.0 * scale);
             c.draw_text_clipped(
                 fonts.bold(),
                 &hero.name,
-                cx + 6.0 * scale,
-                cy + 67.5 * scale,
-                10.8 * scale,
-                c32_rgba(pal.text, 255),
-                cw - 12.0 * scale,
+                cx + 8.0 * scale,
+                foot_cy,
+                10.6 * scale,
+                c32_rgba(pal.text, 252),
+                name_max_w,
             );
-
-            // Proportional rating meter at card bottom (`от лучшего к неплохому`)
-            let bar_x = cx + 6.0 * scale;
-            let bar_y = cy + ch - 6.0 * scale;
-            let bar_w = cw - 12.0 * scale;
-            c.fill_rounded_rect(bar_x, bar_y, bar_w, 3.0 * scale, 1.5 * scale, c32_rgba(pal.pill_bg, 220));
-            let frac = ((hero.fit_pct as f32 - 50.0) / 50.0).clamp(0.18, 1.0);
-            c.fill_rounded_rect(bar_x, bar_y, bar_w * frac, 3.0 * scale, 1.5 * scale, pct_col);
         }
-
-        // Bottom Context Strip (`hovered` hero reason or `#1` best pick / Turbo-Bots Meta tag)
-        let focus_idx = if (10..=14).contains(&hovered_id) {
-            (hovered_id - 10) as usize
-        } else {
-            0
-        };
-        let footer_txt = if let Some(h) = data.heroes.get(focus_idx) {
-            if data.is_meta_fallback && focus_idx == 0 && hovered_id < 10 {
-                format!(
-                    "Пики врагов скрыты — топ-5 мета для роли «{}»: №1 {} ({}%)",
-                    data.role.label(),
-                    h.name,
-                    h.fit_pct
-                )
-            } else {
-                format!("{} ({}%) — {}", h.name, h.fit_pct, h.reason)
-            }
-        } else {
-            format!("Подбор героев для роли «{}»", data.role.label())
-        };
-        c.draw_text_clipped(
-            fonts.regular(),
-            &footer_txt,
-            14.0 * scale,
-            149.5 * scale,
-            10.2 * scale,
-            c32_rgba(pal.muted, 240),
-            (DRAFT_W - 28.0) * scale,
-        );
     }
 
     fn menu_hit_id(x_px: f32, y_px: f32, scale: f32, expanded: bool) -> i32 {
         let lx = x_px / scale.max(0.5);
         let ly = y_px / scale.max(0.5);
         if (7.0..=45.0).contains(&ly) {
-            if (50.0..=168.0).contains(&lx) {
+            if (34.0..=150.0).contains(&lx) {
                 return 0;
             }
-            if (176.0..=208.0).contains(&lx) {
+            if (158.0..=190.0).contains(&lx) {
                 return 1;
             }
-            if (213.0..=245.0).contains(&lx) {
+            if (195.0..=227.0).contains(&lx) {
                 return 2;
             }
-            if (250.0..=282.0).contains(&lx) {
+            if (232.0..=264.0).contains(&lx) {
                 return 3;
             }
         }
@@ -2509,13 +2380,13 @@ mod win32_overlay {
         expand_t: f32,
         anim_secs: f32,
         role_flash: f32,
-        db_avatar: Option<&DecodedIcon>,
-        live_dot: [u8; 4],
+        _db_avatar: Option<&DecodedIcon>,
+        _live_dot: [u8; 4],
         pal: &ThemePalette,
     ) {
-        let pill_x = 8.0 * scale;
+        let pill_w = 248.0 * scale;
+        let pill_x = (MENU_W * scale - pill_w) * 0.5;
         let pill_y = 4.0 * scale;
-        let pill_w = 288.0 * scale;
         let pill_h = 44.0 * scale;
         let pill_r = 22.0 * scale;
         let cy = pill_y + pill_h * 0.5;
@@ -2551,45 +2422,9 @@ mod win32_overlay {
             scale,
         );
 
-        // DB Avatar + soft theme frame + radar pulse on live GSI dot
-        let av_x = pill_x + 11.0 * scale;
-        let av_y = cy - 13.5 * scale;
-        let av_sz = 27.0 * scale;
-        c.fill_rounded_rect(
-            av_x - 1.5 * scale,
-            av_y - 1.5 * scale,
-            av_sz + 3.0 * scale,
-            av_sz + 3.0 * scale,
-            7.5 * scale,
-            c32_rgba(pal.accent, 52),
-        );
-        if let Some(av) = db_avatar {
-            c.blit_icon_rounded(av_x, av_y, av_sz, av_sz, 6.5 * scale, av, 1.0);
-        } else {
-            c.fill_rounded_rect(av_x, av_y, av_sz, av_sz, 6.5 * scale, c32_rgba(pal.accent, 235));
-        }
-
-        // Expanding radar pulse ring around GSI live dot
-        let dot_x = av_x + av_sz - 1.5 * scale;
-        let dot_y = av_y + av_sz - 1.5 * scale;
-        let pulse_phase = (anim_secs * 0.65) % 1.0;
-        let pulse_r = (3.4 + pulse_phase * 5.2) * scale;
-        let pulse_a = ((1.0 - pulse_phase).powf(1.8) * 145.0).round() as u8;
-        if pulse_a > 4 {
-            c.stroke_circle(
-                dot_x,
-                dot_y,
-                pulse_r,
-                1.1 * scale,
-                [live_dot[0], live_dot[1], live_dot[2], pulse_a],
-            );
-        }
-        c.fill_circle(dot_x, dot_y, 4.1 * scale, bot_fill);
-        c.fill_circle(dot_x, dot_y, 3.0 * scale, live_dot);
-
         // Active Role Pill (id = 0) with theme gradient, accent border, flash ripple & animated chevron
         let r_hov = hover_anims[0].max(if expanded { 0.45 } else { 0.0 });
-        let rpill_x = 52.0 * scale;
+        let rpill_x = pill_x + 7.0 * scale;
         let rpill_y = pill_y + 6.0 * scale;
         let rpill_w = 114.0 * scale;
         let rpill_h = 32.0 * scale;
@@ -2649,7 +2484,7 @@ mod win32_overlay {
         );
 
         // 3 Action Buttons (id = 1..=3)
-        let btn_centers = [(1usize, 192.0_f32), (2usize, 229.0_f32), (3usize, 266.0_f32)];
+        let btn_centers = [(1usize, 174.0_f32), (2usize, 211.0_f32), (3usize, 248.0_f32)];
         for (bid, bx_log) in btn_centers {
             let h = hover_anims[bid];
             let bx = bx_log * scale;
@@ -2818,13 +2653,13 @@ mod win32_overlay {
                 w - 8.0 * scale,
                 26.0 * scale,
                 7.0 * scale,
-                [46, 42, 54, 210],
+                c32_rgba(pal.hover, 220),
             );
         }
         let eye_col = if hud_enabled {
-            [236, 234, 240, 250]
+            c32_rgba(pal.text, 250)
         } else {
-            [140, 134, 150, 230]
+            c32_rgba(pal.muted, 230)
         };
         c.stroke_circle(cx, y0, 5.5 * scale, 1.4 * scale, eye_col);
         c.fill_circle(cx, y0, 2.2 * scale, eye_col);
@@ -2835,7 +2670,7 @@ mod win32_overlay {
                 cx + 7.5 * scale,
                 y0 + 6.0 * scale,
                 1.0 * scale,
-                [224, 70, 94, 255],
+                c32_rgba(pal.red, 255),
             );
         }
 
@@ -2848,13 +2683,13 @@ mod win32_overlay {
                 w - 8.0 * scale,
                 26.0 * scale,
                 7.0 * scale,
-                [46, 42, 54, 210],
+                c32_rgba(pal.hover, 220),
             );
         }
         let spk_col = if !audio_muted {
-            [236, 234, 240, 250]
+            c32_rgba(pal.text, 250)
         } else {
-            [140, 134, 150, 230]
+            c32_rgba(pal.muted, 230)
         };
         c.fill_rounded_rect(cx - 7.0 * scale, y1 - 3.0 * scale, 5.0 * scale, 6.0 * scale, 1.0 * scale, spk_col);
         c.draw_line_thick(cx - 2.0 * scale, y1 - 3.0 * scale, cx + 2.5 * scale, y1 - 6.5 * scale, 1.0 * scale, spk_col);
@@ -2867,24 +2702,24 @@ mod win32_overlay {
                 cx + 9.0 * scale,
                 y1 + 4.0 * scale,
                 0.9 * scale,
-                [224, 70, 94, 255],
+                c32_rgba(pal.red, 255),
             );
         } else {
-            c.draw_line_thick(cx + 5.5 * scale, y1 - 3.5 * scale, cx + 6.5 * scale, y1 + 3.5 * scale, 0.9 * scale, [68, 186, 130, 255]);
-            c.draw_line_thick(cx + 8.5 * scale, y1 - 5.5 * scale, cx + 9.5 * scale, y1 + 5.5 * scale, 0.9 * scale, [68, 186, 130, 255]);
+            c.draw_line_thick(cx + 5.5 * scale, y1 - 3.5 * scale, cx + 6.5 * scale, y1 + 3.5 * scale, 0.9 * scale, c32_rgba(pal.green, 255));
+            c.draw_line_thick(cx + 8.5 * scale, y1 - 5.5 * scale, cx + 9.5 * scale, y1 + 5.5 * scale, 0.9 * scale, c32_rgba(pal.green, 255));
         }
 
-        // 2: Bottom Coach Board Toggle Button with crisp DotaBooster DB hex avatar
+        // 2: Bottom Coach Board Toggle Button matched to theme
         let btn_x = pad + 4.0 * scale;
         let btn_y = 78.0 * scale;
         let btn_w = w - 8.0 * scale;
         let btn_h = 28.0 * scale;
         let (btn_bg, btn_border) = if board_visible {
-            ([40, 62, 84, 250], [88, 178, 212, 255])
+            (c32_rgba(pal.toggle_on_bg, 250), c32_rgba(pal.accent_hover, 255))
         } else if hovered == 2 {
-            ([42, 48, 60, 248], [116, 168, 196, 245])
+            (c32_rgba(pal.hover, 248), c32_rgba(pal.border_accent, 245))
         } else {
-            ([28, 30, 38, 245], [64, 72, 92, 240])
+            (c32_rgba(pal.pill_bg, 245), c32_rgba(pal.border, 240))
         };
         c.draw_card(btn_x, btn_y, btn_w, btn_h, 7.0 * scale, btn_bg, btn_border);
 
@@ -2958,17 +2793,21 @@ mod win32_overlay {
     }
 
     fn compute_overlay_logical_height(show_hud: bool, show_skill: bool, show_toast: bool) -> f32 {
-        let mut h = 20.0_f32;
+        let mut h = 24.0_f32;
         if show_hud {
-            h += 68.0 + 7.0;
+            h += 102.0;
+            if show_skill {
+                h += 8.0 + 40.0;
+            }
+        } else {
+            if show_skill {
+                h += 40.0 + if show_toast { 8.0 } else { 0.0 };
+            }
+            if show_toast {
+                h += 72.0;
+            }
         }
-        if show_skill {
-            h += 36.0 + 7.0;
-        }
-        if show_toast {
-            h += 66.0;
-        }
-        h.max(66.0)
+        h.max(76.0)
     }
 
     fn compute_window_origin(
@@ -3105,6 +2944,18 @@ mod win32_overlay {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn split_hud_metric(raw: &str) -> (&str, String) {
+        let trimmed = raw.trim();
+        if let Some(pos) = trimmed.rfind(' ') {
+            let left = trimmed[..pos].trim();
+            let right = trimmed[pos + 1..].trim();
+            if !left.is_empty() && !right.is_empty() {
+                return (left, right.to_string());
+            }
+        }
+        (trimmed, String::new())
+    }
+
     fn render_overlay_frame(
         c: &mut Canvas,
         fonts: &Fonts,
@@ -3113,521 +2964,516 @@ mod win32_overlay {
         toast: Option<&ActiveToast>,
         skill: Option<&ActiveSkillPill>,
         hud: Option<&OverlayHudSnapshot>,
-        anim_secs: f32,
+        _anim_secs: f32,
         app_theme: AppTheme,
     ) {
         let pad = 12.0 * scale;
-        let card_w = LOGICAL_W * scale - pad * 2.0;
+        let card_w = c.w as f32 - pad * 2.0;
         let mut cursor_y = pad;
-
-        // 1. Redesigned Theme-Matched Tactical Telemetry HUD
         let pal = app_theme.colors();
+        let bright_muted = lerp_rgba(c32_rgba(pal.muted, 255), c32_rgba(pal.text, 255), 0.52);
+
+        let glass_bg = lerp_rgba(c32_rgba(pal.bg, 245), c32_rgba(pal.card, 245), 0.72);
+        let glass_border = lerp_rgba(
+            c32_rgba(pal.border, 234),
+            c32_rgba(pal.border_accent, 246),
+            0.68,
+        );
+
+        // 1. Unified Apple/Linear-Style Tactical HUD (with embedded Toast slot when active)
         if let Some(h) = hud {
-            let hud_h = 68.0 * scale;
-            let top_fill = lerp_rgba(c32_rgba(pal.card_hero, 244), c32_rgba(pal.card, 244), 0.34);
-            let bot_fill = c32_rgba(pal.sidebar_bg, 248);
-            let rim_col = lerp_rgba(
-                c32_rgba(pal.border, 226),
-                c32_rgba(pal.border_accent, 250),
-                0.76,
-            );
-            let shimmer_u = ((anim_secs / 3.8) % 1.0).clamp(0.0, 1.0);
-            let shimmer_cx = pad + 32.0 * scale + (card_w - 64.0 * scale) * shimmer_u;
-            let shimmer_alpha = (1.0 - ((shimmer_u - 0.5).abs() * 2.0).powf(1.5)).clamp(0.0, 1.0);
-            let shimmer_col = lerp_rgba(c32_rgba(pal.accent_hover, 175), [255, 255, 255, 210], 0.45);
-            c.draw_themed_capsule(
-                pad,
-                cursor_y,
-                card_w,
-                hud_h,
-                14.0 * scale,
-                top_fill,
-                bot_fill,
-                rim_col,
-                c32_rgba(pal.accent, 28),
-                shimmer_cx,
-                shimmer_alpha,
-                shimmer_col,
-                scale,
-            );
+            let hud_h = 102.0 * scale;
+            c.draw_card(pad, cursor_y, card_w, hud_h, 13.0 * scale, glass_bg, glass_border);
 
-            // Subtle theme accent bar along left edge
-            c.fill_rounded_rect(
-                pad + 2.5 * scale,
-                cursor_y + 11.0 * scale,
-                2.5 * scale,
-                hud_h - 22.0 * scale,
-                1.2 * scale,
-                c32_rgba(pal.accent, 230),
-            );
-
-            // Hero Avatar / Brand Crest Cluster (`x = pad + 10..42`)
-            let av_x = pad + 10.0 * scale;
-            let av_y = cursor_y + 8.0 * scale;
-            let av_sz = 30.0 * scale;
-            let hp_col = if h.hp_pct <= 35 && h.hp_pct > 0 {
-                c32_rgba(pal.red, 245)
-            } else if h.hp_pct <= 65 && h.hp_pct > 0 {
-                c32_rgba(pal.gold, 245)
+            // Top row: Hero portrait + Name/Role + KDA/Gold + Right Toast/Status inset
+            let av_x = pad + 16.0 * scale;
+            let av_y = cursor_y + 12.0 * scale;
+            let av_sz = 42.0 * scale;
+            if let Some(ref hic) = h.hero_icon {
+                c.blit_icon_rounded(av_x, av_y, av_sz, av_sz, 8.0 * scale, hic, 1.0);
+            } else if let Some(av) = avatar {
+                c.blit_icon_rounded(av_x, av_y, av_sz, av_sz, 8.0 * scale, av, 0.94);
             } else {
-                c32_rgba(pal.accent, 240)
-            };
-            c.fill_rounded_rect(
-                av_x - 1.5 * scale,
-                av_y - 1.5 * scale,
-                av_sz + 3.0 * scale,
-                av_sz + 3.0 * scale,
-                8.0 * scale,
-                [hp_col[0], hp_col[1], hp_col[2], 70],
-            );
+                c.fill_rounded_rect(av_x, av_y, av_sz, av_sz, 8.0 * scale, c32_rgba(pal.card_alt, 240));
+            }
             c.stroke_rounded_rect(
-                av_x - 1.5 * scale,
-                av_y - 1.5 * scale,
-                av_sz + 3.0 * scale,
-                av_sz + 3.0 * scale,
+                av_x,
+                av_y,
+                av_sz,
+                av_sz,
                 8.0 * scale,
                 1.1 * scale,
+                c32_rgba(pal.border_accent, 205),
+            );
+
+            // Micro hairline HP / Mana indicator bars tucked right below portrait
+            let micro_y = av_y + av_sz + 4.0 * scale;
+            let half_w = (av_sz - 2.5 * scale) * 0.5;
+            c.fill_rounded_rect(av_x, micro_y, half_w, 3.0 * scale, 1.5 * scale, c32_rgba(pal.pill_bg, 230));
+            let hp_col = if h.hp_pct <= 35 && h.hp_pct > 0 {
+                c32_rgba(pal.red, 255)
+            } else {
+                c32_rgba(pal.green, 255)
+            };
+            c.fill_rounded_rect(
+                av_x,
+                micro_y,
+                half_w * (h.hp_pct as f32 / 100.0).clamp(0.0, 1.0),
+                3.0 * scale,
+                1.5 * scale,
                 hp_col,
             );
-            if let Some(ref hic) = h.hero_icon {
-                c.blit_icon_rounded(av_x, av_y, av_sz, av_sz, 6.5 * scale, hic, 1.0);
-                if let Some(av) = avatar {
-                    let bsz = 12.0 * scale;
-                    let bx = av_x + av_sz - bsz + 2.0 * scale;
-                    let by = av_y + av_sz - bsz + 2.0 * scale;
-                    c.fill_rounded_rect(bx - 1.0, by - 1.0, bsz + 2.0, bsz + 2.0, 3.0 * scale, c32_rgba(pal.bg, 240));
-                    c.blit_icon_rounded(bx, by, bsz, bsz, 2.5 * scale, av, 1.0);
-                }
-            } else if let Some(av) = avatar {
-                c.blit_icon_rounded(av_x, av_y, av_sz, av_sz, 6.5 * scale, av, 1.0);
-            }
-
-            // Clock + Hero Level + Live HP / Mana Micro-Bars (`x = pad + 47..110`)
-            let meta_x = pad + 47.0 * scale;
-            let cy1 = cursor_y + 20.0 * scale;
-            let clock_txt = if h.hero_level > 0 {
-                format!("{}  у.{}", h.clock_label, h.hero_level)
-            } else {
-                h.clock_label.clone()
-            };
-            c.draw_text_clipped(
-                fonts.bold(),
-                &clock_txt,
-                meta_x,
-                cursor_y + 14.5 * scale,
-                11.8 * scale,
-                c32_rgba(pal.gold, 255),
-                74.0 * scale,
-            );
-
-            // Micro HP & Mana Bars
-            let bar_w = 64.0 * scale;
-            let hp_bar_y = cursor_y + 24.0 * scale;
-            c.fill_rounded_rect(meta_x, hp_bar_y, bar_w, 3.5 * scale, 1.6 * scale, c32_rgba(pal.pill_bg, 230));
-            let hp_frac = (h.hp_pct as f32 / 100.0).clamp(0.0, 1.0);
-            if hp_frac > 0.01 {
-                let fill_col = if h.hp_pct <= 35 {
-                    c32_rgba(pal.red, 255)
-                } else if h.hp_pct <= 65 {
-                    c32_rgba(pal.gold, 255)
-                } else {
-                    c32_rgba(pal.green, 255)
-                };
-                c.fill_rounded_rect(meta_x, hp_bar_y, bar_w * hp_frac, 3.5 * scale, 1.6 * scale, fill_col);
-            }
-            let mp_bar_y = cursor_y + 30.0 * scale;
-            c.fill_rounded_rect(meta_x, mp_bar_y, bar_w, 3.2 * scale, 1.5 * scale, c32_rgba(pal.pill_bg, 230));
-            let mp_frac = (h.mana_pct as f32 / 100.0).clamp(0.0, 1.0);
-            if mp_frac > 0.01 {
-                c.fill_rounded_rect(meta_x, mp_bar_y, bar_w * mp_frac, 3.2 * scale, 1.5 * scale, c32_rgba(pal.blue, 245));
-            }
-
-            // Objective Timer Pill-Chips (`timer1`, `timer2`) + Status/Buyback Capsule
-            let pulse = (anim_secs * 5.0).sin() * 0.5 + 0.5;
-            let draw_timer_chip = |c: &mut Canvas, tx: f32, tw: f32, label: &str, hot: bool, muted: bool| {
-                let ty = cursor_y + 8.5 * scale;
-                let th = 22.0 * scale;
-                let bg = if hot {
-                    lerp_rgba(c32_rgba(pal.card_alt, 225), c32_rgba(pal.gold, 56), 0.35 + 0.35 * pulse)
-                } else {
-                    c32_rgba(pal.card_alt, 200)
-                };
-                let br = if hot {
-                    lerp_rgba(c32_rgba(pal.gold, 195), c32_rgba(pal.accent_hover, 255), pulse)
-                } else {
-                    c32_rgba(pal.border, 175)
-                };
-                c.fill_rounded_rect(tx, ty, tw, th, 7.0 * scale, bg);
-                c.stroke_rounded_rect(tx, ty, tw, th, 7.0 * scale, 0.95 * scale, br);
-                let dot_col = if hot {
-                    c32_rgba(pal.gold, 255)
-                } else if muted {
-                    c32_rgba(pal.muted, 210)
-                } else {
-                    c32_rgba(pal.accent, 235)
-                };
-                c.fill_circle(tx + 9.0 * scale, ty + th * 0.5, 2.7 * scale, dot_col);
-                let tcol = if hot {
-                    c32_rgba(pal.gold, 255)
-                } else if muted {
-                    c32_rgba(pal.muted, 240)
-                } else {
-                    c32_rgba(pal.text, 248)
-                };
-                c.draw_text_clipped(
-                    if hot { fonts.bold() } else { fonts.regular() },
-                    label,
-                    tx + 16.0 * scale,
-                    ty + th * 0.5,
-                    11.0 * scale,
-                    tcol,
-                    tw - 20.0 * scale,
-                );
-            };
-
-            let t1_x = pad + 118.0 * scale;
-            let t_w = 132.0 * scale;
-            if !h.timer1_label.is_empty() {
-                draw_timer_chip(c, t1_x, t_w, &h.timer1_label, h.timer1_hot, false);
-            }
-            let t2_x = t1_x + t_w + 6.0 * scale;
-            if !h.timer2_label.is_empty() {
-                draw_timer_chip(c, t2_x, t_w, &h.timer2_label, h.timer2_hot, true);
-            }
-
-            // Right Status Capsule (Buyback OK / Deficit / Roshan)
-            let st_w = 122.0 * scale;
-            let st_x = pad + card_w - st_w - 10.0 * scale;
-            let st_y = cursor_y + 8.5 * scale;
-            let st_h = 22.0 * scale;
-            let status_col = if h.status_ready {
-                c32_rgba(pal.green, 255)
-            } else if h.status_pill.contains("Рошан") {
-                c32_rgba(pal.gold, 255)
-            } else {
-                c32_rgba(pal.red, 255)
-            };
-            c.fill_rounded_rect(st_x, st_y, st_w, st_h, 7.0 * scale, [status_col[0], status_col[1], status_col[2], 32]);
-            c.stroke_rounded_rect(st_x, st_y, st_w, st_h, 7.0 * scale, 0.95 * scale, [status_col[0], status_col[1], status_col[2], 185]);
-            let st_tw = c.measure_text(fonts.bold(), &h.status_pill, 10.8 * scale);
-            c.draw_text_clipped(
-                fonts.bold(),
-                &h.status_pill,
-                st_x + ((st_w - st_tw).max(4.0) * 0.5),
-                st_y + st_h * 0.5,
-                10.8 * scale,
-                status_col,
-                st_w - 8.0 * scale,
-            );
-            let _ = cy1;
-
-            // Subtle divider line separating top objective chips from bottom telemetry row
+            let mp_x = av_x + half_w + 2.5 * scale;
+            c.fill_rounded_rect(mp_x, micro_y, half_w, 3.0 * scale, 1.5 * scale, c32_rgba(pal.pill_bg, 230));
             c.fill_rounded_rect(
-                pad + 10.0 * scale,
-                cursor_y + 39.0 * scale,
-                card_w - 20.0 * scale,
-                1.0 * scale,
-                0.5 * scale,
-                c32_rgba(pal.border, 190),
+                mp_x,
+                micro_y,
+                half_w * (h.mana_pct as f32 / 100.0).clamp(0.0, 1.0),
+                3.0 * scale,
+                1.5 * scale,
+                c32_rgba(pal.blue, 255),
             );
 
-            // Row 2: Role Badge + KDA + CS/GPM + Mana Q-Casts / Next Slot + Farm Pace Meter
-            let row2_y = cursor_y + 44.0 * scale;
-            let row2_h = 19.0 * scale;
-            let row2_cy = row2_y + row2_h * 0.5;
-            let mut rx = pad + 10.0 * scale;
+            // Hero Name + Role/Level subtitle
+            let hero_x = av_x + av_sz + 13.0 * scale;
+            let hero_title = if h.hero_name.is_empty() {
+                "Герой"
+            } else {
+                h.hero_name.as_str()
+            };
+            c.draw_text_clipped(
+                fonts.bold(),
+                hero_title,
+                hero_x,
+                cursor_y + 24.0 * scale,
+                16.0 * scale,
+                c32_rgba(pal.text, 255),
+                176.0 * scale,
+            );
+            let sub_meta = match (!h.role_label.is_empty(), h.hero_level > 0) {
+                (true, true) => format!("{} · Уровень {}", h.role_label, h.hero_level),
+                (true, false) => h.role_label.clone(),
+                (false, true) => format!("Уровень {}", h.hero_level),
+                (false, false) => h.clock_label.clone(),
+            };
+            c.draw_text_clipped(
+                fonts.regular(),
+                &sub_meta,
+                hero_x,
+                cursor_y + 44.0 * scale,
+                11.8 * scale,
+                bright_muted,
+                176.0 * scale,
+            );
 
-            if !h.role_label.is_empty() {
-                let rw = 52.0 * scale;
-                c.fill_rounded_rect(rx, row2_y, rw, row2_h, 6.0 * scale, c32_rgba(pal.accent, 42));
-                c.stroke_rounded_rect(rx, row2_y, rw, row2_h, 6.0 * scale, 0.85 * scale, c32_rgba(pal.accent, 195));
-                let rtw = c.measure_text(fonts.bold(), &h.role_label, 10.0 * scale);
-                c.draw_text_clipped(
-                    fonts.bold(),
-                    &h.role_label,
-                    rx + ((rw - rtw).max(4.0) * 0.5),
-                    row2_cy,
-                    10.0 * scale,
-                    c32_rgba(pal.accent_hover, 255),
-                    rw - 6.0 * scale,
-                );
-                rx += rw + 6.0 * scale;
-            }
-
+            // KDA + Gold cluster
+            let kda_x = pad + 248.0 * scale;
             c.draw_text_clipped(
                 fonts.bold(),
                 &h.kda_label,
-                rx,
-                row2_cy,
-                10.8 * scale,
-                c32_rgba(pal.text, 252),
-                96.0 * scale,
+                kda_x,
+                cursor_y + 24.0 * scale,
+                13.2 * scale,
+                c32_rgba(pal.text, 255),
+                130.0 * scale,
             );
-            rx += 96.0 * scale;
-
-            c.draw_text_clipped(
-                fonts.regular(),
-                &h.cs_label,
-                rx,
-                row2_cy,
-                10.8 * scale,
-                c32_rgba(pal.muted, 248),
-                148.0 * scale,
-            );
-            rx += 150.0 * scale;
-
-            // Optional Viper Q-casts or Next Item ETA Pill
-            let slot_pill = if !h.mana_casts_badge.is_empty() {
-                (&h.mana_casts_badge, true)
+            let gold_or_item = if !h.gold_label.is_empty() {
+                &h.gold_label
+            } else if !h.mana_casts_badge.is_empty() {
+                &h.mana_casts_badge
             } else {
-                (&h.next_item_badge, false)
+                &h.next_item_badge
             };
-            let pace_w = 114.0 * scale;
-            let pace_x = pad + card_w - pace_w - 10.0 * scale;
-            let avail_mid = (pace_x - rx - 6.0 * scale).max(0.0);
-            if !slot_pill.0.is_empty() && avail_mid >= 54.0 * scale {
-                let (bg_c, br_c, tx_c) = if slot_pill.1 {
-                    (c32_rgba(pal.blue, 38), c32_rgba(pal.blue, 195), c32_rgba(pal.blue, 255))
+            c.draw_text_clipped(
+                fonts.bold(),
+                gold_or_item,
+                kda_x,
+                cursor_y + 44.0 * scale,
+                12.0 * scale,
+                c32_rgba(pal.gold, 255),
+                130.0 * scale,
+            );
+
+            // Right Slot (x = pad + 388..card_w - 12): Live Toast Card OR Buyback + Farm Status
+            let right_x = pad + 388.0 * scale;
+            let right_w = (pad + card_w - 12.0 * scale - right_x).max(140.0 * scale);
+            if let Some(active) = toast {
+                let elapsed = active.started_at.elapsed().as_secs_f32();
+                let total = active.toast.duration.as_secs_f32().max(0.5);
+                let fade_in = (elapsed / 0.18).clamp(0.0, 1.0);
+                let fade_out = ((total - elapsed) / 0.35).clamp(0.0, 1.0);
+                let alpha = fade_in.min(fade_out);
+                let a_u8 = (alpha * 255.0).round() as u8;
+                let ttheme = toast_theme(
+                    app_theme,
+                    &active.toast.category_tag,
+                    &active.toast.title,
+                    active.toast.severity,
+                );
+                let inset_bg = lerp_rgba(
+                    c32_rgba(pal.card_alt, ((232.0 * alpha) as u8).max(40)),
+                    [ttheme.bg[0], ttheme.bg[1], ttheme.bg[2], ((238.0 * alpha) as u8).max(40)],
+                    0.55,
+                );
+                let inset_border = lerp_rgba(
+                    c32_rgba(pal.border_accent, ((190.0 * alpha) as u8).max(30)),
+                    [ttheme.border[0], ttheme.border[1], ttheme.border[2], ((224.0 * alpha) as u8).max(30)],
+                    0.65,
+                );
+                let inset_y = cursor_y + 8.5 * scale;
+                let inset_h = 50.0 * scale;
+                c.draw_card(right_x, inset_y, right_w, inset_h, 9.5 * scale, inset_bg, inset_border);
+
+                let mut tx = right_x + 12.0 * scale;
+                let mut tw_avail = right_w - 22.0 * scale;
+                if let Some(ref ic) = active.toast.icon {
+                    let isz = 26.0 * scale;
+                    c.blit_icon_rounded(
+                        tx,
+                        inset_y + (inset_h - isz) * 0.5,
+                        isz,
+                        isz,
+                        6.0 * scale,
+                        ic,
+                        alpha,
+                    );
+                    tx += isz + 9.0 * scale;
+                    tw_avail -= isz + 9.0 * scale;
+                }
+                if !active.toast.detail.is_empty() {
+                    c.draw_text_clipped(
+                        fonts.bold(),
+                        &active.toast.title,
+                        tx,
+                        inset_y + 15.0 * scale,
+                        12.8 * scale,
+                        [pal.text[0], pal.text[1], pal.text[2], a_u8],
+                        tw_avail,
+                    );
+                    c.draw_text_wrapped(
+                        fonts.regular(),
+                        &active.toast.detail,
+                        tx,
+                        inset_y + 30.5 * scale,
+                        11.5 * scale,
+                        9.8 * scale,
+                        [bright_muted[0], bright_muted[1], bright_muted[2], a_u8],
+                        tw_avail,
+                        2,
+                    );
                 } else {
-                    (c32_rgba(pal.card_alt, 200), c32_rgba(pal.border, 185), c32_rgba(pal.text, 238))
+                    c.draw_text_clipped(
+                        fonts.bold(),
+                        &active.toast.title,
+                        tx,
+                        inset_y + inset_h * 0.5,
+                        13.0 * scale,
+                        [pal.text[0], pal.text[1], pal.text[2], a_u8],
+                        tw_avail,
+                    );
+                }
+
+                let frac = (1.0 - elapsed / total).clamp(0.0, 1.0);
+                let lbar_w = (right_w - 18.0 * scale) * frac;
+                if lbar_w > 2.0 {
+                    c.fill_rounded_rect(
+                        right_x + 9.0 * scale,
+                        inset_y + inset_h - 3.2 * scale,
+                        lbar_w,
+                        2.0 * scale,
+                        1.0 * scale,
+                        [ttheme.accent[0], ttheme.accent[1], ttheme.accent[2], ((215.0 * alpha) as u8)],
+                    );
+                }
+            } else {
+                let status_col = if h.status_ready {
+                    c32_rgba(pal.green, 255)
+                } else if h.status_pill.contains("Рошан") {
+                    c32_rgba(pal.gold, 255)
+                } else {
+                    c32_rgba(pal.red, 255)
                 };
-                c.fill_rounded_rect(rx, row2_y, avail_mid, row2_h, 6.0 * scale, bg_c);
-                c.stroke_rounded_rect(rx, row2_y, avail_mid, row2_h, 6.0 * scale, 0.85 * scale, br_c);
+                let farm_col = match h.farm_severity {
+                    TipSeverity::Neutral => c32_rgba(pal.green, 255),
+                    TipSeverity::Timing => c32_rgba(pal.gold, 255),
+                    TipSeverity::Warning => c32_rgba(pal.red, 255),
+                };
+                let st_w = c.measure_text(fonts.bold(), &h.status_pill, 13.0 * scale).min(right_w - 8.0 * scale);
                 c.draw_text_clipped(
                     fonts.bold(),
-                    slot_pill.0,
-                    rx + 6.0 * scale,
-                    row2_cy,
-                    10.0 * scale,
-                    tx_c,
-                    avail_mid - 10.0 * scale,
+                    &h.status_pill,
+                    right_x + right_w - st_w - 6.0 * scale,
+                    cursor_y + 24.0 * scale,
+                    13.0 * scale,
+                    status_col,
+                    right_w - 8.0 * scale,
+                );
+                let sub_right = if !h.next_item_badge.is_empty() {
+                    &h.next_item_badge
+                } else {
+                    &h.farm_badge
+                };
+                let sr_col = if !h.next_item_badge.is_empty() {
+                    bright_muted
+                } else {
+                    farm_col
+                };
+                let sr_w = c.measure_text(fonts.regular(), sub_right, 11.6 * scale).min(right_w - 8.0 * scale);
+                c.draw_text_clipped(
+                    fonts.regular(),
+                    sub_right,
+                    right_x + right_w - sr_w - 6.0 * scale,
+                    cursor_y + 44.0 * scale,
+                    11.6 * scale,
+                    sr_col,
+                    right_w - 8.0 * scale,
                 );
             }
 
-            // Right Farm Pace Capsule + Mini Meter
-            let farm_col = match h.farm_severity {
-                TipSeverity::Neutral => c32_rgba(pal.green, 255),
-                TipSeverity::Timing => c32_rgba(pal.gold, 255),
-                TipSeverity::Warning => c32_rgba(pal.red, 255),
-            };
-            c.fill_rounded_rect(pace_x, row2_y, pace_w, row2_h, 6.0 * scale, c32_rgba(pal.card_alt, 225));
-            c.stroke_rounded_rect(pace_x, row2_y, pace_w, row2_h, 6.0 * scale, 0.9 * scale, [farm_col[0], farm_col[1], farm_col[2], 185]);
-            let ftw = c.measure_text(fonts.bold(), &h.farm_badge, 10.4 * scale);
-            c.draw_text_clipped(
-                fonts.bold(),
-                &h.farm_badge,
-                pace_x + ((pace_w - ftw).max(4.0) * 0.5),
-                row2_cy - 1.0 * scale,
-                10.4 * scale,
-                farm_col,
-                pace_w - 8.0 * scale,
-            );
-            let meter_frac = match h.farm_severity {
-                TipSeverity::Neutral => 0.92,
-                TipSeverity::Timing => 0.58,
-                TipSeverity::Warning => 0.28,
-            };
+            // Hairline horizontal divider
             c.fill_rounded_rect(
-                pace_x + 5.0 * scale,
-                row2_y + row2_h - 3.2 * scale,
-                (pace_w - 10.0 * scale) * meter_frac,
-                2.2 * scale,
+                pad + 14.0 * scale,
+                cursor_y + 66.0 * scale,
+                card_w - 28.0 * scale,
                 1.0 * scale,
-                farm_col,
+                0.5 * scale,
+                c32_rgba(pal.border, 180),
             );
 
-            cursor_y += hud_h + 7.0 * scale;
+            // Bottom 4 flat clean telemetry columns
+            let bot_cy = cursor_y + 84.0 * scale;
+            let (t1_k, t1_v) = split_hud_metric(&h.timer1_label);
+            let (t2_k, t2_v) = split_hud_metric(&h.timer2_label);
+            let third_raw = if !h.mana_casts_badge.is_empty() {
+                h.mana_casts_badge.as_str()
+            } else if !h.clock_label.is_empty() {
+                h.clock_label.as_str()
+            } else {
+                h.farm_badge.as_str()
+            };
+            let (m3_k, m3_v) = if !h.mana_casts_badge.is_empty() {
+                split_hud_metric(third_raw)
+            } else if !h.clock_label.is_empty() {
+                ("Время", h.clock_label.clone())
+            } else {
+                split_hud_metric(third_raw)
+            };
+            let (cs_k, cs_v) = if let Some(rest) = h.cs_label.strip_prefix("Крипы ") {
+                ("Крипы", rest.to_string())
+            } else {
+                split_hud_metric(&h.cs_label)
+            };
+
+            let cols: [(&str, &str, bool); 4] = [
+                (t1_k, &t1_v, h.timer1_hot),
+                (t2_k, &t2_v, h.timer2_hot),
+                (m3_k, &m3_v, false),
+                (cs_k, &cs_v, false),
+            ];
+            let col_start = pad + 16.0 * scale;
+            let col_span = (card_w - 32.0 * scale) / 4.0;
+            for (idx, (k, v, hot)) in cols.iter().enumerate() {
+                let cx = col_start + idx as f32 * col_span;
+                let max_cw = col_span - 12.0 * scale;
+                if k.is_empty() && v.is_empty() {
+                    continue;
+                }
+                if v.is_empty() {
+                    c.draw_text_clipped(
+                        fonts.regular(),
+                        k,
+                        cx,
+                        bot_cy,
+                        11.6 * scale,
+                        bright_muted,
+                        max_cw,
+                    );
+                } else {
+                    c.draw_text_clipped(
+                        fonts.regular(),
+                        k,
+                        cx,
+                        bot_cy,
+                        11.6 * scale,
+                        bright_muted,
+                        (max_cw * 0.60).max(28.0 * scale),
+                    );
+                    let vw = c.measure_text(fonts.bold(), v, 12.2 * scale);
+                    let vx = (cx + max_cw - vw).max(cx + max_cw * 0.46);
+                    let vcol = if *hot {
+                        c32_rgba(pal.gold, 255)
+                    } else {
+                        c32_rgba(pal.text, 255)
+                    };
+                    c.draw_text_clipped(
+                        fonts.bold(),
+                        v,
+                        vx,
+                        bot_cy,
+                        12.2 * scale,
+                        vcol,
+                        (cx + max_cw - vx).max(24.0 * scale),
+                    );
+                }
+            }
+
+            cursor_y += hud_h + 8.0 * scale;
         }
 
-        // 2. Skill-Up Floating Pill ("Прокачай: ..." + real Dota 2 ability icon)
+        // 2. Clean Minimal Skill-Up Pill
         if let Some(sk) = skill {
             let elapsed = sk.started_at.elapsed().as_secs_f32();
             let total = sk.duration.as_secs_f32().max(0.5);
             let alpha = (elapsed / 0.18).clamp(0.0, 1.0).min(((total - elapsed) / 0.35).clamp(0.0, 1.0));
             let a_u8 = (alpha * 255.0).round() as u8;
 
-            let pill_w = 436.0 * scale;
-            let pill_h = 38.0 * scale;
+            let pill_w = 468.0 * scale;
+            let pill_h = 40.0 * scale;
             let pill_x = pad + (card_w - pill_w) * 0.5;
-            let sk_bg = lerp_rgba(
-                c32_rgba(pal.sidebar_bg, (242.0 * alpha) as u8),
-                c32_rgba(pal.card_hero, (242.0 * alpha) as u8),
-                0.45,
-            );
             c.draw_card(
                 pill_x,
                 cursor_y,
                 pill_w,
                 pill_h,
-                11.0 * scale,
-                sk_bg,
-                c32_rgba(pal.border_accent, (240.0 * alpha) as u8),
+                10.5 * scale,
+                [glass_bg[0], glass_bg[1], glass_bg[2], ((245.0 * alpha) as u8)],
+                [glass_border[0], glass_border[1], glass_border[2], ((238.0 * alpha) as u8)],
             );
             let icon_cy = cursor_y + pill_h * 0.5;
             if let Some(ref ic) = sk.icon {
-                let frame_sz = 26.0 * scale;
-                let ic_sz = 24.0 * scale;
-                let fx = pill_x + 8.0 * scale;
-                let fy = icon_cy - frame_sz * 0.5;
-                c.fill_rounded_rect(
+                let ic_sz = 26.0 * scale;
+                let fx = pill_x + 10.0 * scale;
+                let fy = icon_cy - ic_sz * 0.5;
+                c.blit_icon_rounded(fx, fy, ic_sz, ic_sz, 5.5 * scale, ic, alpha);
+                c.stroke_rounded_rect(
                     fx,
                     fy,
-                    frame_sz,
-                    frame_sz,
-                    6.0 * scale,
-                    [204, 150, 62, a_u8],
-                );
-                c.blit_icon_rounded(
-                    fx + 1.0 * scale,
-                    fy + 1.0 * scale,
                     ic_sz,
                     ic_sz,
-                    5.0 * scale,
-                    ic,
-                    alpha,
+                    5.5 * scale,
+                    1.0 * scale,
+                    [pal.border_accent[0], pal.border_accent[1], pal.border_accent[2], a_u8],
                 );
             } else {
-                let icon_cx = pill_x + 21.0 * scale;
-                c.fill_circle(icon_cx, icon_cy, 10.5 * scale, [232, 146, 38, a_u8]);
-                c.fill_circle(icon_cx - 2.0 * scale, icon_cy - 2.0 * scale, 4.0 * scale, [255, 212, 110, a_u8]);
+                let icon_cx = pill_x + 22.0 * scale;
+                c.fill_circle(icon_cx, icon_cy, 10.0 * scale, [pal.accent[0], pal.accent[1], pal.accent[2], a_u8]);
             }
 
             c.draw_text_clipped(
                 fonts.bold(),
                 &sk.label,
-                pill_x + 42.0 * scale,
+                pill_x + 44.0 * scale,
                 icon_cy,
-                13.5 * scale,
-                [246, 244, 248, a_u8],
-                pill_w - 54.0 * scale,
+                14.0 * scale,
+                [pal.text[0], pal.text[1], pal.text[2], a_u8],
+                pill_w - 58.0 * scale,
             );
-            cursor_y += pill_h + 7.0 * scale;
+            cursor_y += pill_h + 8.0 * scale;
         }
 
-        // 3. Sleek Single-Line Category-Themed In-Game Toast Card
-        if let Some(active) = toast {
-            let elapsed = active.started_at.elapsed().as_secs_f32();
-            let total = active.toast.duration.as_secs_f32().max(0.5);
-            let fade_in = (elapsed / 0.20).clamp(0.0, 1.0);
-            let fade_out = ((total - elapsed) / 0.42).clamp(0.0, 1.0);
-            let alpha = fade_in.min(fade_out);
-            let slide_y = (1.0 - ease_out_cubic(fade_in)) * (-8.0 * scale);
+        // 3. Standalone Toast Card (shown when full HUD is off, e.g. Draft Pick or Settings preview)
+        if hud.is_none() {
+            if let Some(active) = toast {
+                let elapsed = active.started_at.elapsed().as_secs_f32();
+                let total = active.toast.duration.as_secs_f32().max(0.5);
+                let fade_in = (elapsed / 0.18).clamp(0.0, 1.0);
+                let fade_out = ((total - elapsed) / 0.38).clamp(0.0, 1.0);
+                let alpha = fade_in.min(fade_out);
+                let slide_y = (1.0 - ease_out_cubic(fade_in)) * (-6.0 * scale);
 
-            let toast_y = cursor_y + slide_y;
-            let toast_h = 58.0 * scale;
-            let cy = toast_y + toast_h * 0.5;
-            let a_u8 = (alpha * 255.0).round() as u8;
+                let toast_w = card_w.min(476.0 * scale);
+                let toast_x = pad + (card_w - toast_w) * 0.5;
+                let toast_y = cursor_y + slide_y;
+                let toast_h = 68.0 * scale;
+                let cy = toast_y + toast_h * 0.5;
+                let a_u8 = (alpha * 255.0).round() as u8;
 
-            let theme = toast_theme(
-                app_theme,
-                &active.toast.category_tag,
-                &active.toast.title,
-                active.toast.severity,
-            );
-            let accent = [theme.accent[0], theme.accent[1], theme.accent[2], a_u8];
-            let border = [theme.border[0], theme.border[1], theme.border[2], ((245.0 * alpha) as u8)];
-            let bg = [theme.bg[0], theme.bg[1], theme.bg[2], ((246.0 * alpha) as u8)];
+                let theme = toast_theme(
+                    app_theme,
+                    &active.toast.category_tag,
+                    &active.toast.title,
+                    active.toast.severity,
+                );
+                let accent = [theme.accent[0], theme.accent[1], theme.accent[2], a_u8];
+                let border = [theme.border[0], theme.border[1], theme.border[2], ((235.0 * alpha) as u8)];
+                let bg = [theme.bg[0], theme.bg[1], theme.bg[2], ((246.0 * alpha) as u8)];
 
-            c.draw_card(
-                pad,
-                toast_y,
-                card_w,
-                toast_h,
-                13.0 * scale,
-                bg,
-                border,
-            );
+                c.draw_card(toast_x, toast_y, toast_w, toast_h, 12.0 * scale, bg, border);
 
-            // Subtle inner highlight along top border matching active theme
-            c.fill_rounded_rect(
-                pad + 16.0 * scale,
-                toast_y + 1.4 * scale,
-                card_w - 32.0 * scale,
-                1.0 * scale,
-                0.5 * scale,
-                [theme.accent[0], theme.accent[1], theme.accent[2], ((56.0 * alpha) as u8)],
-            );
-
-            // Left icon centered vertically with crisp themed portrait framing
-            let badge_cx = pad + 32.0 * scale;
-            let badge_r = 15.0 * scale;
-            c.fill_circle(
-                badge_cx,
-                cy,
-                19.0 * scale,
-                [theme.glow[0], theme.glow[1], theme.glow[2], ((38.0 * alpha) as u8)],
-            );
-            if let Some(ref ic) = active.toast.icon {
-                let src_aspect = ic.w as f32 / ic.h.max(1) as f32;
-                let is_hero_portrait = active.toast.category_tag == "ДРАФТ"
-                    || src_aspect >= 1.55
-                    || ic.w == ic.h;
-                let (iw, ih, irad) = if is_hero_portrait {
-                    (34.0 * scale, 34.0 * scale, 8.0 * scale)
+                let badge_cx = toast_x + 32.0 * scale;
+                let badge_r = 16.0 * scale;
+                if let Some(ref ic) = active.toast.icon {
+                    let isz = 38.0 * scale;
+                    let ix = badge_cx - isz * 0.5;
+                    let iy = cy - isz * 0.5;
+                    c.blit_icon_rounded(ix, iy, isz, isz, 8.0 * scale, ic, alpha);
+                    c.stroke_rounded_rect(
+                        ix,
+                        iy,
+                        isz,
+                        isz,
+                        8.0 * scale,
+                        1.0 * scale,
+                        [theme.border[0], theme.border[1], theme.border[2], ((220.0 * alpha) as u8)],
+                    );
                 } else {
-                    let ratio = (ic.h as f32 / ic.w.max(1) as f32).clamp(0.65, 0.95);
-                    let w = 34.0 * scale;
-                    let h = (w * ratio).clamp(24.0 * scale, 30.0 * scale);
-                    (w, h, 6.0 * scale)
-                };
-                let ix = badge_cx - iw * 0.5;
-                let iy = cy - ih * 0.5;
-                c.fill_rounded_rect(
-                    ix - 1.5 * scale,
-                    iy - 1.5 * scale,
-                    iw + 3.0 * scale,
-                    ih + 3.0 * scale,
-                    irad + 1.5 * scale,
-                    [theme.border[0], theme.border[1], theme.border[2], ((190.0 * alpha) as u8)],
-                );
-                c.blit_icon_rounded(ix, iy, iw, ih, irad, ic, alpha);
-                c.stroke_rounded_rect(
-                    ix - 0.5 * scale,
-                    iy - 0.5 * scale,
-                    iw + 1.0 * scale,
-                    ih + 1.0 * scale,
-                    irad + 0.5 * scale,
-                    1.15 * scale,
-                    [theme.accent[0], theme.accent[1], theme.accent[2], ((220.0 * alpha) as u8)],
-                );
-            } else {
-                c.fill_circle(
-                    badge_cx,
-                    cy,
-                    badge_r,
-                    [theme.badge_bg[0], theme.badge_bg[1], theme.badge_bg[2], ((56.0 * alpha) as u8)],
-                );
-                c.stroke_circle(badge_cx, cy, badge_r, 1.4 * scale, accent);
-                draw_toast_glyph(c, active.toast.severity, badge_cx, cy, scale, accent);
-            }
+                    c.fill_circle(
+                        badge_cx,
+                        cy,
+                        badge_r,
+                        [theme.badge_bg[0], theme.badge_bg[1], theme.badge_bg[2], ((86.0 * alpha) as u8)],
+                    );
+                    c.stroke_circle(badge_cx, cy, badge_r, 1.3 * scale, accent);
+                    draw_toast_glyph(c, active.toast.severity, badge_cx, cy, scale, accent);
+                }
 
-            // Single headline vertically centered opposite the left icon
-            let text_x = pad + 58.0 * scale;
-            let max_title_w = (pad + card_w - 18.0 * scale - text_x).max(60.0 * scale);
-            c.draw_text_clipped(
-                fonts.bold(),
-                &active.toast.title,
-                text_x,
-                cy,
-                14.8 * scale,
-                [245, 244, 250, a_u8],
-                max_title_w,
-            );
+                let text_x = toast_x + 62.0 * scale;
+                let max_title_w = (toast_x + toast_w - 18.0 * scale - text_x).max(60.0 * scale);
+                if !active.toast.detail.is_empty() {
+                    c.draw_text_clipped(
+                        fonts.bold(),
+                        &active.toast.title,
+                        text_x,
+                        toast_y + 21.0 * scale,
+                        14.8 * scale,
+                        [pal.text[0], pal.text[1], pal.text[2], a_u8],
+                        max_title_w,
+                    );
+                    c.draw_text_wrapped(
+                        fonts.regular(),
+                        &active.toast.detail,
+                        text_x,
+                        toast_y + 39.5 * scale,
+                        13.0 * scale,
+                        10.8 * scale,
+                        [bright_muted[0], bright_muted[1], bright_muted[2], a_u8],
+                        max_title_w,
+                        2,
+                    );
+                } else {
+                    c.draw_text_clipped(
+                        fonts.bold(),
+                        &active.toast.title,
+                        text_x,
+                        cy,
+                        15.5 * scale,
+                        [pal.text[0], pal.text[1], pal.text[2], a_u8],
+                        max_title_w,
+                    );
+                }
 
-            // Lifetime progress bar at bottom
-            let frac = (1.0 - elapsed / total).clamp(0.0, 1.0);
-            let bar_x = pad + 18.0 * scale;
-            let bar_y = toast_y + toast_h - 4.5 * scale;
-            let bar_w = (card_w - 36.0 * scale) * frac;
-            if bar_w > 1.0 {
-                c.fill_rounded_rect(
-                    bar_x,
-                    bar_y,
-                    bar_w,
-                    2.4 * scale,
-                    1.2 * scale,
-                    [accent[0], accent[1], accent[2], ((215.0 * alpha) as u8)],
-                );
+                let frac = (1.0 - elapsed / total).clamp(0.0, 1.0);
+                let bar_w = (toast_w - 28.0 * scale) * frac;
+                if bar_w > 1.5 {
+                    c.fill_rounded_rect(
+                        toast_x + 14.0 * scale,
+                        toast_y + toast_h - 4.0 * scale,
+                        bar_w,
+                        2.0 * scale,
+                        1.0 * scale,
+                        [accent[0], accent[1], accent[2], ((215.0 * alpha) as u8)],
+                    );
+                }
             }
         }
     }
@@ -3647,6 +3493,7 @@ mod win32_overlay {
         vp: (i32, i32, i32, i32),
         col_count: usize,
         has_counters: bool,
+        has_situational: bool,
         minimap_on_left: bool,
         minimap_large: bool,
         user_scale: f32,
@@ -3654,15 +3501,17 @@ mod win32_overlay {
         let hud_scale = (vp.3 as f32 / 1080.0).clamp(0.65, 2.2);
         let bscale = hud_scale * user_scale.clamp(0.75, 1.25);
         let cols = col_count.clamp(1, 5);
-        let tile_w = 56.0_f32;
-        let gap = 6.0_f32;
-        let side_pad = 10.0_f32;
-        let min_w = if has_counters { 276.0 } else { 246.0 };
+        let tile_w = 72.0_f32;
+        let gap = 8.0_f32;
+        let side_pad = 14.0_f32;
+        let min_w = if has_counters || has_situational { 340.0 } else { 290.0 };
         let logical_bw = (side_pad * 2.0
             + cols as f32 * tile_w
             + (cols.saturating_sub(1)) as f32 * gap)
             .max(min_w);
-        let logical_bh = 102.0 + if has_counters { 34.0 } else { 0.0 };
+        let logical_bh = 124.0
+            + if has_counters { 39.0 } else { 0.0 }
+            + if has_situational { 37.0 } else { 0.0 };
         let bw = (logical_bw * bscale).round() as i32;
         let bh = (logical_bh * bscale).round() as i32;
 
@@ -3687,6 +3536,28 @@ mod win32_overlay {
         (bx, by, bw, bh, bscale)
     }
 
+    fn format_build_cost_eta(cost: i32, target_time: &str) -> String {
+        let min_clean = target_time
+            .trim()
+            .trim_start_matches('~')
+            .trim_start_matches('≈')
+            .trim_end_matches('м')
+            .trim();
+        let cost_txt = if cost >= 1000 {
+            format!("{} {:03}", cost / 1000, cost % 1000)
+        } else if cost > 0 {
+            cost.to_string()
+        } else {
+            String::new()
+        };
+        match (cost_txt.is_empty(), min_clean.is_empty()) {
+            (false, false) => format!("{cost_txt} ≈ {min_clean}"),
+            (false, true) => cost_txt,
+            (true, false) => min_clean.to_string(),
+            (true, true) => String::new(),
+        }
+    }
+
     fn render_build_window(
         c: &mut Canvas,
         fonts: &Fonts,
@@ -3694,30 +3565,31 @@ mod win32_overlay {
         data: &BuildWindowData,
         pal: &ThemePalette,
     ) {
-        let pad = 4.0 * scale;
+        let pad = 5.0 * scale;
         let total_w = c.w as f32 - pad * 2.0;
         let mut top_y = pad;
+        let bright_muted = lerp_rgba(c32_rgba(pal.muted, 255), c32_rgba(pal.text, 255), 0.52);
 
+        let glass_bg = lerp_rgba(c32_rgba(pal.bg, 245), c32_rgba(pal.card, 245), 0.72);
+        let glass_border = lerp_rgba(
+            c32_rgba(pal.border, 234),
+            c32_rgba(pal.border_accent, 246),
+            0.68,
+        );
+
+        // 1. Optional Counter-Items Bar (compact glass strip)
         if !data.counters.is_empty() {
-            let bar_h = 29.0 * scale;
-            c.draw_card(
-                pad,
-                top_y,
-                total_w,
-                bar_h,
-                8.0 * scale,
-                c32_rgba(pal.card_hero, 240),
-                c32_rgba(pal.border_accent, 232),
-            );
+            let bar_h = 34.0 * scale;
+            c.draw_card(pad, top_y, total_w, bar_h, 9.0 * scale, glass_bg, glass_border);
 
-            let star_cx = pad + 13.0 * scale;
+            let star_cx = pad + 14.0 * scale;
             let star_cy = top_y + bar_h * 0.5;
-            draw_canvas_star(c, star_cx, star_cy, 5.2 * scale, [252, 208, 76, 255]);
+            draw_canvas_star(c, star_cx, star_cy, 5.2 * scale, c32_rgba(pal.accent_hover, 255));
 
-            let mut cx = pad + 24.0 * scale;
-            let chip_max_x = pad + total_w - 6.0 * scale;
+            let mut cx = pad + 26.0 * scale;
+            let chip_max_x = pad + total_w - 7.0 * scale;
             for ctr in data.counters.iter().take(3) {
-                let item_tw = c.measure_text(fonts.bold(), &ctr.name, 9.0 * scale);
+                let item_tw = c.measure_text(fonts.bold(), &ctr.name, 10.4 * scale);
                 let has_item_ic = ctr.icon.is_some();
                 let has_hero_ic = ctr.hero_icon.is_some();
                 let vs_fallback = if !has_hero_ic && !ctr.vs_hero.is_empty() {
@@ -3728,57 +3600,58 @@ mod win32_overlay {
                 let vs_tw = if vs_fallback.is_empty() {
                     0.0
                 } else {
-                    c.measure_text(fonts.bold(), &vs_fallback, 8.6 * scale)
+                    c.measure_text(fonts.bold(), &vs_fallback, 9.6 * scale)
                 };
-                let check_w = if ctr.owned { 11.0 * scale } else { 0.0 };
-                let item_ic_w = if has_item_ic { 21.0 * scale } else { 0.0 };
-                let hero_ic_w = if has_hero_ic { 20.0 * scale } else { 0.0 };
-                let full_chip_w = 10.0 * scale + check_w + item_ic_w + item_tw + vs_tw + hero_ic_w + 2.0 * scale;
+                let check_w = if ctr.owned { 12.0 * scale } else { 0.0 };
+                let item_ic_w = if has_item_ic { 23.0 * scale } else { 0.0 };
+                let hero_ic_w = if has_hero_ic { 22.0 * scale } else { 0.0 };
+                let full_chip_w = 12.0 * scale + check_w + item_ic_w + item_tw + vs_tw + hero_ic_w + 3.0 * scale;
 
                 let use_fallback_text = cx + full_chip_w <= chip_max_x;
-                let compact_chip_w = 10.0 * scale + check_w + item_ic_w + item_tw + hero_ic_w + 2.0 * scale;
+                let compact_chip_w = 12.0 * scale + check_w + item_ic_w + item_tw + hero_ic_w + 3.0 * scale;
                 let chip_w = if use_fallback_text {
                     full_chip_w
                 } else if cx + compact_chip_w <= chip_max_x {
                     compact_chip_w
-                } else if cx == pad + 24.0 * scale {
-                    (chip_max_x - cx).max(60.0 * scale)
+                } else if cx == pad + 26.0 * scale {
+                    (chip_max_x - cx).max(72.0 * scale)
                 } else {
                     break;
                 };
 
-                let (cbg, ctxt) = if ctr.owned {
-                    ([24, 52, 38, 238], [96, 224, 152, 255])
+                let cbg = c32_rgba(pal.card_alt, 236);
+                let ctxt = if ctr.owned {
+                    c32_rgba(pal.green, 255)
                 } else if ctr.affordable {
-                    ([32, 62, 42, 244], [120, 242, 168, 255])
+                    c32_rgba(pal.gold, 255)
                 } else {
-                    ([46, 36, 24, 240], [248, 202, 98, 255])
+                    c32_rgba(pal.text, 255)
                 };
-                c.fill_rounded_rect(cx, top_y + 4.0 * scale, chip_w, bar_h - 8.0 * scale, 5.5 * scale, cbg);
+                c.fill_rounded_rect(cx, top_y + 4.0 * scale, chip_w, bar_h - 8.0 * scale, 6.5 * scale, cbg);
 
-                let mut tx = cx + 5.0 * scale;
+                let mut tx = cx + 6.0 * scale;
                 if ctr.owned {
-                    c.draw_checkmark(tx + 3.5 * scale, star_cy, 3.6 * scale, ctxt);
+                    c.draw_checkmark(tx + 4.0 * scale, star_cy, 3.8 * scale, ctxt);
                     tx += check_w;
                 }
                 if let Some(ref ic) = ctr.icon {
-                    c.blit_icon_rounded(tx, top_y + 6.5 * scale, 18.0 * scale, 14.5 * scale, 3.0 * scale, ic, 0.96);
+                    c.blit_icon_rounded(tx, top_y + 9.0 * scale, 21.0 * scale, 16.0 * scale, 3.5 * scale, ic, 0.98);
                     tx += item_ic_w;
                 }
-                let text_limit = (cx + chip_w - 4.5 * scale - hero_ic_w - tx).max(16.0 * scale);
-                c.draw_text_clipped(fonts.bold(), &ctr.name, tx, star_cy, 9.0 * scale, ctxt, text_limit);
+                let text_limit = (cx + chip_w - 5.0 * scale - hero_ic_w - tx).max(18.0 * scale);
+                c.draw_text_clipped(fonts.bold(), &ctr.name, tx, star_cy, 10.4 * scale, ctxt, text_limit);
                 tx += item_tw.min(text_limit);
                 if use_fallback_text && !vs_fallback.is_empty() {
-                    let rem = (cx + chip_w - 4.5 * scale - tx).max(0.0);
+                    let rem = (cx + chip_w - 5.0 * scale - tx).max(0.0);
                     if rem > 6.0 {
-                        c.draw_text_clipped(fonts.bold(), &vs_fallback, tx, star_cy, 8.6 * scale, [212, 208, 224, 235], rem);
+                        c.draw_text_clipped(fonts.regular(), &vs_fallback, tx, star_cy, 9.6 * scale, bright_muted, rem);
                     }
                 }
                 if let Some(ref hic) = ctr.hero_icon {
-                    let hsz = 15.5 * scale;
+                    let hsz = 18.0 * scale;
                     let hx = cx + chip_w - hsz - 4.0 * scale;
                     let hy_c = star_cy;
-                    c.fill_circle(hx + hsz * 0.5, hy_c, hsz * 0.5 + 1.1 * scale, [234, 76, 98, 235]);
+                    c.fill_circle(hx + hsz * 0.5, hy_c, hsz * 0.5 + 1.2 * scale, c32_rgba(pal.red, 235));
                     c.blit_icon_rounded_styled(
                         hx,
                         hy_c - hsz * 0.5,
@@ -3790,57 +3663,56 @@ mod win32_overlay {
                         false,
                     );
                 }
-                cx += chip_w + 5.0 * scale;
+                cx += chip_w + 6.0 * scale;
             }
             top_y += bar_h + 5.0 * scale;
         }
 
-        let card_h = (c.h as f32 - pad - top_y).max(88.0 * scale);
-        c.draw_card(
-            pad,
-            top_y,
-            total_w,
-            card_h,
-            10.0 * scale,
-            c32_rgba(pal.sidebar_bg, 244),
-            c32_rgba(pal.border_accent, 240),
-        );
+        // 2. Main Clean Stage Build Card
+        let sit_reserve = if data.situational.is_empty() { 0.0 } else { 37.0 * scale };
+        let card_h = (c.h as f32 - pad - top_y - sit_reserve).max(106.0 * scale);
+        c.draw_card(pad, top_y, total_w, card_h, 11.0 * scale, glass_bg, glass_border);
 
-        let hy = top_y + 13.0 * scale;
-        c.fill_circle(pad + 12.0 * scale, hy, 3.2 * scale, c32_rgba(pal.accent, 255));
-        c.draw_text(
+        let hy = top_y + 15.0 * scale;
+        let title_str = if !data.stage_title.is_empty() {
+            data.stage_title.as_str()
+        } else {
+            "Сборка"
+        };
+        c.draw_text_clipped(
             fonts.bold(),
-            "СБОРКА",
-            pad + 20.0 * scale,
+            title_str,
+            pad + 14.0 * scale,
             hy,
-            10.2 * scale,
-            [242, 240, 245, 255],
+            13.2 * scale,
+            c32_rgba(pal.text, 255),
+            total_w * 0.58,
         );
-        if !data.stage_tag.is_empty() {
-            let st_w = c.measure_text(fonts.bold(), &data.stage_tag, 8.8 * scale);
-            let st_x = pad + 70.0 * scale;
-            c.fill_rounded_rect(st_x, hy - 7.5 * scale, st_w + 9.0 * scale, 15.0 * scale, 4.0 * scale, [46, 36, 26, 238]);
-            c.draw_text(fonts.bold(), &data.stage_tag, st_x + 4.5 * scale, hy, 8.8 * scale, [238, 184, 82, 255]);
-        }
-        if !data.role_label.is_empty() {
-            let rw = c.measure_text(fonts.bold(), &data.role_label, 9.0 * scale);
-            c.draw_text(
-                fonts.bold(),
-                &data.role_label,
-                pad + total_w - rw - 10.0 * scale,
+        let right_hint = if data.stage_tag == "СТАРТ" {
+            "Купить к 0:00"
+        } else {
+            data.role_label.as_str()
+        };
+        if !right_hint.is_empty() {
+            let rw = c.measure_text(fonts.regular(), right_hint, 11.0 * scale);
+            c.draw_text_clipped(
+                fonts.regular(),
+                right_hint,
+                pad + total_w - rw - 13.0 * scale,
                 hy,
-                9.0 * scale,
-                [158, 152, 170, 240],
+                11.0 * scale,
+                bright_muted,
+                total_w * 0.40,
             );
         }
 
         let visible_count = data.items.len().clamp(1, 5);
-        let tile_w = 56.0 * scale;
-        let tile_h = 64.0 * scale;
-        let gap = 6.0 * scale;
+        let tile_w = 72.0 * scale;
+        let tile_h = 74.0 * scale;
+        let gap = 8.0 * scale;
         let row_w = visible_count as f32 * tile_w + (visible_count.saturating_sub(1)) as f32 * gap;
         let row_start_x = pad + (total_w - row_w) * 0.5;
-        let row_y = top_y + 23.0 * scale;
+        let row_y = top_y + 29.0 * scale;
         let first_unowned_idx = data.items.iter().position(|it| !it.owned);
 
         for (idx, item) in data.items.iter().take(5).enumerate() {
@@ -3848,89 +3720,148 @@ mod win32_overlay {
             let is_next = first_unowned_idx == Some(idx);
 
             let (tbg, tborder, sub_col) = if item.owned {
-                ([24, 52, 38, 242], [58, 186, 122, 248], [96, 232, 154, 255])
+                (
+                    c32_rgba(pal.card_alt, 232),
+                    c32_rgba(pal.green, 215),
+                    c32_rgba(pal.green, 255),
+                )
             } else if item.affordable {
-                ([28, 60, 44, 246], [96, 236, 164, 255], [128, 248, 182, 255])
+                (
+                    c32_rgba(pal.card_alt, 240),
+                    c32_rgba(pal.gold, 228),
+                    c32_rgba(pal.gold, 255),
+                )
             } else if is_next {
-                ([38, 30, 32, 244], [230, 172, 78, 250], [238, 186, 86, 255])
+                (
+                    c32_rgba(pal.card_alt, 244),
+                    c32_rgba(pal.border_accent, 245),
+                    bright_muted,
+                )
             } else {
-                ([28, 26, 34, 236], [56, 52, 68, 235], [176, 170, 192, 245])
+                (
+                    c32_rgba(pal.card_alt, 228),
+                    c32_rgba(pal.border, 195),
+                    bright_muted,
+                )
             };
 
-            c.draw_card(tx, row_y, tile_w, tile_h, 7.0 * scale, tbg, tborder);
+            c.draw_card(tx, row_y, tile_w, tile_h, 8.0 * scale, tbg, tborder);
 
-            let img_w = 46.0 * scale;
-            let img_h = 33.0 * scale;
+            let img_w = 54.0 * scale;
+            let img_h = 37.0 * scale;
             let img_x = tx + (tile_w - img_w) * 0.5;
-            let img_y = row_y + 4.5 * scale;
+            let img_y = row_y + 5.5 * scale;
             if let Some(ref ic) = item.icon {
                 c.blit_icon_rounded(
                     img_x,
                     img_y,
                     img_w,
                     img_h,
-                    4.0 * scale,
+                    4.5 * scale,
                     ic,
-                    if item.owned { 0.72 } else { 1.0 },
+                    if item.owned { 0.76 } else { 1.0 },
                 );
             } else {
-                c.fill_rounded_rect(img_x, img_y, img_w, img_h, 4.0 * scale, [44, 40, 54, 220]);
+                c.fill_rounded_rect(img_x, img_y, img_w, img_h, 4.5 * scale, c32_rgba(pal.pill_bg, 225));
             }
 
             if item.owned {
-                let bx = img_x + img_w - 11.5 * scale;
-                let by_b = img_y + 1.5 * scale;
-                c.fill_rounded_rect(bx, by_b, 10.5 * scale, 10.5 * scale, 3.0 * scale, [48, 178, 114, 245]);
-                c.draw_checkmark(bx + 5.2 * scale, by_b + 5.3 * scale, 3.2 * scale, [16, 16, 20, 255]);
-            } else if item.affordable {
-                c.fill_rounded_rect(img_x + img_w - 11.5 * scale, img_y + 1.5 * scale, 10.5 * scale, 10.5 * scale, 3.0 * scale, [230, 172, 78, 248]);
-                c.draw_text(fonts.bold(), "$", img_x + img_w - 8.6 * scale, img_y + 6.8 * scale, 8.0 * scale, [16, 16, 20, 255]);
+                let bx = img_x + img_w - 13.0 * scale;
+                let by_b = img_y + 2.0 * scale;
+                c.fill_rounded_rect(bx, by_b, 12.0 * scale, 12.0 * scale, 3.0 * scale, c32_rgba(pal.green, 245));
+                c.draw_checkmark(bx + 6.0 * scale, by_b + 6.0 * scale, 3.4 * scale, c32_rgba(pal.bg, 255));
             }
 
-            let ntw = c.measure_text(fonts.bold(), &item.name, 8.2 * scale).min(tile_w - 5.0 * scale);
+            let ntw = c.measure_text(fonts.bold(), &item.name, 9.4 * scale).min(tile_w - 6.0 * scale);
             c.draw_text_clipped(
                 fonts.bold(),
                 &item.name,
                 tx + ((tile_w - ntw) * 0.5),
-                row_y + 44.0 * scale,
-                8.2 * scale,
-                [238, 236, 242, 250],
-                tile_w - 5.0 * scale,
+                row_y + 50.0 * scale,
+                9.4 * scale,
+                c32_rgba(pal.text, 255),
+                tile_w - 6.0 * scale,
             );
 
             let sub_txt = if item.owned {
-                "Готово".to_string()
-            } else if item.affordable {
-                if item.target_time.is_empty() {
-                    "КУПИТЬ".to_string()
-                } else {
-                    format!("КУПИТЬ · {}", item.target_time)
-                }
-            } else if item.cost > 0 {
-                if item.target_time.is_empty() {
-                    format!("{}з", item.cost)
-                } else {
-                    format!("{} · {}", item.cost, item.target_time)
-                }
+                "Куплено".to_string()
             } else {
-                item.target_time.clone()
+                format_build_cost_eta(item.cost, &item.target_time)
             };
-            let stw = c.measure_text(fonts.bold(), &sub_txt, 7.8 * scale).min(tile_w - 5.0 * scale);
-            c.draw_text_clipped(
-                fonts.bold(),
-                &sub_txt,
-                tx + ((tile_w - stw) * 0.5),
-                row_y + 55.5 * scale,
-                7.8 * scale,
-                sub_col,
-                tile_w - 5.0 * scale,
-            );
+            if !sub_txt.is_empty() {
+                let stw = c.measure_text(fonts.regular(), &sub_txt, 9.0 * scale).min(tile_w - 6.0 * scale);
+                c.draw_text_clipped(
+                    fonts.regular(),
+                    &sub_txt,
+                    tx + ((tile_w - stw) * 0.5),
+                    row_y + 63.0 * scale,
+                    9.0 * scale,
+                    sub_col,
+                    tile_w - 6.0 * scale,
+                );
+            }
 
             if idx + 1 < visible_count {
                 let ax = tx + tile_w + gap * 0.5;
                 let ay = row_y + tile_h * 0.42;
-                c.draw_line_thick(ax - 1.6 * scale, ay - 3.0 * scale, ax + 1.5 * scale, ay, 0.9 * scale, [134, 128, 150, 220]);
-                c.draw_line_thick(ax + 1.5 * scale, ay, ax - 1.6 * scale, ay + 3.0 * scale, 0.9 * scale, [134, 128, 150, 220]);
+                let chev = bright_muted;
+                c.draw_line_thick(ax - 1.7 * scale, ay - 3.2 * scale, ax + 1.6 * scale, ay, 1.15 * scale, chev);
+                c.draw_line_thick(ax + 1.6 * scale, ay, ax - 1.7 * scale, ay + 3.2 * scale, 1.15 * scale, chev);
+            }
+        }
+
+        // 3. "По ситуации" Bottom Strip
+        if !data.situational.is_empty() {
+            let sit_y = top_y + card_h + 5.0 * scale;
+            let sit_h = 32.0 * scale;
+            c.draw_card(pad, sit_y, total_w, sit_h, 9.0 * scale, glass_bg, glass_border);
+            let sit_cy = sit_y + sit_h * 0.5;
+            c.draw_text(
+                fonts.regular(),
+                "По ситуации",
+                pad + 13.0 * scale,
+                sit_cy,
+                10.6 * scale,
+                bright_muted,
+            );
+            let lbl_w = c.measure_text(fonts.regular(), "По ситуации", 10.6 * scale);
+            let mut sx = pad + 13.0 * scale + lbl_w + 12.0 * scale;
+            let max_sx = pad + total_w - 12.0 * scale;
+            for sit in data.situational.iter().take(4) {
+                let n_w = c.measure_text(fonts.bold(), &sit.name, 10.6 * scale);
+                let ic_w = if sit.icon.is_some() { 22.0 * scale } else { 0.0 };
+                let need_w = ic_w + n_w + 12.0 * scale;
+                if sx + ic_w + 16.0 * scale > max_sx {
+                    break;
+                }
+                if let Some(ref ic) = sit.icon {
+                    c.blit_icon_rounded(
+                        sx,
+                        sit_cy - 7.5 * scale,
+                        19.0 * scale,
+                        15.0 * scale,
+                        3.5 * scale,
+                        ic,
+                        0.98,
+                    );
+                    sx += 22.0 * scale;
+                }
+                let avail_w = (max_sx - sx).min(n_w + 3.0 * scale).max(18.0 * scale);
+                let sit_col = if sit.owned {
+                    c32_rgba(pal.green, 255)
+                } else {
+                    c32_rgba(pal.text, 255)
+                };
+                c.draw_text_clipped(
+                    fonts.bold(),
+                    &sit.name,
+                    sx,
+                    sit_cy,
+                    10.6 * scale,
+                    sit_col,
+                    avail_w,
+                );
+                sx += need_w - ic_w;
             }
         }
     }
@@ -3950,17 +3881,18 @@ mod win32_overlay {
 
         if !data.enemy_strip.is_empty() {
             let count = data.enemy_strip.len().min(5);
-            let slot_w = ((map_sz - 12.0 * s) / 5.0).max(36.0 * s);
-            let gap = 4.0 * s;
-            let bar_w = (count as f32 * slot_w + (count.saturating_sub(1)) as f32 * gap + 12.0 * s)
-                .min(map_sz + pad_x);
-            let bar_h = 40.0 * s;
-            let bar_x = (pad_x + (map_sz - bar_w) * 0.5).max(2.0);
-            let bar_y = (pad_y - bar_h - 4.0 * s).max(2.0);
+            let slot_w = ((map_sz + 14.0 * s) / 5.0).max(46.0 * s);
+            let gap = 5.0 * s;
+            let bar_w = (count as f32 * slot_w + (count.saturating_sub(1)) as f32 * gap + 14.0 * s)
+                .min(c.w as f32 - 4.0);
+            let bar_h = 56.0 * s;
+            let bar_x = ((pad_x + map_sz * 0.5) - bar_w * 0.5)
+                .clamp(2.0, (c.w as f32 - bar_w - 2.0).max(2.0));
+            let bar_y = (pad_y - bar_h - 6.0 * s).max(2.0);
 
             let strip_bg = lerp_rgba(
-                c32_rgba(pal.sidebar_bg, 234),
-                c32_rgba(pal.card_hero, 234),
+                c32_rgba(pal.sidebar_bg, 244),
+                c32_rgba(pal.card_hero, 244),
                 0.35,
             );
             c.draw_card(
@@ -3968,30 +3900,30 @@ mod win32_overlay {
                 bar_y,
                 bar_w,
                 bar_h,
-                8.0 * s,
+                10.0 * s,
                 strip_bg,
-                c32_rgba(pal.border_accent, 225),
+                c32_rgba(pal.border_accent, 242),
             );
 
-            let icon_sz = 22.0 * s;
-            let step = (bar_w - 10.0 * s) / count.max(1) as f32;
+            let icon_sz = 30.0 * s;
+            let step = (bar_w - 12.0 * s) / count.max(1) as f32;
             for (idx, ep) in data.enemy_strip.iter().take(5).enumerate() {
-                let scx = bar_x + 5.0 * s + (idx as f32 + 0.5) * step;
-                let scy = bar_y + 14.0 * s;
+                let scx = bar_x + 6.0 * s + (idx as f32 + 0.5) * step;
+                let scy = bar_y + 19.5 * s;
                 let (ring_col, badge_bg, badge_col, badge_txt, gray_icon) = if ep.scanning {
                     (
-                        [82, 78, 92, 195],
-                        [22, 21, 28, 220],
-                        [134, 130, 146, 220],
+                        [116, 112, 128, 225],
+                        [24, 23, 30, 238],
+                        [186, 182, 200, 245],
                         "···".to_string(),
                         true,
                     )
                 } else {
                     match ep.status {
                         EnemyPresenceStatusKind::Visible => (
-                            [64, 214, 128, 255],
-                            [18, 48, 30, 238],
-                            [108, 240, 162, 255],
+                            [72, 228, 140, 255],
+                            [20, 56, 36, 245],
+                            [142, 255, 190, 255],
                             "ВИДНО".to_string(),
                             false,
                         ),
@@ -4002,25 +3934,25 @@ mod win32_overlay {
                                 format!("{}с", ep.missing_secs)
                             };
                             (
-                                [234, 68, 92, 255],
-                                [54, 16, 24, 242],
-                                [255, 124, 138, 255],
+                                [242, 74, 98, 255],
+                                [62, 18, 28, 246],
+                                [255, 152, 166, 255],
                                 t,
                                 false,
                             )
                         }
                         EnemyPresenceStatusKind::Unknown => (
-                            [124, 120, 136, 215],
-                            [28, 27, 34, 230],
-                            [158, 154, 168, 230],
+                            [152, 148, 166, 235],
+                            [34, 33, 42, 240],
+                            [210, 206, 220, 255],
                             "—".to_string(),
                             true,
                         ),
                     }
                 };
 
-                c.fill_circle(scx, scy, icon_sz * 0.5 + 1.8 * s, ring_col);
-                c.fill_circle(scx, scy, icon_sz * 0.5, [22, 20, 28, 245]);
+                c.fill_circle(scx, scy, icon_sz * 0.5 + 2.2 * s, ring_col);
+                c.fill_circle(scx, scy, icon_sz * 0.5, [22, 20, 28, 250]);
                 if let Some(ref ic) = ep.icon {
                     c.blit_icon_rounded_styled(
                         scx - icon_sz * 0.5,
@@ -4029,7 +3961,7 @@ mod win32_overlay {
                         icon_sz,
                         icon_sz * 0.5,
                         ic,
-                        if gray_icon { 0.62 } else { 0.98 },
+                        if gray_icon { 0.68 } else { 1.0 },
                         gray_icon,
                     );
                 } else {
@@ -4037,25 +3969,26 @@ mod win32_overlay {
                     c.draw_text_clipped(
                         fonts.bold(),
                         &short,
-                        scx - 6.0 * s,
+                        scx - 8.0 * s,
                         scy,
-                        8.5 * s,
+                        10.8 * s,
                         ring_col,
-                        14.0 * s,
+                        18.0 * s,
                     );
                 }
 
-                let tw = c.measure_text(fonts.bold(), &badge_txt, 8.2 * s);
-                let pw = (tw + 6.0 * s).clamp(20.0 * s, step - 2.0 * s);
+                let badge_px = 10.6 * s;
+                let tw = c.measure_text(fonts.bold(), &badge_txt, badge_px);
+                let pw = (tw + 8.0 * s).clamp(24.0 * s, step - 3.0 * s);
                 let px = scx - pw * 0.5;
-                let py = bar_y + bar_h - 12.0 * s;
-                c.fill_rounded_rect(px, py, pw, 10.5 * s, 3.0 * s, badge_bg);
+                let py = bar_y + bar_h - 18.0 * s;
+                c.fill_rounded_rect(px, py, pw, 15.5 * s, 4.0 * s, badge_bg);
                 c.draw_text_clipped(
                     fonts.bold(),
                     &badge_txt,
                     px + ((pw - tw).max(2.0) * 0.5),
-                    py + 5.2 * s,
-                    8.0 * s,
+                    py + 7.8 * s,
+                    badge_px,
                     badge_col,
                     pw - 2.0,
                 );
@@ -4067,24 +4000,24 @@ mod win32_overlay {
                 let cx = pad_x + spot.u.clamp(0.02, 0.98) * map_sz;
                 let cy = pad_y + spot.v.clamp(0.02, 0.98) * map_sz;
                 let (col, glow, tag) = match spot.kind {
-                    WardKind::Observer => ([250, 208, 56, 245], [250, 208, 56, 70], "OBS"),
-                    WardKind::Sentry => ([64, 168, 255, 245], [64, 168, 255, 70], "SEN"),
+                    WardKind::Observer => ([250, 208, 56, 255], [250, 208, 56, 80], "OBS"),
+                    WardKind::Sentry => ([78, 178, 255, 255], [78, 178, 255, 80], "SEN"),
                 };
-                c.fill_circle(cx, cy, 11.5 * s, glow);
-                c.fill_circle(cx, cy, 8.2 * s, [14, 16, 22, 215]);
-                c.stroke_circle(cx, cy, 8.2 * s, 2.0 * s, col);
-                c.draw_line_thick(cx - 4.2 * s, cy, cx, cy - 2.6 * s, 0.9 * s, col);
-                c.draw_line_thick(cx, cy - 2.6 * s, cx + 4.2 * s, cy, 0.9 * s, col);
-                c.draw_line_thick(cx + 4.2 * s, cy, cx, cy + 2.6 * s, 0.9 * s, col);
-                c.draw_line_thick(cx, cy + 2.6 * s, cx - 4.2 * s, cy, 0.9 * s, col);
-                c.fill_circle(cx, cy, 1.7 * s, col);
+                c.fill_circle(cx, cy, 13.0 * s, glow);
+                c.fill_circle(cx, cy, 9.2 * s, [14, 16, 22, 225]);
+                c.stroke_circle(cx, cy, 9.2 * s, 2.2 * s, col);
+                c.draw_line_thick(cx - 4.6 * s, cy, cx, cy - 2.8 * s, 1.0 * s, col);
+                c.draw_line_thick(cx, cy - 2.8 * s, cx + 4.6 * s, cy, 1.0 * s, col);
+                c.draw_line_thick(cx + 4.6 * s, cy, cx, cy + 2.8 * s, 1.0 * s, col);
+                c.draw_line_thick(cx, cy + 2.8 * s, cx - 4.6 * s, cy, 1.0 * s, col);
+                c.fill_circle(cx, cy, 1.9 * s, col);
 
-                let tw = c.measure_text(fonts.bold(), tag, 8.5 * s);
-                let pw = (tw + 8.0 * s).max(24.0 * s);
+                let tw = c.measure_text(fonts.bold(), tag, 10.2 * s);
+                let pw = (tw + 9.0 * s).max(28.0 * s);
                 let px = (cx - pw * 0.5).clamp(2.0, c.w as f32 - pw - 2.0);
-                let py = (cy + 9.5 * s).min(c.h as f32 - 13.0 * s);
-                c.fill_rounded_rect(px, py, pw, 11.5 * s, 3.0 * s, [14, 16, 22, 232]);
-                c.draw_text_clipped(fonts.bold(), tag, px + 4.0 * s, py + 5.8 * s, 8.5 * s, col, pw);
+                let py = (cy + 10.5 * s).min(c.h as f32 - 15.0 * s);
+                c.fill_rounded_rect(px, py, pw, 14.0 * s, 3.5 * s, [14, 16, 22, 240]);
+                c.draw_text_clipped(fonts.bold(), tag, px + 4.5 * s, py + 7.0 * s, 10.2 * s, col, pw);
             }
         }
 
@@ -4092,33 +4025,33 @@ mod win32_overlay {
             let cx = pad_x + ew.u.clamp(0.02, 0.98) * map_sz;
             let cy = pad_y + ew.v.clamp(0.02, 0.98) * map_sz;
             let fade = (ew.remaining_secs / 0.8).clamp(0.0, 1.0);
-            let a = (245.0 * fade).round() as u8;
+            let a = (255.0 * fade).round() as u8;
             let (col, glow) = if ew.is_sentry {
-                ([196, 108, 255, a], [196, 108, 255, ((75.0 * fade) as u8)])
+                ([204, 122, 255, a], [204, 122, 255, ((85.0 * fade) as u8)])
             } else {
-                ([242, 72, 92, a], [242, 72, 92, ((75.0 * fade) as u8)])
+                ([248, 82, 104, a], [248, 82, 104, ((85.0 * fade) as u8)])
             };
-            c.fill_circle(cx, cy, 12.0 * s, glow);
-            c.fill_circle(cx, cy, 7.5 * s, [24, 12, 16, ((220.0 * fade) as u8)]);
-            c.stroke_circle(cx, cy, 7.5 * s, 1.8 * s, col);
-            c.fill_circle(cx, cy, 2.2 * s, col);
+            c.fill_circle(cx, cy, 13.5 * s, glow);
+            c.fill_circle(cx, cy, 8.6 * s, [24, 12, 16, ((228.0 * fade) as u8)]);
+            c.stroke_circle(cx, cy, 8.6 * s, 2.0 * s, col);
+            c.fill_circle(cx, cy, 2.5 * s, col);
 
             let lbl = "ВАРД";
-            let tw = c.measure_text(fonts.bold(), lbl, 8.4 * s);
-            let pw = (tw + 8.0 * s).max(28.0 * s);
+            let tw = c.measure_text(fonts.bold(), lbl, 10.2 * s);
+            let pw = (tw + 9.0 * s).max(32.0 * s);
             let px = (cx - pw * 0.5).clamp(2.0, c.w as f32 - pw - 2.0);
-            let py = (cy - 20.0 * s).max(2.0);
-            c.fill_rounded_rect(px, py, pw, 11.5 * s, 3.0 * s, [28, 12, 18, ((235.0 * fade) as u8)]);
-            c.draw_text_clipped(fonts.bold(), lbl, px + 4.0 * s, py + 5.8 * s, 8.4 * s, col, pw);
+            let py = (cy - 23.0 * s).max(2.0);
+            c.fill_rounded_rect(px, py, pw, 14.0 * s, 3.5 * s, [28, 12, 18, ((242.0 * fade) as u8)]);
+            c.draw_text_clipped(fonts.bold(), lbl, px + 4.5 * s, py + 7.0 * s, 10.2 * s, col, pw);
         }
 
         for mh in &data.missing_heroes {
             let cx = pad_x + mh.u.clamp(0.02, 0.98) * map_sz;
             let cy = pad_y + mh.v.clamp(0.02, 0.98) * map_sz;
-            let r = 10.5 * s;
+            let r = 12.0 * s;
 
-            c.fill_circle(cx, cy, r + 2.0 * s, [224, 62, 86, 225]);
-            c.fill_circle(cx, cy, r, [20, 18, 26, 235]);
+            c.fill_circle(cx, cy, r + 2.2 * s, [234, 68, 92, 238]);
+            c.fill_circle(cx, cy, r, [20, 18, 26, 242]);
             if let Some(ref ic) = mh.icon {
                 let isz = r * 1.8;
                 c.blit_icon_rounded(
@@ -4128,523 +4061,404 @@ mod win32_overlay {
                     isz,
                     isz * 0.45,
                     ic,
-                    0.95,
+                    0.96,
                 );
             } else {
                 let short: String = mh.hero_name.chars().take(2).collect();
                 c.draw_text_clipped(
                     fonts.bold(),
                     &short,
-                    cx - 6.0 * s,
+                    cx - 7.0 * s,
                     cy,
-                    9.5 * s,
-                    [242, 240, 245, 255],
-                    14.0 * s,
+                    11.0 * s,
+                    [246, 244, 250, 255],
+                    16.0 * s,
                 );
             }
 
             let sec_txt = format!("{}с", mh.missing_secs);
-            let tw = c.measure_text(fonts.bold(), &sec_txt, 9.2 * s);
-            let pw = (tw + 8.0 * s).max(20.0 * s);
+            let tw = c.measure_text(fonts.bold(), &sec_txt, 10.8 * s);
+            let pw = (tw + 9.0 * s).max(24.0 * s);
             let px = (cx - pw * 0.5).clamp(2.0, c.w as f32 - pw - 2.0);
-            let py = (cy + r + 1.5 * s).min(c.h as f32 - 13.0 * s);
-            c.fill_rounded_rect(px, py, pw, 12.0 * s, 3.5 * s, [18, 16, 22, 240]);
+            let py = (cy + r + 2.0 * s).min(c.h as f32 - 15.5 * s);
+            c.fill_rounded_rect(px, py, pw, 14.5 * s, 4.0 * s, [18, 16, 22, 245]);
             c.draw_text_clipped(
                 fonts.bold(),
                 &sec_txt,
-                px + 4.0 * s,
-                py + 6.0 * s,
-                9.2 * s,
-                [250, 206, 84, 255],
+                px + 4.5 * s,
+                py + 7.2 * s,
+                10.8 * s,
+                [255, 214, 96, 255],
                 pw,
             );
         }
     }
 
     /// Renders the 3-column In-Game "Доска тренера".
+    /// Renders the 2-card clean In-Game Coach Board (`Skill/Talents/Neutral/Telemetry` + `Enemy Threats`).
     fn render_coach_board(
         c: &mut Canvas,
         fonts: &Fonts,
-        avatar: Option<&DecodedIcon>,
+        _avatar: Option<&DecodedIcon>,
         scale: f32,
         data: &CoachBoardData,
         pal: &ThemePalette,
     ) {
-        let pad = 10.0 * scale;
-        let w = BOARD_W * scale - pad * 2.0;
-        let h = BOARD_H * scale - pad * 2.0;
+        let pad = 8.0 * scale;
+        let gap = 14.0 * scale;
+        let total_w = c.w as f32 - pad * 2.0;
+        let card_h = c.h as f32 - pad * 2.0;
+        let c1_x = pad;
+        let c1_w = ((total_w - gap) * 0.465).round();
+        let c2_x = c1_x + c1_w + gap;
+        let c2_w = (total_w - c1_w - gap).max(140.0 * scale);
+        let bright_muted = lerp_rgba(c32_rgba(pal.muted, 255), c32_rgba(pal.text, 255), 0.54);
 
-        // Outer translucent themed board
-        c.draw_card(
-            pad,
-            pad,
-            w,
-            h,
-            14.0 * scale,
-            c32_rgba(pal.sidebar_bg, 244),
-            c32_rgba(pal.border_accent, 245),
+        let glass_bg = lerp_rgba(c32_rgba(pal.bg, 245), c32_rgba(pal.card, 245), 0.72);
+        let glass_border = lerp_rgba(
+            c32_rgba(pal.border, 234),
+            c32_rgba(pal.border_accent, 246),
+            0.68,
         );
 
-        // Header strip: DB Avatar + Coach Board Title + Hero KDA Pill
-        let hy = pad + 21.0 * scale;
-        let title_x = if let Some(av) = avatar {
-            let av_sz = 22.0 * scale;
-            c.blit_icon_rounded(pad + 14.0 * scale, hy - av_sz * 0.5, av_sz, av_sz, 0.0, av, 1.0);
-            pad + 42.0 * scale
-        } else {
-            c.fill_circle(pad + 20.0 * scale, hy, 5.0 * scale, [224, 70, 94, 255]);
-            pad + 32.0 * scale
-        };
-        c.draw_text(
-            fonts.bold(),
-            "Доска тренера",
-            title_x,
-            hy,
-            14.0 * scale,
-            [242, 240, 245, 255],
-        );
-        if !data.hero_kda_badge.is_empty() {
-            let badge_x = title_x + 122.0 * scale;
-            let max_badge_w = (w - (badge_x - pad) - 18.0 * scale).max(160.0 * scale);
-            let txt_w = c.measure_text(fonts.bold(), &data.hero_kda_badge, 11.8 * scale);
-            let badge_w = (txt_w + 22.0 * scale).clamp(90.0 * scale, max_badge_w);
-            c.fill_rounded_rect(
-                badge_x,
-                pad + 9.0 * scale,
-                badge_w,
-                24.0 * scale,
-                6.0 * scale,
-                [32, 29, 38, 250],
-            );
-            c.draw_text_clipped(
-                fonts.bold(),
-                &data.hero_kda_badge,
-                badge_x + 11.0 * scale,
-                hy,
-                11.8 * scale,
-                [230, 172, 78, 255],
-                badge_w - 20.0 * scale,
-            );
-        }
+        // Card 1 & Card 2
+        c.draw_card(c1_x, pad, c1_w, card_h, 13.0 * scale, glass_bg, glass_border);
+        c.draw_card(c2_x, pad, c2_w, card_h, 13.0 * scale, glass_bg, glass_border);
 
-        let col_top = pad + 40.0 * scale;
-        let col_h = h - 52.0 * scale;
-        let gap = 10.0 * scale;
-        let col_w = (w - 28.0 * scale - gap * 2.0) / 3.0;
-        let c1_x = pad + 14.0 * scale;
-        let c2_x = c1_x + col_w + gap;
-        let c3_x = c2_x + col_w + gap;
-
-        for cx in [c1_x, c2_x, c3_x] {
-            c.draw_card(
-                cx,
-                col_top,
-                col_w,
-                col_h,
-                10.0 * scale,
-                [25, 23, 29, 244],
-                [50, 45, 58, 235],
-            );
-        }
-
-        // COLUMN 1: ТРЕНЕР + ПРОКАЧКА
-        let mut y1 = col_top + 18.0 * scale;
-        c.draw_text(
-            fonts.bold(),
-            "ТРЕНЕР",
-            c1_x + 12.0 * scale,
-            y1,
-            10.5 * scale,
-            [149, 143, 158, 255],
-        );
-        y1 += 24.0 * scale;
-        c.draw_text_clipped(
-            fonts.bold(),
-            &data.advice_title,
-            c1_x + 12.0 * scale,
-            y1,
-            14.5 * scale,
-            [242, 240, 245, 255],
-            col_w - 24.0 * scale,
-        );
-        y1 += 20.0 * scale;
-        if !data.advice_detail.is_empty() {
-            c.draw_text_wrapped(
-                fonts.regular(),
-                &data.advice_detail,
-                c1_x + 12.0 * scale,
-                y1,
-                16.0 * scale,
-                11.5 * scale,
-                [168, 162, 180, 255],
-                col_w - 24.0 * scale,
-                3,
-            );
-        }
-
-        let skill_block_y = col_top + col_h - 140.0 * scale;
-        c.draw_text(
-            fonts.bold(),
-            "ПРОКАЧКА",
-            c1_x + 12.0 * scale,
-            skill_block_y,
-            10.5 * scale,
-            [149, 143, 158, 255],
-        );
-        let pill_y = skill_block_y + 14.0 * scale;
-        c.fill_rounded_rect(
-            c1_x + 12.0 * scale,
-            pill_y,
-            col_w - 24.0 * scale,
-            34.0 * scale,
-            8.0 * scale,
-            [36, 33, 42, 255],
-        );
+        // LEFT CARD: Skill + Talent Inset Box + Neutral Row + GPM/CS/Buyback Footer
+        let in_pad = 18.0 * scale;
+        let sk_y = pad + 20.0 * scale;
+        let ic_sz = 44.0 * scale;
+        let ic_x = c1_x + in_pad;
         if let Some(ref ic) = data.skill_icon {
-            let fsz = 24.0 * scale;
-            let fx = c1_x + 18.0 * scale;
-            let fy = pill_y + (34.0 * scale - fsz) * 0.5;
-            c.fill_rounded_rect(fx, fy, fsz, fsz, 5.5 * scale, [204, 150, 62, 255]);
-            c.blit_icon_rounded(
-                fx + 1.0 * scale,
-                fy + 1.0 * scale,
-                22.0 * scale,
-                22.0 * scale,
-                4.5 * scale,
-                ic,
-                1.0,
-            );
+            c.blit_icon_rounded(ic_x, sk_y, ic_sz, ic_sz, 8.0 * scale, ic, 1.0);
         } else {
-            c.fill_circle(
-                c1_x + 30.0 * scale,
-                pill_y + 17.0 * scale,
-                8.5 * scale,
-                [232, 146, 38, 255],
-            );
+            c.fill_rounded_rect(ic_x, sk_y, ic_sz, ic_sz, 8.0 * scale, c32_rgba(pal.card_alt, 240));
         }
-        c.draw_text_clipped(
-            fonts.bold(),
-            &data.skill_hint,
-            c1_x + 48.0 * scale,
-            pill_y + 17.0 * scale,
-            12.0 * scale,
-            [242, 240, 245, 255],
-            col_w - 60.0 * scale,
+        c.stroke_rounded_rect(
+            ic_x,
+            sk_y,
+            ic_sz,
+            ic_sz,
+            8.0 * scale,
+            1.1 * scale,
+            c32_rgba(pal.border_accent, 210),
         );
 
-        let talent_label_y = pill_y + 44.0 * scale;
-        c.draw_text(
-            fonts.bold(),
-            "ТАЛАНТ (МАКС. ВИНРЕЙТ)",
-            c1_x + 12.0 * scale,
-            talent_label_y,
-            10.2 * scale,
-            [149, 143, 158, 255],
-        );
-        let talent_card_y = talent_label_y + 14.0 * scale;
-        c.fill_rounded_rect(
-            c1_x + 12.0 * scale,
-            talent_card_y,
-            col_w - 24.0 * scale,
-            60.0 * scale,
-            8.0 * scale,
-            [32, 42, 37, 255],
-        );
-        c.stroke_rounded_rect(
-            c1_x + 12.0 * scale,
-            talent_card_y,
-            col_w - 24.0 * scale,
-            60.0 * scale,
-            8.0 * scale,
-            1.0 * scale,
-            [72, 186, 122, 145],
-        );
-        let t_title = if data.talent_title.is_empty() {
-            "Загрузка талантов героя..."
+        // Parse "Прокачай [E] SkillName" or "Начни с: SkillName" into muted prefix + bold ability name
+        let sk_raw = data.skill_hint.trim();
+        let (sk_prefix, sk_name) = if let Some(rest) = sk_raw.strip_prefix("Начни с:") {
+            ("Начни с", rest.trim())
+        } else if let Some(rest) = sk_raw.strip_prefix("Прокачай:") {
+            ("Прокачай", rest.trim())
+        } else if let Some(rest) = sk_raw.strip_prefix("Прокачай ") {
+            if let Some(pos) = rest.find(']') {
+                (&sk_raw[..("Прокачай ".len() + pos + 1)], rest[pos + 1..].trim())
+            } else {
+                ("Прокачай", rest.trim())
+            }
+        } else if !sk_raw.is_empty() {
+            ("Прокачай", sk_raw)
         } else {
+            ("Совет тренера", data.advice_title.as_str())
+        };
+        let sk_tx = ic_x + ic_sz + 14.0 * scale;
+        let sk_tw = (c1_w - in_pad * 2.0 - ic_sz - 14.0 * scale).max(70.0 * scale);
+        c.draw_text_clipped(
+            fonts.regular(),
+            sk_prefix,
+            sk_tx,
+            sk_y + 12.0 * scale,
+            12.0 * scale,
+            bright_muted,
+            sk_tw,
+        );
+        c.draw_text_clipped(
+            fonts.bold(),
+            if sk_name.is_empty() { &data.advice_title } else { sk_name },
+            sk_tx,
+            sk_y + 32.0 * scale,
+            15.5 * scale,
+            c32_rgba(pal.text, 255),
+            sk_tw,
+        );
+
+        // Middle Talent Card
+        let tal_y = pad + 78.0 * scale;
+        let tal_h = 90.0 * scale;
+        let tal_w = c1_w - in_pad * 2.0;
+        c.draw_card(
+            c1_x + in_pad,
+            tal_y,
+            tal_w,
+            tal_h,
+            10.0 * scale,
+            c32_rgba(pal.card_alt, 236),
+            c32_rgba(pal.border, 195),
+        );
+        let t_title = if !data.talent_title.is_empty() {
             data.talent_title.as_str()
+        } else if !data.advice_title.is_empty() {
+            data.advice_title.as_str()
+        } else {
+            "Таланты по винрейту"
         };
         c.draw_text_clipped(
             fonts.bold(),
             t_title,
-            c1_x + 20.0 * scale,
-            talent_card_y + 18.0 * scale,
-            11.8 * scale,
-            [116, 232, 158, 255],
-            col_w - 40.0 * scale,
+            c1_x + in_pad + 14.0 * scale,
+            tal_y + 23.0 * scale,
+            13.4 * scale,
+            c32_rgba(pal.text, 255),
+            tal_w - 28.0 * scale,
         );
-        if !data.talent_detail.is_empty() {
+        let t_sub = if !data.talent_detail.is_empty() {
+            data.talent_detail.as_str()
+        } else {
+            data.advice_detail.as_str()
+        };
+        if !t_sub.is_empty() {
             c.draw_text_wrapped(
                 fonts.regular(),
-                &data.talent_detail,
-                c1_x + 20.0 * scale,
-                talent_card_y + 34.0 * scale,
-                14.0 * scale,
-                10.6 * scale,
-                [214, 210, 224, 255],
-                col_w - 40.0 * scale,
+                t_sub,
+                c1_x + in_pad + 14.0 * scale,
+                tal_y + 46.0 * scale,
+                16.5 * scale,
+                12.0 * scale,
+                bright_muted,
+                tal_w - 28.0 * scale,
                 2,
             );
         }
 
-        // COLUMN 2: СБОРКА + НЕЙТРАЛКА
-        let mut y2 = col_top + 18.0 * scale;
-        if !data.hide_build {
-            c.draw_text(
-                fonts.bold(),
-                "СБОРКА",
-                c2_x + 12.0 * scale,
-                y2,
-                10.5 * scale,
-                [149, 143, 158, 255],
-            );
-            if !data.build_stage_tag.is_empty() {
-                let tw = c.measure_text(fonts.bold(), &data.build_stage_tag, 10.0 * scale);
-                c.draw_text(
-                    fonts.bold(),
-                    &data.build_stage_tag,
-                    c2_x + col_w - tw - 12.0 * scale,
-                    y2,
-                    10.0 * scale,
-                    [230, 172, 78, 255],
-                );
-            }
-            y2 += 18.0 * scale;
-
-            for item in data.build_items.iter().take(5) {
-                let bg = if item.owned {
-                    [30, 56, 44, 240]
-                } else if item.highlighted {
-                    [56, 44, 28, 245]
-                } else {
-                    [36, 33, 42, 240]
-                };
-                let txt_col = if item.owned {
-                    [68, 186, 130, 255]
-                } else if item.highlighted {
-                    [230, 172, 78, 255]
-                } else {
-                    [226, 224, 232, 255]
-                };
-                c.fill_rounded_rect(
-                    c2_x + 12.0 * scale,
-                    y2,
-                    col_w - 24.0 * scale,
-                    24.0 * scale,
-                    5.0 * scale,
-                    bg,
-                );
-                let mut txt_x = c2_x + 20.0 * scale;
-                let mut max_w = col_w - 38.0 * scale;
-                if let Some(ref ic) = item.icon {
-                    let iw = 23.0 * scale;
-                    let ih = 17.0 * scale;
-                    c.blit_icon_rounded(
-                        c2_x + 16.0 * scale,
-                        y2 + (24.0 * scale - ih) * 0.5,
-                        iw,
-                        ih,
-                        3.0 * scale,
-                        ic,
-                        1.0,
-                    );
-                    txt_x += 26.0 * scale;
-                    max_w -= 26.0 * scale;
-                }
-                c.draw_text_clipped(
-                    fonts.regular(),
-                    &item.label,
-                    txt_x,
-                    y2 + 12.0 * scale,
-                    11.8 * scale,
-                    txt_col,
-                    max_w.max(30.0),
-                );
-                y2 += 27.5 * scale;
-            }
-        }
-
+        // Neutral Slot Row (diamond outline + concise label)
+        let mut cursor_y = tal_y + tal_h + 26.0 * scale;
         if !data.hide_neutral {
-            let neut_y = if data.hide_build {
-                y2
-            } else {
-                col_top + col_h - 46.0 * scale
+            let neut_txt = match (data.neutral_title.trim().is_empty(), data.neutral_detail.trim().is_empty()) {
+                (false, false) => format!("{} · {}", data.neutral_title.trim(), data.neutral_detail.trim()),
+                (false, true) => data.neutral_title.trim().to_string(),
+                (true, false) => data.neutral_detail.trim().to_string(),
+                (true, true) => "Нейтральный слот активен".to_string(),
             };
-            c.draw_text_clipped(
-                fonts.bold(),
-                &data.neutral_title,
-                c2_x + 12.0 * scale,
-                neut_y,
-                10.5 * scale,
-                [149, 143, 158, 255],
-                col_w - 24.0 * scale,
-            );
+            let dcx = c1_x + in_pad + 7.0 * scale;
+            let dr = 5.2 * scale;
+            let dcol = bright_muted;
+            c.draw_line_thick(dcx, cursor_y - dr, dcx + dr, cursor_y, 1.35 * scale, dcol);
+            c.draw_line_thick(dcx + dr, cursor_y, dcx, cursor_y + dr, 1.35 * scale, dcol);
+            c.draw_line_thick(dcx, cursor_y + dr, dcx - dr, cursor_y, 1.35 * scale, dcol);
+            c.draw_line_thick(dcx - dr, cursor_y, dcx, cursor_y - dr, 1.35 * scale, dcol);
             c.draw_text_clipped(
                 fonts.regular(),
-                &data.neutral_detail,
-                c2_x + 12.0 * scale,
-                neut_y + 18.0 * scale,
-                11.8 * scale,
-                [224, 222, 230, 255],
-                col_w - 24.0 * scale,
+                &neut_txt,
+                c1_x + in_pad + 20.0 * scale,
+                cursor_y,
+                12.0 * scale,
+                bright_muted,
+                c1_w - in_pad * 2.0 - 22.0 * scale,
             );
+            cursor_y += 28.0 * scale;
         }
 
-        // COLUMN 3: ТЕМП ФАРМА + КРИПЫ/КДА + ВЫКУП + УГРОЗЫ ИХ ПИКА
-        let mut y3 = col_top + 18.0 * scale;
-        c.draw_text(
-            fonts.bold(),
-            "ТЕМП ФАРМА И ВЫКУП",
-            c3_x + 12.0 * scale,
-            y3,
-            10.5 * scale,
-            [149, 143, 158, 255],
-        );
-        if !data.farm_badge.is_empty() {
-            let f_col = match data.farm_severity {
-                TipSeverity::Neutral => [68, 186, 130, 255],
-                TipSeverity::Timing => [230, 172, 78, 255],
-                TipSeverity::Warning => [224, 70, 94, 255],
-            };
+        // Optional compact stage tag or build summary when Build Window is hidden
+        if !data.hide_build && !data.build_items.is_empty() {
+            let build_row_y = cursor_y.min(pad + card_h - 50.0 * scale);
+            let mut bx = c1_x + in_pad;
+            for bi in data.build_items.iter().take(4) {
+                if let Some(ref ic) = bi.icon {
+                    c.blit_icon_rounded(bx, build_row_y - 8.5 * scale, 22.0 * scale, 16.5 * scale, 3.5 * scale, ic, if bi.owned { 0.76 } else { 1.0 });
+                    bx += 27.0 * scale;
+                }
+            }
+            if !data.build_stage_tag.is_empty() {
+                c.draw_text_clipped(
+                    fonts.regular(),
+                    &data.build_stage_tag,
+                    bx + 6.0 * scale,
+                    build_row_y,
+                    11.2 * scale,
+                    bright_muted,
+                    (c1_x + c1_w - in_pad - bx - 6.0 * scale).max(24.0),
+                );
+            }
+        }
+
+        // Bottom Telemetry Row (Clock circle + Pace GPM + CS + Buyback status)
+        let foot_y = pad + card_h - 26.0 * scale;
+        let ccx = c1_x + in_pad + 7.0 * scale;
+        let cr = 5.5 * scale;
+        let ccol = bright_muted;
+        c.stroke_circle(ccx, foot_y, cr, 1.25 * scale, ccol);
+        c.draw_line_thick(ccx, foot_y, ccx, foot_y - 2.8 * scale, 1.15 * scale, ccol);
+        c.draw_line_thick(ccx, foot_y, ccx + 2.4 * scale, foot_y + 1.2 * scale, 1.15 * scale, ccol);
+
+        let mut fx = c1_x + in_pad + 20.0 * scale;
+        if !data.pace_summary.is_empty() {
+            let pw = c.measure_text(fonts.bold(), &data.pace_summary, 12.4 * scale).min(138.0 * scale);
             c.draw_text_clipped(
                 fonts.bold(),
-                &data.farm_badge,
-                c3_x + col_w - 86.0 * scale,
-                y3,
-                10.5 * scale,
-                f_col,
-                74.0 * scale,
+                &data.pace_summary,
+                fx,
+                foot_y,
+                12.4 * scale,
+                c32_rgba(pal.text, 255),
+                pw + 4.0 * scale,
             );
+            fx += pw + 10.0 * scale;
         }
-        y3 += 20.0 * scale;
-        c.draw_text_clipped(
-            fonts.bold(),
-            &data.pace_summary,
-            c3_x + 12.0 * scale,
-            y3,
-            13.0 * scale,
-            [242, 240, 245, 255],
-            col_w - 24.0 * scale,
-        );
-        y3 += 14.0 * scale;
-        c.fill_rounded_rect(
-            c3_x + 12.0 * scale,
-            y3,
-            col_w - 24.0 * scale,
-            5.0 * scale,
-            2.5 * scale,
-            [44, 40, 52, 255],
-        );
-        let fill_w = ((col_w - 24.0 * scale) * data.pace_ratio.clamp(0.08, 1.0)).max(8.0);
-        let bar_col = match data.farm_severity {
-            TipSeverity::Neutral => [68, 186, 130, 255],
-            TipSeverity::Timing => [230, 172, 78, 255],
-            TipSeverity::Warning => [224, 70, 94, 255],
+        let bb_w = if data.buyback_summary.is_empty() {
+            0.0
+        } else {
+            c.measure_text(fonts.bold(), &data.buyback_summary, 11.6 * scale).min(140.0 * scale)
         };
-        c.fill_rounded_rect(
-            c3_x + 12.0 * scale,
-            y3,
-            fill_w,
-            5.0 * scale,
-            2.5 * scale,
-            bar_col,
-        );
-        y3 += 18.0 * scale;
-        if !data.cs_detail.is_empty() {
+        let cs_avail = (c1_x + c1_w - in_pad - bb_w - 8.0 * scale - fx).max(28.0 * scale);
+        if !data.cs_detail.is_empty() && cs_avail > 28.0 * scale {
             c.draw_text_clipped(
                 fonts.regular(),
                 &data.cs_detail,
-                c3_x + 12.0 * scale,
-                y3,
-                11.3 * scale,
-                [190, 185, 202, 255],
-                col_w - 24.0 * scale,
+                fx,
+                foot_y,
+                11.8 * scale,
+                bright_muted,
+                cs_avail,
             );
-            y3 += 16.0 * scale;
         }
-        c.draw_text_clipped(
-            fonts.regular(),
-            &data.buyback_summary,
-            c3_x + 12.0 * scale,
-            y3,
-            11.5 * scale,
-            [230, 172, 78, 255],
-            col_w - 24.0 * scale,
-        );
+        if !data.buyback_summary.is_empty() {
+            let bb_col = if data.buyback_summary.contains("готов") || data.buyback_summary.contains("ОК") {
+                c32_rgba(pal.green, 255)
+            } else {
+                bright_muted
+            };
+            c.draw_text_clipped(
+                fonts.bold(),
+                &data.buyback_summary,
+                c1_x + c1_w - in_pad - bb_w,
+                foot_y,
+                11.6 * scale,
+                bb_col,
+                bb_w + 2.0 * scale,
+            );
+        }
 
-        y3 += 22.0 * scale;
+        // RIGHT CARD: "Угрозы соперника" + 5 Clean Rows
+        let r_hy = pad + 28.0 * scale;
+        let wx = c2_x + in_pad + 7.5 * scale;
+        let wr = 6.8 * scale;
+        let wcol = c32_rgba(pal.text, 255);
+        c.draw_line_thick(wx, r_hy - wr, wx + wr, r_hy + wr * 0.82, 1.4 * scale, wcol);
+        c.draw_line_thick(wx + wr, r_hy + wr * 0.82, wx - wr, r_hy + wr * 0.82, 1.4 * scale, wcol);
+        c.draw_line_thick(wx - wr, r_hy + wr * 0.82, wx, r_hy - wr, 1.4 * scale, wcol);
+        c.fill_circle(wx, r_hy + 2.6 * scale, 1.2 * scale, wcol);
+
         c.draw_text(
             fonts.bold(),
-            "УГРОЗЫ ИХ ПИКА",
-            c3_x + 12.0 * scale,
-            y3,
-            10.5 * scale,
-            [149, 143, 158, 255],
+            "Угрозы соперника",
+            c2_x + in_pad + 23.0 * scale,
+            r_hy,
+            16.0 * scale,
+            c32_rgba(pal.text, 255),
         );
-        y3 += 13.0 * scale;
 
+        let right_meta = if !data.farm_badge.is_empty() {
+            &data.farm_badge
+        } else {
+            &data.hero_kda_badge
+        };
+        if !right_meta.is_empty() {
+            let rm_col = if !data.farm_badge.is_empty() {
+                match data.farm_severity {
+                    TipSeverity::Neutral => c32_rgba(pal.green, 255),
+                    TipSeverity::Timing => c32_rgba(pal.gold, 255),
+                    TipSeverity::Warning => c32_rgba(pal.red, 255),
+                }
+            } else {
+                bright_muted
+            };
+            let rm_w = c.measure_text(fonts.bold(), right_meta, 11.8 * scale).min(155.0 * scale);
+            c.draw_text_clipped(
+                fonts.bold(),
+                right_meta,
+                c2_x + c2_w - in_pad - rm_w,
+                r_hy,
+                11.8 * scale,
+                rm_col,
+                155.0 * scale,
+            );
+        }
+
+        let mut ry = pad + 54.0 * scale;
         if data.threats.is_empty() {
             c.draw_text_clipped(
                 fonts.regular(),
-                "Считываю пики врагов автоматически...",
-                c3_x + 12.0 * scale,
-                y3 + 12.0 * scale,
-                11.3 * scale,
-                [149, 143, 158, 255],
-                col_w - 24.0 * scale,
+                "Серьёзных угроз не обнаружено — держи темп.",
+                c2_x + in_pad,
+                ry + 20.0 * scale,
+                12.6 * scale,
+                bright_muted,
+                c2_w - in_pad * 2.0,
             );
         } else {
-            let max_y3 = col_top + col_h - 6.0 * scale;
+            let row_h = 43.0 * scale;
+            let row_pitch = 49.0 * scale;
+            let row_w = c2_w - in_pad * 2.0;
+            let max_y = pad + card_h - 10.0 * scale;
+            let tag_tint = lerp_rgba(c32_rgba(pal.text, 255), c32_rgba(pal.accent_hover, 255), 0.38);
+
             for th in data.threats.iter().take(5) {
-                if y3 + 22.0 * scale > max_y3 {
+                if ry + row_h > max_y {
                     break;
                 }
                 c.fill_rounded_rect(
-                    c3_x + 12.0 * scale,
-                    y3,
-                    col_w - 24.0 * scale,
-                    22.0 * scale,
-                    5.0 * scale,
-                    [36, 33, 42, 240],
+                    c2_x + in_pad,
+                    ry,
+                    row_w,
+                    row_h,
+                    8.0 * scale,
+                    c32_rgba(pal.card_alt, 232),
                 );
-                let mut text_x = c3_x + 18.0 * scale;
+                let row_cy = ry + row_h * 0.5;
+                let mut tx = c2_x + in_pad + 12.0 * scale;
                 if let Some(ref ic) = th.icon {
+                    let isz = 26.0 * scale;
                     c.blit_icon_rounded(
-                        c3_x + 15.0 * scale,
-                        y3 + 2.0 * scale,
-                        22.0 * scale,
-                        18.0 * scale,
-                        3.5 * scale,
+                        tx,
+                        row_cy - isz * 0.5,
+                        isz,
+                        isz,
+                        5.5 * scale,
                         ic,
                         1.0,
                     );
-                    text_x = c3_x + 42.0 * scale;
+                    tx += isz + 12.0 * scale;
+                } else {
+                    c.fill_circle(tx + 10.5 * scale, row_cy, 10.5 * scale, c32_rgba(pal.pill_bg, 230));
+                    tx += 28.0 * scale;
                 }
-                let tag_px = 9.5 * scale;
+                let tag_px = 11.6 * scale;
                 let tag_w = c
                     .measure_text(fonts.bold(), &th.tag, tag_px)
-                    .min(118.0 * scale)
-                    .max(42.0 * scale);
-                let title_w = (c3_x + col_w - tag_w - 22.0 * scale - text_x).max(40.0 * scale);
-                c.draw_text_clipped(
-                    fonts.regular(),
-                    &th.title,
-                    text_x,
-                    y3 + 11.0 * scale,
-                    10.8 * scale,
-                    [242, 240, 245, 255],
-                    title_w,
-                );
+                    .min(155.0 * scale);
+                let title_w = (c2_x + in_pad + row_w - tag_w - 24.0 * scale - tx).max(48.0 * scale);
                 c.draw_text_clipped(
                     fonts.bold(),
-                    &th.tag,
-                    c3_x + col_w - 15.0 * scale - tag_w,
-                    y3 + 11.0 * scale,
-                    tag_px,
-                    [230, 172, 78, 255],
-                    tag_w + 2.0 * scale,
+                    &th.title,
+                    tx,
+                    row_cy,
+                    12.8 * scale,
+                    c32_rgba(pal.text, 255),
+                    title_w,
                 );
-                y3 += 24.5 * scale;
+                if !th.tag.is_empty() {
+                    c.draw_text_clipped(
+                        fonts.bold(),
+                        &th.tag,
+                        c2_x + in_pad + row_w - 14.0 * scale - tag_w,
+                        row_cy,
+                        tag_px,
+                        tag_tint,
+                        tag_w + 2.0 * scale,
+                    );
+                }
+                ry += row_pitch;
             }
         }
     }
@@ -5368,9 +5182,9 @@ mod win32_overlay {
             assert!(board.bgra.iter().skip(3).step_by(4).any(|&a| a > 200));
 
             let (bx, by, bw, bh, _) =
-                compute_build_window_layout((0, 0, 1920, 1080), 5, true, true, false, 1.0);
-            assert!(bx >= 1045 && bx + bw <= 1435, "bx={bx}, right={}", bx + bw);
-            assert!(by + bh <= 908 && by >= 700, "by={by}, bottom={}", by + bh);
+                compute_build_window_layout((0, 0, 1920, 1080), 5, true, true, true, false, 1.0);
+            assert!(bx >= 1005 && bx + bw <= 1455, "bx={bx}, right={}", bx + bw);
+            assert!(by + bh <= 908 && by >= 690, "by={by}, bottom={}", by + bh);
 
             let (_ox, oy) = compute_window_origin(OverlayPosition::TopCenter, (0, 0, 1920, 1080), 504, 80, 1.0);
             assert!(oy >= 66, "TopCenter must clear pre-horn banner: oy={oy}");
@@ -5394,12 +5208,13 @@ mod win32_overlay {
                 );
                 assert!(mcanvas.bgra.iter().skip(3).step_by(4).any(|&a| a > 220));
 
-                // Also verify draft toast renders crisp 34x34 portrait badge in active app theme
+                // Also verify draft toast renders cleanly in active app theme
                 let wide_portrait = DecodedIcon { w: 128, h: 72, rgba: vec![190; 128 * 72 * 4] };
                 let active = ActiveToast {
                     toast: OverlayToast {
                         category_tag: "ДРАФТ".to_string(),
-                        title: "Пик: Drow Ranger".to_string(),
+                        title: "Крипы через 1 секунду".to_string(),
+                        detail: "Купи стартовые предметы и займи линию до 0:00.".to_string(),
                         severity: TipSeverity::Timing,
                         duration: Duration::from_secs(6),
                         icon: Some(Arc::new(wide_portrait)),
@@ -5410,22 +5225,24 @@ mod win32_overlay {
                 let hud_snap = OverlayHudSnapshot {
                     visible: true,
                     in_match: true,
-                    hero_key: "viper".to_string(),
+                    hero_key: "nevermore".to_string(),
+                    hero_name: "Shadow Fiend".to_string(),
                     hero_level: 7,
-                    role_label: "Мид".to_string(),
+                    role_label: "Керри".to_string(),
                     hp_pct: 78,
                     mana_pct: 42,
-                    mana_casts_badge: "Q ×4".to_string(),
+                    gold_label: "600 золота".to_string(),
+                    mana_casts_badge: "Мудрость 8:24".to_string(),
                     next_item_badge: "Dragon Lance ~14м".to_string(),
                     clock_label: "05:32".to_string(),
-                    timer1_label: "Руна усил. 0:28".to_string(),
+                    timer1_label: "До горна -1:24".to_string(),
                     timer1_hot: true,
-                    timer2_label: "Мудрость 1:28".to_string(),
+                    timer2_label: "Лотосы 4:24".to_string(),
                     timer2_hot: false,
                     status_pill: "Выкуп · 210з".to_string(),
                     status_ready: true,
                     kda_label: "КДА 3 / 0 / 2".to_string(),
-                    cs_label: "Крипы 34/6 · 495 GPM".to_string(),
+                    cs_label: "Крипы 34 / 6".to_string(),
                     farm_badge: "В норме +2".to_string(),
                     farm_severity: TipSeverity::Neutral,
                     hero_icon: Some(Arc::new(DecodedIcon {
@@ -5434,7 +5251,8 @@ mod win32_overlay {
                         rgba: vec![160; 64 * 36 * 4],
                     })),
                 };
-                let mut tcanvas = Canvas::new(LOGICAL_W as usize, 170);
+                let hud_test_h = compute_overlay_logical_height(true, true, true).ceil() as usize;
+                let mut tcanvas = Canvas::new(LOGICAL_W as usize, hud_test_h.max(200));
                 render_overlay_frame(
                     &mut tcanvas,
                     &fonts,
@@ -5447,6 +5265,50 @@ mod win32_overlay {
                     theme,
                 );
                 assert!(tcanvas.bgra.iter().skip(3).step_by(4).any(|&a| a > 220));
+
+                // Verify Build Window + Counters + По ситуации bar
+                let bdata = BuildWindowData {
+                    visible: true,
+                    stage_title: "Ранняя сборка".to_string(),
+                    stage_tag: "РАНО".to_string(),
+                    role_label: "Керри".to_string(),
+                    counters: vec![BuildCounterPin {
+                        name: "BKB".to_string(),
+                        vs_hero: "Lion".to_string(),
+                        cost: 4050,
+                        affordable: false,
+                        owned: false,
+                        icon: None,
+                        hero_icon: None,
+                    }],
+                    items: vec![
+                        BuildWindowItem {
+                            name: "Treads".to_string(),
+                            cost: 1400,
+                            target_time: "6м".to_string(),
+                            owned: false,
+                            affordable: true,
+                            is_counter: false,
+                            icon: None,
+                        },
+                        BuildWindowItem {
+                            name: "Manta".to_string(),
+                            cost: 4600,
+                            target_time: "25м".to_string(),
+                            owned: false,
+                            affordable: false,
+                            is_counter: true,
+                            icon: None,
+                        },
+                    ],
+                    situational: vec![
+                        BuildSituationalItem { name: "Skadi".to_string(), owned: false, icon: None },
+                        BuildSituationalItem { name: "Linken's".to_string(), owned: true, icon: None },
+                    ],
+                };
+                let mut bcanvas = Canvas::new(bw as usize, bh as usize);
+                render_build_window(&mut bcanvas, &fonts, 1.0, &bdata, theme.colors());
+                assert!(bcanvas.bgra.iter().skip(3).step_by(4).any(|&a| a > 220));
 
                 // Also verify Draft Picker overlay renders 5 themed hero cards with percentage badges
                 let draft_data = DraftOverlayData {

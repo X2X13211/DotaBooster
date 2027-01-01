@@ -49,12 +49,12 @@ src/
 │   ├── wgc.rs         # Аппаратный захват Dota 2 через WGC (D3D11 ROI, отказ Win10 border_blocked без жёлтой рамки, release_session)
 │   └── ocr.rs         # Фоновый persistent-воркер Windows.Media.Ocr (en-US/ru) для распознавания таблицы по Tab
 ├── overlay/
-│   └── mod.rs         # Отдельный поток Win32: 7 layered окон (HUD 548×68, Доска 940×344 с талантом, Сборка, Миникарта, Меню 304px, Драфтер, SWP_NOOWNERZORDER + became_dota_fg)
+│   └── mod.rs         # Отдельный поток Win32: 7 layered окон (HUD 720×102, Доска 1020×330, Сборка 72×74, Миникарта 56px, Меню 304px, Драфтер, SWP_NOOWNERZORDER + became_dota_fg)
 ├── audio/
 │   └── mod.rs         # Офлайн-пакеты (Anime/Altushka, 38×2 WAV) + WSOLA + WinRT SpeechSynthesizer + фонетика 128 героев (:55/:53)
 └── ui/
-    ├── mod.rs         # DotaBoosterShell (1300×800), центрированный спиннер «Ожидание игры...», вкладки «Аккаунт» (рефералы) и «Нашел баг ?» / «Мои обращения»
-    └── visuals.rs     # AppTheme (5 палитр + slug), реальная миникарта dota_minimap.png, иконки вражеских вардов, SidebarIcon, AvatarFrame/NickBadge/BannerBackground
+    ├── mod.rs         # DotaBoosterShell (1300×800), render_updating_screen, спиннер «Ожидание игры...», «Мои герои» с приоритетами, «Аккаунт» (рефералы) и «Нашел баг ?»
+    └── visuals.rs     # AppTheme (5 палитр, Бургунди вместо Изумрудной), миникарта dota_minimap.png, draw_hero_card_tile, draw_centered_circle_badge, SidebarIcon
 assets/
 ├── db_avatar.png / .ico / app.rc  # Брендовая иконка окна, .exe и Win32-оверлеев
 ├── dota_minimap.png               # Текстура реальной карты Dota 2 для интерактивной миникарты в UI
@@ -134,21 +134,21 @@ site/                              # Веб-платформа (FastAPI + SQLite
 - `draft.rs` объединяет винрейт/пики OpenDota, матрицу матчапов и локальные предпочтения пользователя `HeroPoolPrefs` (`%LOCALAPPDATA%\DotaBuster\hero_pool.json` — «Мои герои» с сердечком и список «Не предлагать»).
 
 ### 4.4. Нативные Win32-оверлеи (`src/overlay/mod.rs`)
-- Рендеринг выполнен вручную на CPU в `Canvas` (`BGRA` premultiplied alpha) через **GDI `CreateDIBSection` + `UpdateLayeredWindow`** с тематическими градиентными капсулами (`draw_themed_capsule`, 8-FPS shimmer), с нулевой задержкой и 100% поддержкой прозрачности.
+- Рендеринг выполнен вручную на CPU в `Canvas` (`BGRA` premultiplied alpha) через **GDI `CreateDIBSection` + `UpdateLayeredWindow`** с тематическими градиентными и стеклянными карточками с нулевой задержкой и 100% поддержкой прозрачности.
 - **Неблокирующие окна (`WS_EX_TRANSPARENT`)**:
-  1. `hwnd_toast` (`DotaBoosterOverlayWnd`, `548px` × высота контента): тематический верхний HUD (портрет героя, уровень, роль, полосы HP/MP, касты `Q ×N`, следующий слот, 2 таймера, статус выкупа/Рошана, КДА, крипы, темп фарма), пилюля прокачки скилла и тост; отступ сверху `68.0 * scale` очищает баннер «До горна».
-  2. `hwnd_board` (`DotaBoosterBoardWnd`, `860×340`): 3-колоночная «Доска тренера» (`Тильда (~)` / `Alt + X` / `F9`).
-  3. `hwnd_build` (`DotaBoosterBuildWnd`): горизонтальная панель сборки над 6-слотовым инвентарём (`compute_build_window_layout`) + полоса контр-слотов с иконками вражеских героев (`BuildCounterPin.hero_icon`).
-  4. `hwnd_minimap` (`DotaBoosterMinimapWnd`): метки ролевых вардов, MIA-маркеры пропавших врагов (включая `__mm_*`) и верхняя полоса присутствия врагов (пропорциональный кроп `blit_icon_rounded_styled`).
+  1. `hwnd_toast` (`DotaBoosterOverlayWnd`, `720px` × высота контента): увеличенный тематический верхний HUD (`102px` с портретом `42×42`, полосами HP/MP, следующим слотом, 2 таймерами, статусом выкупа/Рошана, КДА, крипами), пилюля прокачки скилла (`468×40`) и тост (`476×68`); отступ сверху `68.0 * scale` очищает баннер «До горна».
+  2. `hwnd_board` (`DotaBoosterBoardWnd`, `1020×330`): увеличенная двухкарточная «Доска тренера» (`Тильда (~)` / `Alt + X` / `F9`) — слева прокачка, талант, нейтралка и телеметрия, справа 5 строк угроз соперника.
+  3. `hwnd_build` (`DotaBoosterBuildWnd`): увеличенная горизонтальная панель сборки над 6-слотовым инвентарём (`compute_build_window_layout`, слоты `72×74`, «По ситуации» `32px`) + полоса контр-слотов (`34px`) с иконками вражеских героев (`BuildCounterPin.hero_icon`).
+  4. `hwnd_minimap` (`DotaBoosterMinimapWnd`): метки ролевых вардов, MIA-маркеры пропавших врагов (включая `__mm_*`) и увеличенная верхняя полоса присутствия врагов (`56px`, портреты `30px`, бейджи `10.6px`).
 - **Кликабельные без захвата фокуса (`WM_MOUSEACTIVATE -> MA_NOACTIVATE`)**:
   5. `hwnd_dock` (`DotaBoosterDockWnd`): боковая пилюля быстрого управления (HUD / Звук / Доска).
   6. `hwnd_menu` (`DotaBoosterMenuWnd`, `304×54/132`): панель выбора роли поверх главного меню Dota 2 (скрывается в бою и во время `hwnd_draft`).
   7. `hwnd_draft` (`DotaBoosterDraftWnd`, `584×166`): интерактивный оверлей выбора героя (топ-5 рекомендаций с `fit_pct%`, кликабельное переключение роли `MenuSelectRole` и звёздочка избранного `DraftToggleFavCard`).
 
 ### 4.5. GUI, темы и кастомизация (`src/ui/mod.rs`, `src/ui/visuals.rs`)
-- Вкладки `NavTab`: `Home`, `Meta`, `Draft`, `Overlay`, `Match`, `MyHeroes`, `Settings`, `Account`. Боковое меню (`exact_width(248.0)`, кнопки высотой `45.0` через `sidebar_nav_pill`) оснащено векторными иконками `SidebarIcon` + `draw_account_icon`.
-- 5 цветовых тем `AppTheme` (`CrimsonDark`, `MidnightBlue`, `EmeraldGrove`, `VoidAmethyst`, `ImmortalGold`): переключаются из шапки (`set_active_app_theme` + `apply_visual_style`), все элементы используют палитру `palette::*`.
-- Карточки героев `draw_hero_pool_tile` используют процедурные SDF-градиенты (`sdf_grid_mesh`, `hero_card_backdrop_mesh`, `hero_card_name_fade_mesh`). Кастомизация профиля (`account_profile.json` + `account_avatar.png`): PNG/JPEG фото, 10 рамок `AvatarFrame`, 9 значков `NickBadge`, 6 фонов `BannerBackground`.
+- Вкладки `NavTab`: `Home`, `Meta`, `Draft`, `Overlay`, `Match`, `MyHeroes`, `Settings`, `Account`, `BugReport`. Боковое меню (`exact_width(248.0)`, кнопки высотой `45.0` через `sidebar_nav_pill`) оснащено векторными иконками `SidebarIcon` + `draw_account_icon`.
+- 5 цветовых тем `AppTheme` (`CrimsonDark`, `MidnightBlue`, `Burgundy`, `VoidAmethyst`, `ImmortalGold`): переключаются из шапки (`set_active_app_theme` + `apply_visual_style`), все элементы используют палитру `palette::*`.
+- Карточки героев `draw_hero_card_tile` используют процедурные SDF-градиенты (`sdf_grid_mesh`, `hero_card_backdrop_mesh`, `hero_card_name_fade_mesh`) и поддерживают круговые бейджи приоритета `#N` из «Мои герои». Кастомизация профиля (`account_profile.json` + `account_avatar.png`): PNG/JPEG фото, 10 рамок `AvatarFrame`, 9 значков `NickBadge`, 6 фонов `BannerBackground`.
 
 ### 4.6. Компьютерное зрение (`src/vision/mod.rs`, `wgc.rs`, `ocr.rs`)
 - Захват кадров через `Windows.Graphics.Capture` (`capture_dota_wgc_roi`, D3D11 + `CopySubresourceRegion` с `D3D11_BOX`) с откатом на `PrintWindow` / `BitBlt`.

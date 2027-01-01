@@ -54,10 +54,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use visuals::{
-    blend_color, build_banner_bg_shape, build_nick_badge_texture, draw_account_icon,
-    draw_account_row_icon, draw_ban_icon, draw_chevron_icon, draw_crimson_slider, draw_eye_icon,
-    draw_heart_icon, draw_hero_pool_tile, draw_map_legend_icon, draw_minimap_showcase_card,
-    draw_pace_gauge, draw_profile_avatar, draw_pts_toggle, draw_role_icon, draw_screen_preview,
+    blend_color, build_banner_bg_shape, build_nick_badge_texture, contrast_fg_on,
+    draw_account_icon, draw_account_row_icon, draw_ban_icon, draw_centered_circle_badge,
+    draw_chevron_icon, draw_crimson_slider, draw_eye_icon, draw_heart_icon,
+    draw_hero_card_tile, draw_map_legend_icon, draw_minimap_showcase_card, draw_pace_gauge,
+    draw_profile_avatar, draw_pts_toggle, draw_role_icon, draw_screen_preview,
     draw_segmented_bar, draw_segmented_choices, draw_setting_icon, draw_sidebar_icon,
     draw_stat_kpi, draw_timer_tile, draw_toast_preview_card, draw_window_control_icon, palette,
     set_active_app_theme, AppTheme, AvatarFrame, BannerBackground, HERO_POOL_TILE_H, MapMarkerKind,
@@ -347,6 +348,7 @@ impl LiveCoachCore {
         self.overlay.show_toast(OverlayToast {
             category_tag: AlertCategory::Roshan.badge().to_string(),
             title: "Рошан убит · Аегис 5:00".to_string(),
+            detail: String::new(),
             severity: TipSeverity::Timing,
             duration: Duration::from_secs(6),
             icon: self.meta.request_item_icon("aegis"),
@@ -419,6 +421,7 @@ impl LiveCoachCore {
                 self.overlay.show_toast(OverlayToast {
                     category_tag: "СТАРТ".to_string(),
                     title: gold_msg.clone(),
+                    detail: String::new(),
                     severity: TipSeverity::Timing,
                     duration: Duration::from_secs(7),
                     icon: self.meta.request_item_icon("tango"),
@@ -433,6 +436,7 @@ impl LiveCoachCore {
                 self.overlay.show_toast(OverlayToast {
                     category_tag: rosh_alert.category.badge().to_string(),
                     title: rosh_alert.title,
+                    detail: rosh_alert.detail,
                     severity: rosh_alert.severity,
                     duration: rosh_alert.duration,
                     icon: self.meta.request_item_icon("aegis"),
@@ -484,6 +488,7 @@ impl LiveCoachCore {
             self.overlay.show_toast(OverlayToast {
                 category_tag: tag.to_string(),
                 title: wa.title,
+                detail: wa.detail,
                 severity: wa.severity,
                 duration: wa.duration,
                 icon,
@@ -517,6 +522,7 @@ impl LiveCoachCore {
             self.overlay.show_toast(OverlayToast {
                 category_tag: tag.to_string(),
                 title: alert.title,
+                detail: alert.detail,
                 severity: alert.severity,
                 duration: alert.duration,
                 icon,
@@ -535,6 +541,7 @@ impl LiveCoachCore {
                     self.overlay.show_toast(OverlayToast {
                         category_tag: "СБОРКА".to_string(),
                         title: title.clone(),
+                        detail: next_item.reason.clone(),
                         severity: TipSeverity::Neutral,
                         duration: Duration::from_secs(5),
                         icon: self.meta.request_item_icon(&next_item.key),
@@ -593,6 +600,12 @@ impl LiveCoachCore {
         };
 
         let hero_key = normalize_hero_key(&st.hero.name);
+        let hero_name = if !st.hero.name.is_empty() {
+            format_hero_name(&st.hero.name)
+        } else {
+            String::new()
+        };
+        let gold_label = format!("{} золота", st.player.gold);
         let hero_icon = if !st.hero.name.is_empty() {
             self.meta.request_hero_icon(&st.hero.name)
         } else {
@@ -610,8 +623,10 @@ impl LiveCoachCore {
             visible: true,
             in_match: true,
             hero_key,
+            hero_name,
             hero_level: st.hero.level,
             role_label: self.role.label().to_string(),
+            gold_label,
             hp_pct: st.hero.health_percent.clamp(0, 100) as u8,
             mana_pct: st.hero.mana_percent.clamp(0, 100) as u8,
             mana_casts_badge,
@@ -970,6 +985,19 @@ impl LiveCoachCore {
             .collect();
 
         let mut counters: Vec<BuildCounterPin> = Vec::new();
+        let mut situational_chips: Vec<crate::overlay::BuildSituationalItem> = Vec::new();
+        for sit in &plan.situational {
+            if situational_chips.len() >= 4 {
+                break;
+            }
+            if !situational_chips.iter().any(|s| s.name == sit.name) {
+                situational_chips.push(crate::overlay::BuildSituationalItem {
+                    name: sit.name.clone(),
+                    owned: sit.owned,
+                    icon: self.meta.request_item_icon(&sit.key),
+                });
+            }
+        }
         if plan.stage != MatchBuildStage::Start {
             for adv in &plan.counter_advices {
                 let name = self
@@ -1011,15 +1039,25 @@ impl LiveCoachCore {
                     });
                 }
             }
-            counters.truncate(3);
+            counters.truncate(5);
         }
+
+        let stage_title = match plan.stage {
+            MatchBuildStage::Start => "Стартовая сборка",
+            MatchBuildStage::Early => "Ранняя сборка",
+            MatchBuildStage::Mid => "Мид-гейм сборка",
+            MatchBuildStage::Late => "Поздняя сборка",
+        }
+        .to_string();
 
         self.overlay.update_build_window(BuildWindowData {
             visible: true,
             stage_tag: plan.stage.short_tag().to_string(),
+            stage_title,
             role_label: self.role.label().to_string(),
             counters,
             items,
+            situational: situational_chips,
         });
     }
 
@@ -1537,7 +1575,6 @@ struct LoginState {
     email: String,
     password: String,
     confirm_password: String,
-    referral_code: String,
     show_password: bool,
     show_confirm_password: bool,
     error_msg: Option<String>,
@@ -1549,6 +1586,7 @@ struct LoginState {
     centered_once: bool,
     focus_user_once: bool,
     focus_password_once: bool,
+    mode_anim_at: Instant,
 }
 
 impl LoginState {
@@ -1570,7 +1608,6 @@ impl LoginState {
             email: String::new(),
             password: String::new(),
             confirm_password: String::new(),
-            referral_code: String::new(),
             show_password: false,
             show_confirm_password: false,
             error_msg: None,
@@ -1582,6 +1619,7 @@ impl LoginState {
             centered_once: false,
             focus_user_once: focus_user,
             focus_password_once: false,
+            mode_anim_at: Instant::now(),
         }
     }
 
@@ -1610,6 +1648,7 @@ impl LoginState {
         self.clear_notices();
         self.focus_user_once = true;
         self.focus_password_once = false;
+        self.mode_anim_at = Instant::now();
     }
 
     fn start_login(&mut self, ctx: &egui::Context) {
@@ -1658,7 +1697,7 @@ impl LoginState {
             self.email.trim().to_string(),
             self.password.clone(),
             self.confirm_password.clone(),
-            self.referral_code.trim().to_string(),
+            String::new(),
             ctx.clone(),
         ));
     }
@@ -1797,6 +1836,7 @@ pub struct DotaBusterApp {
     available_update: Option<ReleaseUpdateInfo>,
     update_install_rx: Option<mpsc::Receiver<Result<(), String>>>,
     updating_now: bool,
+    updating_started_at: Option<Instant>,
     was_window_focused: bool,
     wants_logout: bool,
 
@@ -1833,7 +1873,7 @@ pub struct DotaBusterApp {
     alert_prefs: AlertPrefs,
     lotus_before_mid: bool,
 
-    selected_pool_hero: Option<&'static HeroProfile>,
+    selected_pool_hero: Option<&'static crate::coach::heroes::CatalogHero>,
     meta_role_filter: MetaRoleFilter,
     meta_build_role: Role,
     meta_search: String,
@@ -1963,6 +2003,7 @@ impl DotaBusterApp {
             available_update: None,
             update_install_rx: None,
             updating_now: false,
+            updating_started_at: None,
             was_window_focused: true,
             wants_logout: false,
             tab: NavTab::Home,
@@ -2293,11 +2334,13 @@ impl eframe::App for DotaBusterApp {
                 }
                 Ok(Err(err)) => {
                     self.updating_now = false;
+                    self.updating_started_at = None;
                     self.update_install_rx = None;
                     self.set_feedback(err, true);
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.updating_now = false;
+                    self.updating_started_at = None;
                     self.update_install_rx = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
@@ -2524,7 +2567,9 @@ impl eframe::App for DotaBusterApp {
             .map(|s| s.is_in_match())
             .unwrap_or(false);
 
-        if self.mini_mode {
+        if self.updating_now {
+            self.render_updating_screen(ctx);
+        } else if self.mini_mode {
             let panel_frame = egui::Frame::NONE
                 .fill(palette::bg())
                 .stroke(Stroke::new(1.0_f32, palette::border()))
@@ -2642,7 +2687,9 @@ impl eframe::App for DotaBusterApp {
                 .ok()
                 .and_then(|db| db.find_hero_by_id(self.selected_meta_hero_id).map(|h| h.key.clone()))
         } else if let Some(h) = self.selected_pool_hero {
-            Some(normalize_hero_key(h.id))
+            Some(normalize_hero_key(h.key))
+        } else if let Some(first_fav) = self.hero_pool_prefs.role_favorites(self.role).first() {
+            Some(normalize_hero_key(first_fav))
         } else {
             role_pool_heroes(self.role)
                 .first()
@@ -2865,9 +2912,28 @@ impl DotaBusterApp {
                 }
 
                 buttons_left = theme_resp.rect.left();
+                if let Some(ref upd) = self.available_update {
+                    let lbl = if self.updating_now {
+                        "Загрузка..."
+                    } else {
+                        "Обновить"
+                    };
+                    let upd_resp = header_update_pill(ui, lbl, self.updating_now);
+                    buttons_left = buttons_left.min(upd_resp.rect.left());
+                    if upd_resp.clicked() && !self.updating_now && self.update_install_rx.is_none()
+                    {
+                        self.updating_now = true;
+                        self.updating_started_at = Some(Instant::now());
+                        self.update_install_rx = Some(spawn_install_release_update(
+                            upd.download_url.clone(),
+                            upd.fallback_url.clone(),
+                            ctx.clone(),
+                        ));
+                    }
+                }
                 if !self.subscription.is_pro() {
                     let sub_resp = header_buy_sub_button(ui, "Купить подписку");
-                    buttons_left = sub_resp.rect.left();
+                    buttons_left = buttons_left.min(sub_resp.rect.left());
                     if sub_resp.clicked() {
                         let url = subscriptions_url_for_user(
                             self.app_theme.slug(),
@@ -2875,27 +2941,6 @@ impl DotaBusterApp {
                             &self.auth_email,
                         );
                         let _ = open_url_in_browser(&url);
-                    }
-                }
-                if let Some(ref upd) = self.available_update {
-                    let lbl = if self.updating_now {
-                        "Загрузка...".to_string()
-                    } else {
-                        format!("Обновить {}", upd.version)
-                    };
-                    let upd_resp = header_capsule_pill(
-                        ui,
-                        &lbl,
-                        HeaderPillKind::Dot(palette::green()),
-                    );
-                    buttons_left = buttons_left.min(upd_resp.rect.left());
-                    if upd_resp.clicked() && !self.updating_now && self.update_install_rx.is_none()
-                    {
-                        self.updating_now = true;
-                        self.update_install_rx = Some(spawn_install_release_update(
-                            upd.download_url.clone(),
-                            ctx.clone(),
-                        ));
                     }
                 }
             });
@@ -3272,6 +3317,7 @@ impl DotaBusterApp {
                                                 CoachAction::ShowCustomToast(OverlayToast {
                                                     category_tag: s.tip.category.badge().to_string(),
                                                     title: s.tip.headline.clone(),
+                                                    detail: s.tip.detail.clone(),
                                                     severity: s.tip.severity,
                                                     duration: Duration::from_secs(6),
                                                     icon: None,
@@ -3461,8 +3507,48 @@ impl DotaBusterApp {
                         .show(ui, |ui| {
                             let avail_w = ui.available_width();
                             ui.set_width(avail_w);
-                            let pool = role_pool_heroes(self.role);
-                            let rows: Vec<&[&HeroProfile]> = pool.chunks(5).collect();
+                            let role_favs = self.hero_pool_prefs.role_favorites(self.role);
+                            let has_role_favs = !role_favs.is_empty();
+                            let mut home_cards: Vec<(&'static crate::coach::heroes::CatalogHero, Option<usize>)> =
+                                Vec::with_capacity(15);
+                            for (idx, fav_key) in role_favs.iter().enumerate() {
+                                if home_cards.len() >= 15 {
+                                    break;
+                                }
+                                if let Some(ch) = ALL_HEROES.iter().find(|h| h.key == fav_key.as_str()) {
+                                    home_cards.push((ch, Some(idx + 1)));
+                                }
+                            }
+                            for prof in role_pool_heroes(self.role) {
+                                if home_cards.len() >= 15 {
+                                    break;
+                                }
+                                let k = normalize_hero_key(prof.id);
+                                if self.hero_pool_prefs.is_ignored(&k)
+                                    || home_cards.iter().any(|(ch, _)| ch.key == k)
+                                {
+                                    continue;
+                                }
+                                if let Some(ch) = ALL_HEROES.iter().find(|h| h.key == k) {
+                                    home_cards.push((ch, None));
+                                }
+                            }
+                            if home_cards.len() < 15 {
+                                for ch in ALL_HEROES.iter() {
+                                    if home_cards.len() >= 15 {
+                                        break;
+                                    }
+                                    if ch.roles.contains(&self.role)
+                                        && !self.hero_pool_prefs.is_ignored(ch.key)
+                                        && !home_cards.iter().any(|(x, _)| x.key == ch.key)
+                                    {
+                                        home_cards.push((ch, None));
+                                    }
+                                }
+                            }
+
+                            let rows: Vec<&[(&'static crate::coach::heroes::CatalogHero, Option<usize>)]> =
+                                home_cards.chunks(5).collect();
                             let row_count = rows.len().max(1);
                             let grid_h =
                                 HERO_POOL_TILE_H * (row_count as f32) + 8.0 * ((row_count - 1) as f32);
@@ -3474,19 +3560,25 @@ impl DotaBusterApp {
                                     ui.set_width(avail_w);
                                     ui.set_height(inner_h);
                                     ui.horizontal(|ui| {
+                                        let hdr_txt = if has_role_favs {
+                                            format!("ТВОИ ГЕРОИ НА {}", self.role.label().to_uppercase())
+                                        } else {
+                                            format!("ГЕРОИ НА {}", self.role.label().to_uppercase())
+                                        };
                                         ui.label(
-                                            RichText::new(format!(
-                                                "ГЕРОИ НА {}",
-                                                self.role.label().to_uppercase()
-                                            ))
-                                            .size(11.0)
-                                            .color(palette::muted()),
+                                            RichText::new(hdr_txt)
+                                                .size(11.0)
+                                                .color(palette::muted()),
                                         );
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
                                                 if pill_button(ui, "Вся мета →", false).clicked() {
                                                     self.tab = NavTab::Meta;
+                                                }
+                                                if has_role_favs && pill_button(ui, "Мои герои", false).clicked() {
+                                                    self.my_heroes_role = self.role;
+                                                    self.tab = NavTab::MyHeroes;
                                                 }
                                             },
                                         );
@@ -3497,38 +3589,42 @@ impl DotaBusterApp {
                                     for (row_idx, chunk) in rows.iter().enumerate() {
                                         stagger_reveal(ui, pool_elapsed, row_idx, 0.025, |ui| {
                                             ui.columns(5, |hcols| {
-                                                for (idx, hero) in chunk.iter().enumerate() {
+                                                for (idx, (hero, fav_rank)) in chunk.iter().enumerate() {
                                                     let flat_idx = row_idx * 5 + idx;
                                                     let is_sel = self
                                                         .selected_pool_hero
-                                                        .map(|h| h.id == hero.id)
+                                                        .map(|h| h.key == hero.key)
                                                         .unwrap_or(flat_idx == 0);
                                                     let hmodel = hero_model_tex(
                                                         &hcols[idx],
                                                         &self.meta,
                                                         &mut self.item_textures,
-                                                        hero.id,
+                                                        hero.key,
                                                     );
                                                     let hportrait = if hmodel.is_none() {
                                                         hero_icon_tex(
                                                             &hcols[idx],
                                                             &self.meta,
                                                             &mut self.item_textures,
-                                                            hero.id,
+                                                            hero.key,
                                                         )
                                                     } else {
                                                         None
                                                     };
-                                                    if draw_hero_pool_tile(
+                                                    if draw_hero_card_tile(
                                                         &mut hcols[idx],
-                                                        hero,
+                                                        hero.key,
+                                                        hero.name,
+                                                        hero.short_code,
+                                                        hero.attr,
+                                                        *fav_rank,
                                                         hmodel,
                                                         hportrait,
                                                         is_sel,
                                                     )
                                                     .clicked()
                                                     {
-                                                        self.selected_pool_hero = Some(hero);
+                                                        self.selected_pool_hero = Some(*hero);
                                                     }
                                                 }
                                             });
@@ -3651,6 +3747,13 @@ impl DotaBusterApp {
                     ui.set_width(avail_w);
                     ui.set_min_height(meta_min_inner);
                     let card_top = ui.cursor().top();
+                    let meta_status = self
+                        .meta
+                        .db
+                        .lock()
+                        .map(|db| db.status.clone())
+                        .unwrap_or(SyncStatus::Loading);
+                    let meta_loading = matches!(meta_status, SyncStatus::Loading);
                     ui.allocate_ui_with_layout(
                         Vec2::new(avail_w, 22.0),
                         egui::Layout::left_to_right(egui::Align::Center),
@@ -3667,15 +3770,24 @@ impl DotaBusterApp {
                                 });
                                 let hov_t = smooth_anim_t(ui.ctx(), ref_id.with("h"), was_hov, 18.0);
                                 let prs_t = smooth_anim_t(ui.ctx(), ref_id.with("p"), was_prs, 24.0);
-                                let ref_col = blend_color(
-                                    blend_color(palette::muted(), Color32::WHITE, hov_t),
-                                    palette::crimson(),
-                                    prs_t,
-                                );
+                                let ref_col = if meta_loading {
+                                    palette::crimson()
+                                } else {
+                                    blend_color(
+                                        blend_color(palette::muted(), Color32::WHITE, hov_t),
+                                        palette::crimson(),
+                                        prs_t,
+                                    )
+                                };
+                                let btn_txt = if meta_loading {
+                                    "Обновление..."
+                                } else {
+                                    "Обновить"
+                                };
                                 let ref_resp = ui
                                     .add(
                                         egui::Label::new(
-                                            RichText::new("Обновить")
+                                            RichText::new(btn_txt)
                                                 .font(heading_font(11.6))
                                                 .color(ref_col),
                                         )
@@ -3688,7 +3800,7 @@ impl DotaBusterApp {
                                         (ref_resp.hovered(), ref_resp.is_pointer_button_down_on()),
                                     )
                                 });
-                                if ref_resp.clicked() {
+                                if ref_resp.clicked() && !meta_loading {
                                     self.meta.refresh_now();
                                 }
                             });
@@ -3701,21 +3813,43 @@ impl DotaBusterApp {
                         .db
                         .lock()
                         .map(|db| {
-                            db.heroes
+                            let primary: Vec<_> = db
+                                .heroes
                                 .iter()
                                 .filter(|h| h.high_picks >= 300)
                                 .take(20)
                                 .map(|h| (h.id, h.key.clone(), h.name.clone(), h.high_wr))
-                                .collect()
+                                .collect();
+                            if !primary.is_empty() {
+                                primary
+                            } else {
+                                db.heroes
+                                    .iter()
+                                    .filter(|h| h.high_picks > 0)
+                                    .take(20)
+                                    .map(|h| (h.id, h.key.clone(), h.name.clone(), h.high_wr))
+                                    .collect()
+                            }
                         })
                         .unwrap_or_default();
 
                     if top_heroes.is_empty() {
-                        ui.label(
-                            RichText::new("Загружаем статистику героев...")
-                                .size(12.0)
-                                .color(palette::muted()),
-                        );
+                        match &meta_status {
+                            SyncStatus::Error(_) => {
+                                ui.label(
+                                    RichText::new("OpenDota временно не отвечает — нажмите «Обновить»")
+                                        .size(12.0)
+                                        .color(palette::red()),
+                                );
+                            }
+                            _ => {
+                                ui.label(
+                                    RichText::new("Загружаем статистику героев...")
+                                        .size(12.0)
+                                        .color(palette::muted()),
+                                );
+                            }
+                        }
                     } else {
                         let used_hdr = (ui.cursor().top() - card_top).max(26.0);
                         let list_h = (meta_min_inner - used_hdr).max(360.0);
@@ -5974,6 +6108,215 @@ impl DotaBusterApp {
             .filter(|h| q.is_empty() || hero_matches_search(h.key, h.name, &q))
             .collect();
 
+        // Selected priority showcase cards (matching Screenshot 2: portrait + gold #N badge + top-right × remove + name)
+        let selected_keys: Vec<String> = match self.my_heroes_mode {
+            MyHeroesMode::Favorites => self
+                .hero_pool_prefs
+                .role_favorites(self.my_heroes_role)
+                .to_vec(),
+            MyHeroesMode::Ignored => self.hero_pool_prefs.ignored.clone(),
+        };
+        if !selected_keys.is_empty() {
+            let drag_state_id = ui.make_persistent_id("mh_selected_drag_key");
+            let active_drag_key: Option<String> =
+                ui.ctx().data(|d| d.get_temp::<String>(drag_state_id));
+            let pointer_released = ui.input(|i| i.pointer.any_released());
+            let mut drop_move: Option<(String, usize)> = None;
+            let mut remove_key: Option<String> = None;
+            let mut promote_key: Option<String> = None;
+
+            let is_fav_mode = self.my_heroes_mode == MyHeroesMode::Favorites;
+            let theme_accent = palette::crimson();
+            let sel_accent = if is_fav_mode { theme_accent } else { palette::red() };
+            let card_tint = blend_color(palette::card_alt(), sel_accent, 0.16);
+
+            let card_w = 166.0_f32;
+            let card_h = 122.0_f32;
+            let gap = 10.0_f32;
+            let avail_w = ui.available_width();
+            let cols = (((avail_w + gap) / (card_w + gap)).floor() as usize).max(1);
+
+            for (row_idx, row_keys) in selected_keys.chunks(cols).enumerate() {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for (c_idx, hero_key) in row_keys.iter().enumerate() {
+                        let global_idx = row_idx * cols + c_idx;
+                        let hero_name = ALL_HEROES
+                            .iter()
+                            .find(|h| h.key == hero_key.as_str())
+                            .map(|h| h.name)
+                            .unwrap_or(hero_key.as_str());
+                        let is_dragging_this = active_drag_key.as_deref() == Some(hero_key.as_str());
+
+                        let cid = ui.make_persistent_id(("mh_sel_card", hero_key));
+                        let (was_hov, was_prs) = ui
+                            .ctx()
+                            .data(|d| d.get_temp::<(bool, bool)>(cid).unwrap_or((false, false)));
+                        let hov_t = smooth_anim_t(ui.ctx(), cid.with("h"), was_hov, 18.0);
+                        let prs_t = smooth_anim_t(ui.ctx(), cid.with("p"), was_prs, 24.0);
+
+                        let (rect, card_resp) =
+                            ui.allocate_exact_size(Vec2::new(card_w, card_h), egui::Sense::click_and_drag());
+                        let hovered_card = card_resp.hovered();
+                        let is_drop_target = active_drag_key.is_some()
+                            && !is_dragging_this
+                            && ui.ctx().pointer_hover_pos().is_some_and(|p| rect.contains(p));
+
+                        let border_col = if is_drop_target {
+                            palette::text()
+                        } else {
+                            blend_color(
+                                sel_accent.gamma_multiply(0.86),
+                                blend_color(sel_accent, Color32::WHITE, 0.28),
+                                hov_t * 0.65,
+                            )
+                        };
+                        let bg_col = blend_color(
+                            blend_color(card_tint, palette::hover(), hov_t * 0.35),
+                            palette::press(),
+                            prs_t * 0.45,
+                        );
+
+                        let p = ui.painter();
+                        p.rect(
+                            rect,
+                            CornerRadius::same(11),
+                            bg_col,
+                            Stroke::new(if is_drop_target { 2.0_f32 } else { 1.5_f32 }, border_col),
+                            egui::StrokeKind::Inside,
+                        );
+
+                        let img_rect = egui::Rect::from_min_max(
+                            egui::pos2(rect.left() + 6.0, rect.top() + 6.0),
+                            egui::pos2(rect.right() - 6.0, rect.top() + 86.0),
+                        );
+                        if let Some(tid) = hero_icon_tex(ui, &self.meta, &mut self.item_textures, hero_key) {
+                            egui::Image::new((tid, img_rect.size()))
+                                .corner_radius(CornerRadius::same(8))
+                                .paint_at(ui, img_rect);
+                        } else {
+                            p.rect_filled(img_rect, CornerRadius::same(8), palette::pill_bg());
+                        }
+
+                        // Priority # badge top-left (exact inked center via mesh_bounds)
+                        let badge_c = egui::pos2(img_rect.left() + 18.0, img_rect.top() + 17.0);
+                        let rank_txt = if is_fav_mode {
+                            format!("{}", global_idx + 1)
+                        } else {
+                            "×".to_string()
+                        };
+                        draw_centered_circle_badge(
+                            p,
+                            badge_c,
+                            11.5,
+                            sel_accent,
+                            &rank_txt,
+                            11.5,
+                            if is_fav_mode { None } else { Some(Color32::WHITE) },
+                        );
+
+                        // Circular × remove button top-right
+                        let rm_c = egui::pos2(img_rect.right() - 16.0, img_rect.top() + 16.0);
+                        let rm_rect = egui::Rect::from_center_size(rm_c, Vec2::splat(24.0));
+                        let rm_id = ui.make_persistent_id(("mh_sel_rm", hero_key));
+                        let rm_resp = ui
+                            .interact(rm_rect, rm_id, egui::Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let rm_hov = smooth_anim_t(ui.ctx(), rm_id.with("h"), rm_resp.hovered(), 20.0);
+                        let rm_bg = Color32::from_rgba_unmultiplied(16, 17, 22, (190.0 + 45.0 * rm_hov) as u8);
+                        p.circle_filled(rm_c, 11.0, rm_bg);
+                        if rm_hov > 0.05 {
+                            p.circle_stroke(
+                                rm_c,
+                                11.0,
+                                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, (140.0 * rm_hov) as u8)),
+                            );
+                        }
+                        let x_col = blend_color(Color32::from_rgb(228, 232, 238), Color32::WHITE, rm_hov);
+                        let xr = 3.8_f32;
+                        p.line_segment(
+                            [egui::pos2(rm_c.x - xr, rm_c.y - xr), egui::pos2(rm_c.x + xr, rm_c.y + xr)],
+                            Stroke::new(1.5_f32, x_col),
+                        );
+                        p.line_segment(
+                            [egui::pos2(rm_c.x - xr, rm_c.y + xr), egui::pos2(rm_c.x + xr, rm_c.y - xr)],
+                            Stroke::new(1.5_f32, x_col),
+                        );
+
+                        // Hero Name bottom-left
+                        let name_galley = p.layout(
+                            hero_name.to_string(),
+                            heading_font(12.5),
+                            palette::text(),
+                            card_w - 18.0,
+                        );
+                        p.galley(
+                            egui::pos2(rect.left() + 10.0, img_rect.bottom() + 9.0),
+                            name_galley,
+                            palette::text(),
+                        );
+
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(cid, (hovered_card, card_resp.is_pointer_button_down_on()));
+                        });
+                        if rm_resp.clicked() {
+                            remove_key = Some(hero_key.clone());
+                        } else if !rm_resp.hovered() && card_resp.drag_started() {
+                            ui.ctx().data_mut(|d| d.insert_temp(drag_state_id, hero_key.clone()));
+                        } else if !rm_resp.hovered() && card_resp.clicked() && global_idx > 0 {
+                            promote_key = Some(hero_key.clone());
+                        }
+                        if pointer_released {
+                            if let Some(ref drag_k) = active_drag_key {
+                                if drag_k != hero_key
+                                    && ui.ctx().pointer_hover_pos().is_some_and(|pos| rect.contains(pos))
+                                {
+                                    drop_move = Some((drag_k.clone(), global_idx));
+                                }
+                            }
+                        }
+                    }
+                });
+                ui.add_space(gap);
+            }
+
+            if pointer_released {
+                ui.ctx().data_mut(|d| d.remove::<String>(drag_state_id));
+            }
+            if let Some(rm_k) = remove_key {
+                match self.my_heroes_mode {
+                    MyHeroesMode::Favorites => {
+                        self.hero_pool_prefs.toggle_favorite(self.my_heroes_role, &rm_k);
+                    }
+                    MyHeroesMode::Ignored => {
+                        self.hero_pool_prefs.toggle_ignored(&rm_k);
+                    }
+                }
+                self.hero_pool_prefs.save_to_disk();
+            } else if let Some((dk, to_idx)) = drop_move {
+                match self.my_heroes_mode {
+                    MyHeroesMode::Favorites => {
+                        self.hero_pool_prefs.move_favorite(self.my_heroes_role, &dk, to_idx);
+                    }
+                    MyHeroesMode::Ignored => {
+                        self.hero_pool_prefs.move_ignored(&dk, to_idx);
+                    }
+                }
+                self.hero_pool_prefs.save_to_disk();
+            } else if let Some(pk) = promote_key {
+                match self.my_heroes_mode {
+                    MyHeroesMode::Favorites => {
+                        self.hero_pool_prefs.move_favorite(self.my_heroes_role, &pk, 0);
+                    }
+                    MyHeroesMode::Ignored => {
+                        self.hero_pool_prefs.move_ignored(&pk, 0);
+                    }
+                }
+                self.hero_pool_prefs.save_to_disk();
+            }
+            ui.add_space(4.0);
+        }
+
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("ВСЕ ГЕРОИ")
@@ -5997,9 +6340,14 @@ impl DotaBusterApp {
         });
         ui.add_space(8.0);
 
-        // Staggered smooth wave appearance + unified hover/active/press animation per hero card
+        // Staggered smooth wave appearance + wide tight hero blocks matching Screenshot 1
         let anim_elapsed = self.my_heroes_anim_at.elapsed().as_secs_f32();
         let mut anim_in_flight = false;
+        let is_fav_mode = self.my_heroes_mode == MyHeroesMode::Favorites;
+        let theme_accent = palette::crimson();
+        let grid_avail_w = ui.available_width();
+        let col_gap = 4.0_f32;
+        let col_w = ((grid_avail_w - col_gap * 4.0) / 5.0).floor().max(110.0);
 
         for (row_idx, row) in filtered.chunks(5).enumerate() {
             let delay = (row_idx as f32 * 0.011).min(0.22);
@@ -6011,10 +6359,11 @@ impl DotaBusterApp {
 
             ui.scope(|ui| {
                 ui.multiply_opacity(row_ease);
-                ui.columns(5, |cols| {
-                    for (i, hero) in row.iter().enumerate() {
-                        let ui = &mut cols[i];
-                        let is_fav = self.hero_pool_prefs.is_favorite(self.my_heroes_role, hero.key);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = col_gap;
+                    for hero in row.iter() {
+                        let fav_rank = self.hero_pool_prefs.favorite_rank(self.my_heroes_role, hero.key);
+                        let is_fav = fav_rank.is_some();
                         let is_ign = self.hero_pool_prefs.is_ignored(hero.key);
                         let active_hit = match self.my_heroes_mode {
                             MyHeroesMode::Favorites => is_fav,
@@ -6028,49 +6377,26 @@ impl DotaBusterApp {
                         let hov_t = smooth_anim_t(ui.ctx(), tile_id.with("h"), was_hov, 18.0);
                         let prs_t = smooth_anim_t(ui.ctx(), tile_id.with("p"), was_prs, 24.0);
 
+                        let base_fill = palette::card_alt();
                         let active_fill = if is_ign && !is_fav {
-                            blend_color(palette::card_alt(), palette::red(), 0.16)
+                            blend_color(base_fill, palette::red(), 0.14)
                         } else {
-                            blend_color(palette::card(), palette::toggle_on_bg(), 0.85)
+                            blend_color(base_fill, theme_accent, 0.16)
                         };
-                        let hov_fill = blend_color(palette::hover(), palette::toggle_on_bg(), 0.25);
-                        let rest_or_hov = blend_color(palette::card_alt(), hov_fill, hov_t);
-                        let base_fill = if is_fav && !active_hit {
-                            blend_color(
-                                rest_or_hov,
-                                blend_color(palette::card(), palette::toggle_on_bg(), 0.65),
-                                0.55,
-                            )
-                        } else if is_ign && !active_hit {
-                            blend_color(
-                                rest_or_hov,
-                                blend_color(palette::card_alt(), palette::red(), 0.12),
-                                0.55,
-                            )
-                        } else {
-                            rest_or_hov
-                        };
+                        let rest_or_hov = blend_color(base_fill, palette::hover(), hov_t);
                         let fill = blend_color(
-                            blend_color(base_fill, active_fill, act_t),
+                            blend_color(rest_or_hov, active_fill, act_t),
                             palette::press(),
-                            prs_t * 0.65,
+                            prs_t * 0.6,
                         );
 
-                        let active_border = if is_ign && !active_hit {
-                            blend_color(palette::border(), palette::red(), 0.55)
-                        } else if active_hit && is_ign {
-                            palette::red()
+                        let active_border = if is_ign {
+                            palette::red().gamma_multiply(0.75)
                         } else {
-                            palette::crimson()
+                            theme_accent.gamma_multiply(0.85)
                         };
-                        let hov_border = blend_color(palette::subtle(), palette::crimson(), 0.58);
-                        let idle_border = if is_fav && !active_hit {
-                            palette::border_crimson()
-                        } else if is_ign && !active_hit {
-                            blend_color(palette::border(), palette::red(), 0.55)
-                        } else {
-                            palette::border()
-                        };
+                        let hov_border = palette::subtle();
+                        let idle_border = palette::border().gamma_multiply(0.72);
                         let border = blend_color(
                             blend_color(idle_border, hov_border, hov_t),
                             active_border,
@@ -6082,65 +6408,82 @@ impl DotaBusterApp {
                             blend_color(palette::text(), Color32::WHITE, hov_t * 0.5 + act_t * 0.5)
                         };
 
-                        let resp = egui::Frame::NONE
-                            .fill(fill)
-                            .stroke(Stroke::new(1.0_f32, border))
-                            .corner_radius(CornerRadius::same(7))
-                            .inner_margin(egui::Margin::symmetric(8, 5))
-                            .show(ui, |ui| {
-                                let rw = ui.available_width();
-                                ui.set_width(rw);
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(rw, 22.0),
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| {
-                                        hero_icon_widget(
-                                            ui,
-                                            &self.meta,
-                                            &mut self.item_textures,
-                                            hero.key,
-                                            Vec2::new(26.0, 15.0),
-                                        );
-                                        ui.add_space(4.0);
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(hero.name)
-                                                    .size(12.2)
-                                                    .color(text_col),
-                                            )
-                                            .truncate(),
-                                        );
-                                        if is_fav || is_ign {
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
+                        let resp = ui
+                            .allocate_ui_with_layout(
+                                Vec2::new(col_w, 34.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    egui::Frame::NONE
+                                        .fill(fill)
+                                        .stroke(Stroke::new(1.0_f32, border))
+                                        .corner_radius(CornerRadius::same(8))
+                                        .inner_margin(egui::Margin::symmetric(10, 6))
+                                        .show(ui, |ui| {
+                                            let rw = (col_w - 20.0).max(60.0);
+                                            ui.set_width(rw);
+                                            ui.allocate_ui_with_layout(
+                                                Vec2::new(rw, 22.0),
+                                                egui::Layout::left_to_right(egui::Align::Center),
                                                 |ui| {
-                                                    let (ir, _) = ui.allocate_exact_size(
-                                                        Vec2::splat(13.0),
-                                                        egui::Sense::hover(),
+                                                    hero_minimap_icon_widget(
+                                                        ui,
+                                                        &self.meta,
+                                                        &mut self.item_textures,
+                                                        hero.key,
+                                                        22.0,
                                                     );
-                                                    if is_fav {
-                                                        draw_heart_icon(
-                                                            ui.painter(),
-                                                            ir.center(),
-                                                            10.5,
-                                                            true,
-                                                            palette::crimson(),
+                                                    ui.add_space(7.0);
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(hero.name)
+                                                                .font(heading_font(12.2))
+                                                                .color(text_col),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                    if let Some(rank) = fav_rank.filter(|_| is_fav_mode) {
+                                                        ui.with_layout(
+                                                            egui::Layout::right_to_left(egui::Align::Center),
+                                                            |ui| {
+                                                                let (br, _) = ui.allocate_exact_size(
+                                                                    Vec2::splat(16.0),
+                                                                    egui::Sense::hover(),
+                                                                );
+                                                                draw_centered_circle_badge(
+                                                                    ui.painter(),
+                                                                    br.center(),
+                                                                    8.0,
+                                                                    theme_accent,
+                                                                    &format!("{}", rank + 1),
+                                                                    9.5,
+                                                                    None,
+                                                                );
+                                                            },
                                                         );
-                                                    } else {
-                                                        draw_ban_icon(
-                                                            ui.painter(),
-                                                            ir.center(),
-                                                            4.8,
-                                                            palette::red(),
+                                                    } else if is_ign {
+                                                        ui.with_layout(
+                                                            egui::Layout::right_to_left(egui::Align::Center),
+                                                            |ui| {
+                                                                let (ir, _) = ui.allocate_exact_size(
+                                                                    Vec2::splat(13.0),
+                                                                    egui::Sense::hover(),
+                                                                );
+                                                                draw_ban_icon(
+                                                                    ui.painter(),
+                                                                    ir.center(),
+                                                                    4.8,
+                                                                    palette::red(),
+                                                                );
+                                                            },
                                                         );
                                                     }
                                                 },
                                             );
-                                        }
-                                    },
-                                );
-                            })
-                            .response
+                                        })
+                                        .response
+                                },
+                            )
+                            .inner
                             .interact(egui::Sense::click())
                             .on_hover_cursor(egui::CursorIcon::PointingHand);
                         ui.ctx().data_mut(|d| {
@@ -6164,7 +6507,7 @@ impl DotaBusterApp {
                     }
                 });
             });
-            ui.add_space(5.0);
+            ui.add_space(4.0);
         }
 
         if anim_in_flight {
@@ -8108,6 +8451,52 @@ fn hero_icon_widget(
     }
 }
 
+fn hero_minimap_icon_widget(
+    ui: &mut egui::Ui,
+    meta: &MetaService,
+    tex_cache: &mut HashMap<String, egui::TextureHandle>,
+    raw_hero_key: &str,
+    size_px: f32,
+) {
+    let size = Vec2::splat(size_px);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let clean = normalize_hero_key(raw_hero_key);
+    if !clean.is_empty() {
+        let cache_key = format!("mini_{clean}");
+        if !tex_cache.contains_key(&cache_key) {
+            if let Some(decoded) = meta.request_hero_minimap_icon(&clean) {
+                let color_img = egui::ColorImage::from_rgba_unmultiplied(
+                    [decoded.w as usize, decoded.h as usize],
+                    &decoded.rgba,
+                );
+                let handle = ui.ctx().load_texture(
+                    format!("mini_tex_{clean}"),
+                    color_img,
+                    egui::TextureOptions::LINEAR,
+                );
+                tex_cache.insert(cache_key.clone(), handle);
+            }
+        }
+        if let Some(tex) = tex_cache.get(&cache_key) {
+            egui::Image::new((tex.id(), size))
+                .corner_radius(CornerRadius::same(4))
+                .paint_at(ui, rect);
+            return;
+        }
+    }
+    if let Some(tid) = hero_icon_tex(ui, meta, tex_cache, raw_hero_key) {
+        egui::Image::new((tid, size))
+            .corner_radius(CornerRadius::same(4))
+            .paint_at(ui, rect);
+    } else {
+        ui.painter()
+            .circle_filled(rect.center(), size_px * 0.44, palette::pill_bg());
+    }
+}
+
 fn item_icon_widget(
     ui: &mut egui::Ui,
     meta: &MetaService,
@@ -8345,6 +8734,21 @@ fn smooth_anim_t(ctx: &egui::Context, id: egui::Id, target: bool, speed: f32) ->
         let dt = ctx.input(|i| i.unstable_dt).clamp(0.001, 0.05);
         let alpha = 1.0 - (-dt * speed).exp();
         let v = (cur + (tgt - cur) * alpha).clamp(0.0, 1.0);
+        ctx.request_repaint();
+        v
+    };
+    ctx.data_mut(|d| d.insert_temp(id, next));
+    next
+}
+
+fn smooth_anim_f32(ctx: &egui::Context, id: egui::Id, target: f32, speed: f32) -> f32 {
+    let cur = ctx.data(|d| d.get_temp::<f32>(id)).unwrap_or(target);
+    let next = if (target - cur).abs() <= 0.2 {
+        target
+    } else {
+        let dt = ctx.input(|i| i.unstable_dt).clamp(0.001, 0.05);
+        let alpha = 1.0 - (-dt * speed).exp();
+        let v = cur + (target - cur) * alpha;
         ctx.request_repaint();
         v
     };
@@ -8930,6 +9334,89 @@ fn header_capsule_pill(
     resp
 }
 
+fn header_update_pill(ui: &mut egui::Ui, text: &str, spinning: bool) -> egui::Response {
+    let font_id = heading_font(12.2);
+    let anim_id = ui.make_persistent_id("hdr_update_cta");
+    let (was_hov, was_prs) = ui
+        .ctx()
+        .data(|d| d.get_temp::<(bool, bool)>(anim_id).unwrap_or((false, false)));
+    let hov_t = smooth_anim_t(ui.ctx(), anim_id.with("h"), was_hov && !spinning, 20.0);
+    let prs_t = smooth_anim_t(ui.ctx(), anim_id.with("p"), was_prs && !spinning, 26.0);
+
+    let fill = blend_color(
+        blend_color(palette::crimson(), palette::accent_hover(), hov_t),
+        palette::accent_press(),
+        prs_t,
+    );
+    let fg = contrast_fg_on(fill);
+    let galley = ui.fonts(|f| f.layout_no_wrap(text.to_string(), font_id, fg));
+
+    let pad_x = 13.0;
+    let icon_sz = 13.0;
+    let gap = 7.0;
+    let w = pad_x * 2.0 + icon_sz + gap + galley.size().x;
+    let h = 29.0;
+
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), egui::Sense::click());
+    let resp = resp.on_hover_cursor(if spinning {
+        egui::CursorIcon::Default
+    } else {
+        egui::CursorIcon::PointingHand
+    });
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(anim_id, (resp.hovered(), resp.is_pointer_button_down_on())));
+
+    let draw_rect = rect.shrink2(Vec2::new(0.0, prs_t * 0.5));
+    let p = ui.painter();
+    p.rect_filled(draw_rect, CornerRadius::same(15), fill);
+
+    let ic = egui::pos2(draw_rect.left() + pad_x + icon_sz * 0.5, draw_rect.center().y);
+    let spin_ang = if spinning {
+        ui.ctx().request_repaint_after(Duration::from_millis(24));
+        (ui.input(|i| i.time) as f32) * 3.6
+    } else {
+        hov_t * 0.65
+    };
+    let r = 5.2_f32;
+    let stroke = Stroke::new(1.5_f32, fg);
+    for base in [spin_ang, spin_ang + std::f32::consts::PI] {
+        let steps = 8usize;
+        let arc_span = 2.1_f32;
+        let mut pts = Vec::with_capacity(steps + 1);
+        for s in 0..=steps {
+            let a = base + (s as f32 / steps as f32) * arc_span;
+            pts.push(egui::pos2(ic.x + r * a.cos(), ic.y + r * a.sin()));
+        }
+        p.add(egui::Shape::line(pts.clone(), stroke));
+        let tip_a = base + arc_span;
+        let tip = egui::pos2(ic.x + r * tip_a.cos(), ic.y + r * tip_a.sin());
+        let tx = -tip_a.sin();
+        let ty = tip_a.cos();
+        let nx = tip_a.cos();
+        let ny = tip_a.sin();
+        p.line_segment(
+            [tip, egui::pos2(tip.x - tx * 2.8 + nx * 1.4, tip.y - ty * 2.8 + ny * 1.4)],
+            stroke,
+        );
+        p.line_segment(
+            [tip, egui::pos2(tip.x - tx * 2.8 - nx * 1.9, tip.y - ty * 2.8 - ny * 1.9)],
+            stroke,
+        );
+    }
+
+    let text_offset = if galley.mesh_bounds.is_positive() {
+        galley.mesh_bounds.center().y
+    } else {
+        galley.size().y * 0.5
+    };
+    let text_pos = egui::pos2(
+        draw_rect.left() + pad_x + icon_sz + gap,
+        draw_rect.center().y - text_offset,
+    );
+    p.galley(text_pos, galley, fg);
+    resp
+}
+
 fn header_theme_dropdown_button(
     ui: &mut egui::Ui,
     theme: AppTheme,
@@ -9173,27 +9660,33 @@ fn auth_input_field(
         ui.allocate_exact_size(Vec2::new(w, 40.0), egui::Sense::click());
     let has_focus = ui.ctx().memory(|m| m.has_focus(te_id));
     let hovered = box_resp.hovered();
+    let focus_t = smooth_anim_t(ui.ctx(), te_id.with("focus_anim"), has_focus, 18.0);
+    let hover_t = smooth_anim_t(ui.ctx(), te_id.with("hover_anim"), hovered, 20.0);
 
-    let fill = if has_focus {
-        palette::card_alt()
-    } else if hovered {
-        palette::hover()
-    } else {
-        palette::card_alt()
-    };
-    let border_col = if has_focus {
-        palette::crimson()
-    } else if hovered {
-        palette::subtle()
-    } else {
-        palette::border()
-    };
+    let fill = blend_color(
+        palette::card_alt(),
+        palette::hover(),
+        hover_t * (1.0 - focus_t * 0.55),
+    );
+    let border_col = blend_color(
+        blend_color(palette::border(), palette::subtle(), hover_t),
+        palette::crimson(),
+        focus_t,
+    );
 
+    if focus_t > 0.02 {
+        ui.painter().rect_stroke(
+            box_rect.expand(1.5 * focus_t),
+            CornerRadius::same(10),
+            Stroke::new(2.0 * focus_t, palette::crimson().gamma_multiply(0.32 * focus_t)),
+            egui::StrokeKind::Outside,
+        );
+    }
     ui.painter().rect(
         box_rect,
         CornerRadius::same(9),
         fill,
-        Stroke::new(1.0_f32, border_col),
+        Stroke::new(1.0_f32 + 0.25 * focus_t, border_col),
         egui::StrokeKind::Inside,
     );
 
@@ -9229,18 +9722,12 @@ fn auth_input_field(
             egui::pos2(box_rect.right() - 19.0, box_rect.center().y),
             Vec2::splat(26.0),
         );
+        let eye_id = ui.make_persistent_id(("auth_eye", id_salt));
         let eye_resp = ui
-            .interact(
-                eye_rect,
-                ui.make_persistent_id(("auth_eye", id_salt)),
-                egui::Sense::click(),
-            )
+            .interact(eye_rect, eye_id, egui::Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let eye_col = if eye_resp.hovered() {
-            palette::text()
-        } else {
-            palette::muted()
-        };
+        let eye_hov = smooth_anim_t(ui.ctx(), eye_id.with("h"), eye_resp.hovered(), 20.0);
+        let eye_col = blend_color(palette::muted(), palette::text(), eye_hov);
         draw_eye_icon(ui.painter(), eye_rect.center(), *show_flag, eye_col);
         if eye_resp.clicked() {
             *show_flag = !*show_flag;
@@ -9258,10 +9745,56 @@ fn auth_input_field(
     (te_resp, pressed_enter)
 }
 
-fn render_login_window(ctx: &egui::Context, login: &mut LoginState) {
-    let busy = login.pending_auth.is_some();
+fn draw_radial_glow(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    glow_col: Color32,
+    r_mid: f32,
+    r_outer: f32,
+    a_center: u8,
+    a_mid: u8,
+) {
+    let mut glow_mesh = egui::epaint::Mesh::default();
+    let segs = 48usize;
+    let c_center = Color32::from_rgba_unmultiplied(glow_col.r(), glow_col.g(), glow_col.b(), a_center);
+    let c_mid = Color32::from_rgba_unmultiplied(glow_col.r(), glow_col.g(), glow_col.b(), a_mid);
+    let c_edge = Color32::from_rgba_unmultiplied(glow_col.r(), glow_col.g(), glow_col.b(), 0);
+    glow_mesh.vertices.push(egui::epaint::Vertex {
+        pos: center,
+        uv: egui::Pos2::ZERO,
+        color: c_center,
+    });
+    for i in 0..segs {
+        let ang = (i as f32 / segs as f32) * std::f32::consts::TAU;
+        let (s, c) = ang.sin_cos();
+        glow_mesh.vertices.push(egui::epaint::Vertex {
+            pos: egui::pos2(center.x + c * r_mid, center.y + s * r_mid),
+            uv: egui::Pos2::ZERO,
+            color: c_mid,
+        });
+    }
+    for i in 0..segs {
+        let ang = (i as f32 / segs as f32) * std::f32::consts::TAU;
+        let (s, c) = ang.sin_cos();
+        glow_mesh.vertices.push(egui::epaint::Vertex {
+            pos: egui::pos2(center.x + c * r_outer, center.y + s * r_outer),
+            uv: egui::Pos2::ZERO,
+            color: c_edge,
+        });
+    }
+    for i in 0..segs {
+        let next = (i + 1) % segs;
+        let m0 = 1 + i as u32;
+        let m1 = 1 + next as u32;
+        let o0 = 1 + segs as u32 + i as u32;
+        let o1 = 1 + segs as u32 + next as u32;
+        glow_mesh.indices.extend_from_slice(&[0, m0, m1, m0, o0, o1, m0, o1, m1]);
+    }
+    painter.add(egui::Shape::mesh(glow_mesh));
+}
 
-    egui::TopBottomPanel::top("login_top_bar")
+fn render_minimal_brand_top_bar(ctx: &egui::Context, id_prefix: &str) {
+    egui::TopBottomPanel::top(format!("{id_prefix}_top_bar"))
         .exact_height(50.0)
         .frame(
             egui::Frame::NONE
@@ -9288,10 +9821,10 @@ fn render_login_window(ctx: &egui::Context, login: &mut LoginState) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
 
-                    if header_window_ctrl_button(ui, "login_hdr_close", false).clicked() {
+                    if header_window_ctrl_button(ui, &format!("{id_prefix}_hdr_close"), false).clicked() {
                         ctx.send_viewport_cmd(ViewportCommand::Close);
                     }
-                    let min_resp = header_window_ctrl_button(ui, "login_hdr_min", true);
+                    let min_resp = header_window_ctrl_button(ui, &format!("{id_prefix}_hdr_min"), true);
                     buttons_left = min_resp.rect.left();
                     if min_resp.clicked() {
                         ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
@@ -9306,7 +9839,7 @@ fn render_login_window(ctx: &egui::Context, login: &mut LoginState) {
             if drag_strip.width() > 20.0 {
                 let drag_resp = ui.interact(
                     drag_strip,
-                    ui.id().with("login_header_drag_bg"),
+                    ui.id().with((id_prefix, "header_drag_bg")),
                     egui::Sense::drag(),
                 );
                 if drag_resp.drag_started_by(egui::PointerButton::Primary) {
@@ -9314,71 +9847,63 @@ fn render_login_window(ctx: &egui::Context, login: &mut LoginState) {
                 }
             }
         });
+}
+
+fn render_login_window(ctx: &egui::Context, login: &mut LoginState) {
+    let busy = login.pending_auth.is_some();
+
+    render_minimal_brand_top_bar(ctx, "login");
 
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE.fill(palette::bg()))
         .show(ctx, |ui| {
             let panel_rect = ui.max_rect();
             let center = panel_rect.center();
+            let now_t = ui.input(|i| i.time) as f32;
+            let mode_elapsed = login.mode_anim_at.elapsed().as_secs_f32();
+            ui.ctx().request_repaint_after(Duration::from_millis(24));
 
-            // Smooth continuous radial glow behind the centered auth card in 1300x800 space
+            // Breathing continuous radial glow behind the centered auth card in 1300x800 space
             let glow_col = palette::crimson();
-            let mut glow_mesh = egui::epaint::Mesh::default();
-            let segs = 48usize;
-            let r_mid = 175.0_f32;
-            let r_outer = 420.0_f32;
-            let c_center = Color32::from_rgba_unmultiplied(glow_col.r(), glow_col.g(), glow_col.b(), 26);
-            let c_mid = Color32::from_rgba_unmultiplied(glow_col.r(), glow_col.g(), glow_col.b(), 9);
-            let c_edge = Color32::from_rgba_unmultiplied(glow_col.r(), glow_col.g(), glow_col.b(), 0);
-            glow_mesh.vertices.push(egui::epaint::Vertex {
-                pos: center,
-                uv: egui::Pos2::ZERO,
-                color: c_center,
-            });
-            for i in 0..segs {
-                let ang = (i as f32 / segs as f32) * std::f32::consts::TAU;
-                let (s, c) = ang.sin_cos();
-                glow_mesh.vertices.push(egui::epaint::Vertex {
-                    pos: egui::pos2(center.x + c * r_mid, center.y + s * r_mid),
-                    uv: egui::Pos2::ZERO,
-                    color: c_mid,
-                });
-            }
-            for i in 0..segs {
-                let ang = (i as f32 / segs as f32) * std::f32::consts::TAU;
-                let (s, c) = ang.sin_cos();
-                glow_mesh.vertices.push(egui::epaint::Vertex {
-                    pos: egui::pos2(center.x + c * r_outer, center.y + s * r_outer),
-                    uv: egui::Pos2::ZERO,
-                    color: c_edge,
-                });
-            }
-            for i in 0..segs {
-                let next = (i + 1) % segs;
-                let m0 = 1 + i as u32;
-                let m1 = 1 + next as u32;
-                let o0 = 1 + segs as u32 + i as u32;
-                let o1 = 1 + segs as u32 + next as u32;
-                glow_mesh.indices.extend_from_slice(&[0, m0, m1, m0, o0, o1, m0, o1, m1]);
-            }
-            ui.painter().add(egui::Shape::mesh(glow_mesh));
+            let breath = (now_t * 1.4).sin() * 0.5 + 0.5;
+            draw_radial_glow(
+                ui.painter(),
+                center,
+                glow_col,
+                175.0_f32 + 18.0 * breath,
+                420.0_f32 + 28.0 * breath,
+                (24.0 + 10.0 * breath).round() as u8,
+                (8.0 + 4.0 * breath).round() as u8,
+            );
 
             let card_w = 420.0_f32;
-            let card_h = match login.mode {
+            let target_card_h = match login.mode {
                 AuthScreenMode::Login => 342.0_f32,
-                AuthScreenMode::Register => 508.0_f32,
+                AuthScreenMode::Register => 460.0_f32,
             };
+            let card_h = smooth_anim_f32(ui.ctx(), ui.make_persistent_id("auth_card_h"), target_card_h, 14.0);
+            let card_enter_t = (mode_elapsed / 0.24).clamp(0.0, 1.0);
+            let card_ease = 1.0 - (1.0 - card_enter_t).powi(3);
+            let y_lift = (1.0 - card_ease) * 8.0;
+            let anim_center = egui::pos2(center.x, center.y + y_lift);
 
-            let card_rect = egui::Rect::from_center_size(center, Vec2::new(card_w, card_h));
+            let card_rect = egui::Rect::from_center_size(anim_center, Vec2::new(card_w, card_h));
+            ui.painter().rect_stroke(
+                card_rect.expand(1.0),
+                CornerRadius::same(15),
+                Stroke::new(1.0_f32, glow_col.gamma_multiply(0.14 + 0.08 * breath)),
+                egui::StrokeKind::Outside,
+            );
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(card_rect), |ui| {
+                ui.set_clip_rect(card_rect);
                 egui::Frame::NONE
                     .fill(palette::card())
-                    .stroke(Stroke::NONE)
+                    .stroke(Stroke::new(1.0_f32, palette::border().gamma_multiply(0.65)))
                     .corner_radius(CornerRadius::same(14))
                     .inner_margin(egui::Margin::symmetric(28, 24))
                     .show(ui, |ui| {
                         let inner_w = card_w - 56.0;
-                        let inner_h = card_h - 48.0;
+                        let inner_h = (card_h - 48.0).max(80.0);
                         ui.set_width(inner_w);
                         ui.set_height(inner_h);
 
@@ -9393,11 +9918,13 @@ fn render_login_window(ctx: &egui::Context, login: &mut LoginState) {
                                     AuthScreenMode::Login => "Вход",
                                     AuthScreenMode::Register => "Регистрация",
                                 };
-                                ui.label(
-                                    RichText::new(heading_txt)
-                                        .font(heading_font(22.0))
-                                        .color(palette::text()),
-                                );
+                                stagger_reveal(ui, mode_elapsed, 0, 0.04, |ui| {
+                                    ui.label(
+                                        RichText::new(heading_txt)
+                                            .font(heading_font(22.0))
+                                            .color(palette::text()),
+                                    );
+                                });
                                 ui.add_space(16.0);
 
                                 let mut submit_now = false;
@@ -9406,10 +9933,16 @@ fn render_login_window(ctx: &egui::Context, login: &mut LoginState) {
                                 login.focus_user_once = false;
                                 login.focus_password_once = false;
 
-                                let inputs_h = match login.mode {
+                                let target_inputs_h = match login.mode {
                                     AuthScreenMode::Login => 132.0,
-                                    AuthScreenMode::Register => 304.0,
+                                    AuthScreenMode::Register => 256.0,
                                 };
+                                let inputs_h = smooth_anim_f32(
+                                    ui.ctx(),
+                                    ui.make_persistent_id("auth_inputs_h"),
+                                    target_inputs_h,
+                                    14.0,
+                                );
                                 ui.allocate_ui_with_layout(
                                     Vec2::new(inner_w, inputs_h),
                                     egui::Layout::top_down(egui::Align::Min),
@@ -9420,28 +9953,29 @@ fn render_login_window(ctx: &egui::Context, login: &mut LoginState) {
                                         let mut focus_email = false;
                                         let mut focus_pass = auto_focus_pass;
                                         let mut focus_confirm = false;
-                                        let mut focus_referral = false;
 
                                         let user_max = if login.mode == AuthScreenMode::Login {
                                             120
                                         } else {
                                             24
                                         };
-                                        let (_, enter_user) = auth_input_field(
-                                            ui,
-                                            if login.mode == AuthScreenMode::Login {
-                                                "login_username"
-                                            } else {
-                                                "reg_username"
-                                            },
-                                            "Логин",
-                                            &mut login.username,
-                                            "Введите логин",
-                                            false,
-                                            None,
-                                            auto_focus_user,
-                                            user_max,
-                                        );
+                                        let (_, enter_user) = stagger_reveal(ui, mode_elapsed, 1, 0.04, |ui| {
+                                            auth_input_field(
+                                                ui,
+                                                if login.mode == AuthScreenMode::Login {
+                                                    "login_username"
+                                                } else {
+                                                    "reg_username"
+                                                },
+                                                "Логин",
+                                                &mut login.username,
+                                                "Введите логин",
+                                                false,
+                                                None,
+                                                auto_focus_user,
+                                                user_max,
+                                            )
+                                        });
                                         if enter_user {
                                             match login.mode {
                                                 AuthScreenMode::Login => {
@@ -9459,17 +9993,19 @@ fn render_login_window(ctx: &egui::Context, login: &mut LoginState) {
 
                                         if login.mode == AuthScreenMode::Register {
                                             ui.add_space(10.0);
-                                            let (email_resp, enter_email) = auth_input_field(
-                                                ui,
-                                                "reg_email",
-                                                "Почта",
-                                                &mut login.email,
-                                                "Введите почту",
-                                                false,
-                                                None,
-                                                false,
-                                                120,
-                                            );
+                                            let (email_resp, enter_email) = stagger_reveal(ui, mode_elapsed, 2, 0.04, |ui| {
+                                                auth_input_field(
+                                                    ui,
+                                                    "reg_email",
+                                                    "Почта",
+                                                    &mut login.email,
+                                                    "Введите почту",
+                                                    false,
+                                                    None,
+                                                    false,
+                                                    120,
+                                                )
+                                            });
                                             if focus_email {
                                                 email_resp.request_focus();
                                             }
@@ -9479,25 +10015,28 @@ fn render_login_window(ctx: &egui::Context, login: &mut LoginState) {
                                         }
 
                                         ui.add_space(10.0);
-                                        let (pass_resp, enter_pass) = auth_input_field(
-                                            ui,
-                                            if login.mode == AuthScreenMode::Login {
-                                                "login_password"
-                                            } else {
-                                                "reg_password"
-                                            },
-                                            "Пароль",
-                                            &mut login.password,
-                                            if login.mode == AuthScreenMode::Login {
-                                                "Введите пароль"
-                                            } else {
-                                                "Минимум 6 символов"
-                                            },
-                                            true,
-                                            Some(&mut login.show_password),
-                                            false,
-                                            64,
-                                        );
+                                        let pass_step = if login.mode == AuthScreenMode::Login { 2 } else { 3 };
+                                        let (pass_resp, enter_pass) = stagger_reveal(ui, mode_elapsed, pass_step, 0.04, |ui| {
+                                            auth_input_field(
+                                                ui,
+                                                if login.mode == AuthScreenMode::Login {
+                                                    "login_password"
+                                                } else {
+                                                    "reg_password"
+                                                },
+                                                "Пароль",
+                                                &mut login.password,
+                                                if login.mode == AuthScreenMode::Login {
+                                                    "Введите пароль"
+                                                } else {
+                                                    "Минимум 6 символов"
+                                                },
+                                                true,
+                                                Some(&mut login.show_password),
+                                                false,
+                                                64,
+                                            )
+                                        });
                                         if focus_pass {
                                             pass_resp.request_focus();
                                         }
@@ -9510,40 +10049,23 @@ fn render_login_window(ctx: &egui::Context, login: &mut LoginState) {
 
                                         if login.mode == AuthScreenMode::Register {
                                             ui.add_space(10.0);
-                                            let (confirm_resp, enter_confirm) = auth_input_field(
-                                                ui,
-                                                "reg_confirm_password",
-                                                "",
-                                                &mut login.confirm_password,
-                                                "Повторите пароль",
-                                                true,
-                                                Some(&mut login.show_confirm_password),
-                                                false,
-                                                64,
-                                            );
+                                            let (confirm_resp, enter_confirm) = stagger_reveal(ui, mode_elapsed, 4, 0.04, |ui| {
+                                                auth_input_field(
+                                                    ui,
+                                                    "reg_confirm_password",
+                                                    "",
+                                                    &mut login.confirm_password,
+                                                    "Повторите пароль",
+                                                    true,
+                                                    Some(&mut login.show_confirm_password),
+                                                    false,
+                                                    64,
+                                                )
+                                            });
                                             if focus_confirm {
                                                 confirm_resp.request_focus();
                                             }
                                             if enter_confirm {
-                                                focus_referral = true;
-                                            }
-
-                                            ui.add_space(10.0);
-                                            let (ref_resp, enter_ref) = auth_input_field(
-                                                ui,
-                                                "reg_referral_code",
-                                                "",
-                                                &mut login.referral_code,
-                                                "Реферальный код друга (необязательно)",
-                                                false,
-                                                None,
-                                                false,
-                                                96,
-                                            );
-                                            if focus_referral {
-                                                ref_resp.request_focus();
-                                            }
-                                            if enter_ref {
                                                 submit_now = true;
                                             }
                                         }
@@ -9567,30 +10089,51 @@ fn render_login_window(ctx: &egui::Context, login: &mut LoginState) {
                                         prs_t,
                                     )
                                 };
-                                let cta_lbl = match (login.mode, busy) {
-                                    (AuthScreenMode::Login, true) => "Проверка...",
+                                let dot_step = ((now_t * 3.0) as usize) % 4;
+                                let dots = &"... "[..dot_step.min(3)];
+                                let cta_lbl_owned;
+                                let cta_lbl: &str = match (login.mode, busy) {
+                                    (AuthScreenMode::Login, true) => {
+                                        cta_lbl_owned = format!("Проверка{dots}");
+                                        &cta_lbl_owned
+                                    }
                                     (AuthScreenMode::Login, false) => "Войти",
-                                    (AuthScreenMode::Register, true) => "Создание...",
+                                    (AuthScreenMode::Register, true) => {
+                                        cta_lbl_owned = format!("Создание{dots}");
+                                        &cta_lbl_owned
+                                    }
                                     (AuthScreenMode::Register, false) => "Создать аккаунт",
                                 };
-                                let cta_resp = ui
-                                    .add_enabled(
-                                        !busy,
-                                        egui::Button::new(
-                                            RichText::new(cta_lbl)
-                                                .font(heading_font(13.8))
-                                                .color(Color32::WHITE),
+                                let btn_step = if login.mode == AuthScreenMode::Login { 3 } else { 5 };
+                                let cta_resp = stagger_reveal(ui, mode_elapsed, btn_step, 0.04, |ui| {
+                                    let resp = ui
+                                        .add_enabled(
+                                            !busy,
+                                            egui::Button::new(
+                                                RichText::new(cta_lbl)
+                                                    .font(heading_font(13.8))
+                                                    .color(Color32::WHITE),
+                                            )
+                                            .fill(cta_fill)
+                                            .stroke(Stroke::new(1.0_f32, palette::crimson()))
+                                            .corner_radius(CornerRadius::same(10))
+                                            .min_size(Vec2::new(inner_w, 40.0)),
                                         )
-                                        .fill(cta_fill)
-                                        .stroke(Stroke::new(1.0_f32, palette::crimson()))
-                                        .corner_radius(CornerRadius::same(10))
-                                        .min_size(Vec2::new(inner_w, 40.0)),
-                                    )
-                                    .on_hover_cursor(if busy {
-                                        egui::CursorIcon::Default
-                                    } else {
-                                        egui::CursorIcon::PointingHand
-                                    });
+                                        .on_hover_cursor(if busy {
+                                            egui::CursorIcon::Default
+                                        } else {
+                                            egui::CursorIcon::PointingHand
+                                        });
+                                    if hov_t > 0.02 {
+                                        ui.painter().rect_stroke(
+                                            resp.rect.expand(2.5 * hov_t),
+                                            CornerRadius::same(12),
+                                            Stroke::new(2.0 * hov_t, palette::crimson().gamma_multiply(0.32 * hov_t)),
+                                            egui::StrokeKind::Outside,
+                                        );
+                                    }
+                                    resp
+                                });
                                 ui.ctx().data_mut(|d| {
                                     d.insert_temp(
                                         cta_id,
@@ -9611,7 +10154,7 @@ fn render_login_window(ctx: &egui::Context, login: &mut LoginState) {
                                 });
                                 let rh = smooth_anim_t(ui.ctx(), sec_id.with("h"), r_hov && !busy, 20.0);
                                 let sec_text = blend_color(
-                                    Color32::from_rgb(225, 228, 236),
+                                    Color32::from_rgb(206, 210, 222),
                                     Color32::WHITE,
                                     rh,
                                 );
@@ -9619,20 +10162,32 @@ fn render_login_window(ctx: &egui::Context, login: &mut LoginState) {
                                     AuthScreenMode::Login => "Регистрация",
                                     AuthScreenMode::Register => "← Назад",
                                 };
-                                let sec_resp = ui
-                                    .add_enabled(
-                                        !busy,
-                                        egui::Button::new(
-                                            RichText::new(sec_lbl)
-                                                .font(heading_font(13.8))
-                                                .color(sec_text),
+                                let sec_resp = stagger_reveal(ui, mode_elapsed, btn_step + 1, 0.04, |ui| {
+                                    let resp = ui
+                                        .add_enabled(
+                                            !busy,
+                                            egui::Button::new(
+                                                RichText::new(sec_lbl)
+                                                    .font(heading_font(13.8))
+                                                    .color(sec_text),
+                                            )
+                                            .fill(Color32::TRANSPARENT)
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(CornerRadius::same(10))
+                                            .min_size(Vec2::new(inner_w, 36.0)),
                                         )
-                                        .fill(Color32::TRANSPARENT)
-                                        .stroke(Stroke::NONE)
-                                        .corner_radius(CornerRadius::same(10))
-                                        .min_size(Vec2::new(inner_w, 36.0)),
-                                    )
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if rh > 0.03 {
+                                        let half_u = 42.0 * rh;
+                                        let uy = resp.rect.bottom() - 6.0;
+                                        let ucx = resp.rect.center().x;
+                                        ui.painter().line_segment(
+                                            [egui::pos2(ucx - half_u, uy), egui::pos2(ucx + half_u, uy)],
+                                            Stroke::new(1.5_f32, palette::crimson().gamma_multiply(0.85 * rh)),
+                                        );
+                                    }
+                                    resp
+                                });
                                 ui.ctx().data_mut(|d| {
                                     d.insert_temp(
                                         sec_id,
@@ -9670,6 +10225,99 @@ fn render_login_window(ctx: &egui::Context, login: &mut LoginState) {
 }
 
 impl DotaBusterApp {
+    fn render_updating_screen(&mut self, ctx: &egui::Context) {
+        if !self.mini_mode {
+            render_minimal_brand_top_bar(ctx, "updating");
+        }
+        let elapsed = self
+            .updating_started_at
+            .map(|t| t.elapsed().as_secs_f32())
+            .unwrap_or(0.25);
+        let fade_in = (elapsed / 0.22).clamp(0.0, 1.0);
+        let ease = 1.0 - (1.0 - fade_in).powi(3);
+        let now_t = ctx.input(|i| i.time) as f32;
+        ctx.request_repaint_after(Duration::from_millis(16));
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(palette::bg()))
+            .show(ctx, |ui| {
+                let panel_rect = ui.max_rect();
+                let center = panel_rect.center();
+                let accent = palette::crimson();
+                let accent_hi = palette::accent_hover();
+                let breath = (now_t * 1.5).sin() * 0.5 + 0.5;
+                draw_radial_glow(
+                    ui.painter(),
+                    center,
+                    accent,
+                    150.0_f32 + 16.0 * breath,
+                    360.0_f32 + 24.0 * breath,
+                    ((22.0 + 8.0 * breath) * ease).round() as u8,
+                    ((7.0 + 3.0 * breath) * ease).round() as u8,
+                );
+
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(panel_rect), |ui| {
+                    ui.multiply_opacity(ease);
+                    ui.with_layout(
+                        egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                        |ui| {
+                            let content_w = 340.0_f32.min(panel_rect.width() - 32.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(content_w, 196.0),
+                                egui::Layout::top_down(egui::Align::Center),
+                                |ui| {
+                                    ui.set_width(content_w);
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+
+                                    let ring_sz = if self.mini_mode { 76.0 } else { 108.0 };
+                                    let (spin_rect, _) = ui.allocate_exact_size(
+                                        Vec2::splat(ring_sz),
+                                        egui::Sense::hover(),
+                                    );
+                                    let p = ui.painter();
+                                    let c = spin_rect.center();
+                                    let r = if self.mini_mode { 30.0_f32 } else { 44.0_f32 };
+                                    let track_col = blend_color(palette::border(), palette::card_alt(), 0.35);
+                                    p.circle_stroke(c, r, Stroke::new(3.2_f32, track_col));
+
+                                    // Clean smooth sweeping arc in active DotaBooster theme (no inner logo)
+                                    let start_angle = now_t * 2.85;
+                                    let sweep = 1.68 + 0.42 * (now_t * 1.9).sin();
+                                    let steps = 32usize;
+                                    let mut arc_pts = Vec::with_capacity(steps + 1);
+                                    for i in 0..=steps {
+                                        let frac = i as f32 / steps as f32;
+                                        let a = start_angle + frac * sweep;
+                                        arc_pts.push(egui::pos2(c.x + r * a.cos(), c.y + r * a.sin()));
+                                    }
+                                    p.add(egui::Shape::line(arc_pts.clone(), Stroke::new(3.8_f32, accent_hi)));
+                                    if let Some(&start_pt) = arc_pts.first() {
+                                        p.circle_filled(start_pt, 1.9_f32, accent_hi);
+                                    }
+                                    if let Some(&tip_pt) = arc_pts.last() {
+                                        p.circle_filled(tip_pt, 2.3_f32, blend_color(accent_hi, Color32::WHITE, 0.45));
+                                    }
+
+                                    ui.add_space(if self.mini_mode { 16.0 } else { 24.0 });
+                                    ui.label(
+                                        RichText::new("Устанавливаем обновление")
+                                            .font(heading_font(if self.mini_mode { 16.5 } else { 20.0 }))
+                                            .color(palette::text()),
+                                    );
+                                    ui.add_space(8.0);
+                                    ui.label(
+                                        RichText::new("DotaBooster перезапустится сам")
+                                            .size(if self.mini_mode { 12.0 } else { 13.5 })
+                                            .color(palette::muted()),
+                                    );
+                                },
+                            );
+                        },
+                    );
+                });
+            });
+    }
+
     fn render_app_top_toast(&mut self, ctx: &egui::Context) {
         let Some((ref msg, is_error)) = self.feedback_msg else {
             return;

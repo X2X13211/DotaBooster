@@ -32,7 +32,8 @@ pub enum AppTheme {
     #[serde(alias = "FrostLight")]
     CrimsonDark,
     MidnightBlue,
-    EmeraldGrove,
+    #[serde(alias = "EmeraldGrove")]
+    Burgundy,
     VoidAmethyst,
     ImmortalGold,
 }
@@ -41,7 +42,7 @@ impl AppTheme {
     pub const ALL: [AppTheme; 5] = [
         AppTheme::CrimsonDark,
         AppTheme::MidnightBlue,
-        AppTheme::EmeraldGrove,
+        AppTheme::Burgundy,
         AppTheme::VoidAmethyst,
         AppTheme::ImmortalGold,
     ];
@@ -50,7 +51,7 @@ impl AppTheme {
         match self {
             Self::CrimsonDark => "Багряная",
             Self::MidnightBlue => "Полночь",
-            Self::EmeraldGrove => "Изумруд",
+            Self::Burgundy => "Бургунди",
             Self::VoidAmethyst => "Пустота",
             Self::ImmortalGold => "Золото",
         }
@@ -60,7 +61,7 @@ impl AppTheme {
         match self {
             Self::CrimsonDark => "crimson",
             Self::MidnightBlue => "midnight",
-            Self::EmeraldGrove => "emerald",
+            Self::Burgundy => "burgundy",
             Self::VoidAmethyst => "void",
             Self::ImmortalGold => "gold",
         }
@@ -159,34 +160,34 @@ const THEMES: [ThemePalette; 5] = [
         red: Color32::from_rgb(232, 92, 104),
         blue: Color32::from_rgb(98, 178, 252),
     },
-    // 2: EmeraldGrove ("Изумруд")
+    // 2: Burgundy ("Бургунди")
     ThemePalette {
-        sidebar_bg: Color32::from_rgb(13, 21, 19),
-        bg: Color32::from_rgb(16, 25, 22),
-        card: Color32::from_rgb(22, 33, 29),
-        card_hero: Color32::from_rgb(19, 40, 32),
-        card_alt: Color32::from_rgb(29, 43, 38),
-        hover: Color32::from_rgb(36, 54, 47),
-        active: Color32::from_rgb(32, 48, 42),
-        press: Color32::from_rgb(28, 62, 48),
-        pill_bg: Color32::from_rgb(24, 38, 33),
-        pill_hover: Color32::from_rgb(34, 52, 45),
-        pill_press: Color32::from_rgb(42, 64, 55),
-        pill_border: Color32::from_rgb(46, 68, 59),
-        track_bg: Color32::from_rgb(40, 58, 51),
-        toggle_on_bg: Color32::from_rgb(22, 56, 40),
-        border: Color32::from_rgb(42, 62, 54),
-        border_accent: Color32::from_rgb(52, 148, 102),
-        text: Color32::from_rgb(238, 248, 242),
-        muted: Color32::from_rgb(142, 170, 156),
-        subtle: Color32::from_rgb(96, 124, 110),
-        accent: Color32::from_rgb(56, 198, 132),
-        accent_hover: Color32::from_rgb(76, 216, 150),
-        accent_press: Color32::from_rgb(40, 156, 102),
-        gold: Color32::from_rgb(232, 182, 82),
-        green: Color32::from_rgb(78, 210, 146),
-        red: Color32::from_rgb(226, 90, 98),
-        blue: Color32::from_rgb(86, 174, 232),
+        sidebar_bg: Color32::from_rgb(20, 12, 16),
+        bg: Color32::from_rgb(24, 14, 19),
+        card: Color32::from_rgb(35, 20, 27),
+        card_hero: Color32::from_rgb(47, 22, 34),
+        card_alt: Color32::from_rgb(45, 26, 35),
+        hover: Color32::from_rgb(60, 32, 45),
+        active: Color32::from_rgb(54, 28, 40),
+        press: Color32::from_rgb(76, 32, 50),
+        pill_bg: Color32::from_rgb(42, 23, 32),
+        pill_hover: Color32::from_rgb(58, 30, 43),
+        pill_press: Color32::from_rgb(72, 36, 52),
+        pill_border: Color32::from_rgb(86, 40, 58),
+        track_bg: Color32::from_rgb(56, 32, 44),
+        toggle_on_bg: Color32::from_rgb(82, 26, 46),
+        border: Color32::from_rgb(72, 36, 51),
+        border_accent: Color32::from_rgb(132, 52, 78),
+        text: Color32::from_rgb(246, 238, 242),
+        muted: Color32::from_rgb(168, 138, 152),
+        subtle: Color32::from_rgb(122, 92, 106),
+        accent: Color32::from_rgb(176, 48, 84),
+        accent_hover: Color32::from_rgb(202, 66, 104),
+        accent_press: Color32::from_rgb(138, 34, 64),
+        gold: Color32::from_rgb(232, 178, 86),
+        green: Color32::from_rgb(76, 194, 138),
+        red: Color32::from_rgb(224, 78, 96),
+        blue: Color32::from_rgb(98, 166, 236),
     },
     // 3: VoidAmethyst ("Пустота")
     ThemePalette {
@@ -2873,6 +2874,42 @@ fn hero_card_name_fade_mesh(rect: Rect, corner_r: f32) -> egui::Shape {
     })
 }
 
+/// Returns crisp black/dark-ink foreground on bright accents (e.g. Gold) and pure white on darker accents.
+pub fn contrast_fg_on(bg: Color32) -> Color32 {
+    let lum = 0.299 * (bg.r() as f32) + 0.587 * (bg.g() as f32) + 0.114 * (bg.b() as f32);
+    if lum > 152.0 {
+        Color32::from_rgb(20, 18, 16)
+    } else {
+        Color32::WHITE
+    }
+}
+
+/// Renders a filled circle badge with pixel-centered inked text (`galley.mesh_bounds`).
+pub fn draw_centered_circle_badge(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    fill: Color32,
+    text: &str,
+    font_size: f32,
+    fg_override: Option<Color32>,
+) {
+    painter.circle_filled(center, radius, fill);
+    let fg = fg_override.unwrap_or_else(|| contrast_fg_on(fill));
+    let galley = painter.layout_no_wrap(
+        text.to_string(),
+        FontId::new(font_size, egui::FontFamily::Name("heading".into())),
+        fg,
+    );
+    let mb = galley.mesh_bounds;
+    let offset = if mb.is_positive() {
+        mb.center().to_vec2()
+    } else {
+        galley.size() * 0.5
+    };
+    painter.galley(center - offset, galley, fg);
+}
+
 /// Fixed-height hero card modeled after PTS Booster with 3D model render and aligned uniform sizing.
 pub fn draw_hero_pool_tile(
     ui: &mut egui::Ui,
@@ -2881,7 +2918,32 @@ pub fn draw_hero_pool_tile(
     hero_portrait: Option<egui::TextureId>,
     selected: bool,
 ) -> egui::Response {
-    let attr_col = attr_color(hero.attr);
+    draw_hero_card_tile(
+        ui,
+        hero.id,
+        hero.name,
+        hero.short_code,
+        hero.attr,
+        None,
+        hero_model,
+        hero_portrait,
+        selected,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_hero_card_tile(
+    ui: &mut egui::Ui,
+    hero_id: &str,
+    hero_name: &str,
+    short_code: &str,
+    attr: HeroAttr,
+    fav_rank: Option<usize>,
+    hero_model: Option<(egui::TextureId, Vec2)>,
+    hero_portrait: Option<egui::TextureId>,
+    selected: bool,
+) -> egui::Response {
+    let attr_col = attr_color(attr);
     let tile_h = HERO_POOL_TILE_H;
     let w = ui.available_width().max(64.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, tile_h), egui::Sense::click());
@@ -2890,7 +2952,7 @@ pub fn draw_hero_pool_tile(
     }
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
 
-    let tile_id = ui.make_persistent_id(("pool_hero_tile", hero.id));
+    let tile_id = ui.make_persistent_id(("pool_hero_tile", hero_id));
     let (was_hov, was_prs) = ui
         .ctx()
         .data(|d| d.get_temp::<(bool, bool)>(tile_id).unwrap_or((false, false)));
@@ -2902,14 +2964,17 @@ pub fn draw_hero_pool_tile(
 
     let hov_fill = blend_color(palette::hover(), palette::toggle_on_bg(), 0.25);
     let active_fill = blend_color(palette::card(), palette::toggle_on_bg(), 0.85);
+    let fav_tint = if fav_rank.is_some() { 0.35 } else { 0.0 };
     let fill = blend_color(
-        blend_color(blend_color(palette::card_alt(), hov_fill, hov_t), active_fill, act_t),
+        blend_color(blend_color(palette::card_alt(), hov_fill, hov_t), active_fill, act_t.max(fav_tint)),
         palette::press(),
         prs_t * 0.55,
     );
+    let fav_border = palette::crimson().gamma_multiply(0.55);
+    let base_border = if fav_rank.is_some() { fav_border } else { palette::border() };
     let hov_border = blend_color(palette::subtle(), palette::crimson(), 0.58);
     let border = blend_color(
-        blend_color(palette::border(), hov_border, hov_t),
+        blend_color(base_border, hov_border, hov_t),
         palette::crimson(),
         act_t.max(prs_t),
     );
@@ -2997,7 +3062,7 @@ pub fn draw_hero_pool_tile(
         p.text(
             cc,
             egui::Align2::CENTER_CENTER,
-            hero.short_code,
+            short_code,
             FontId::new(13.0, egui::FontFamily::Name("heading".into())),
             palette::text(),
         );
@@ -3028,25 +3093,38 @@ pub fn draw_hero_pool_tile(
         ),
     );
 
-    // Top-left compact attribute pill with tinted hairline border
-    let badge_rect = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.top() + 6.0), Vec2::new(28.0, 15.0));
-    p.rect(
-        badge_rect,
-        CornerRadius::same(5),
-        Color32::from_rgba_unmultiplied(14, 14, 20, 215),
-        Stroke::new(
-            0.8_f32,
-            Color32::from_rgba_unmultiplied(attr_col.r(), attr_col.g(), attr_col.b(), 80),
-        ),
-        egui::StrokeKind::Inside,
-    );
-    p.text(
-        badge_rect.center(),
-        egui::Align2::CENTER_CENTER,
-        hero.attr.short(),
-        FontId::proportional(9.0),
-        attr_col,
-    );
+    // Top-left priority # badge (when from "Мои герои") or attribute pill
+    if let Some(rank) = fav_rank {
+        let badge_c = Pos2::new(rect.left() + 15.0, rect.top() + 15.0);
+        draw_centered_circle_badge(
+            p,
+            badge_c,
+            9.5,
+            palette::crimson(),
+            &rank.to_string(),
+            10.2,
+            None,
+        );
+    } else {
+        let badge_rect = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.top() + 6.0), Vec2::new(28.0, 15.0));
+        p.rect(
+            badge_rect,
+            CornerRadius::same(5),
+            Color32::from_rgba_unmultiplied(14, 14, 20, 215),
+            Stroke::new(
+                0.8_f32,
+                Color32::from_rgba_unmultiplied(attr_col.r(), attr_col.g(), attr_col.b(), 80),
+            ),
+            egui::StrokeKind::Inside,
+        );
+        p.text(
+            badge_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            attr.short(),
+            FontId::proportional(9.0),
+            attr_col,
+        );
+    }
 
     let name_bar = Rect::from_min_max(
         Pos2::new(rect.left() + 1.0, rect.bottom() - 30.0),
@@ -3056,7 +3134,7 @@ pub fn draw_hero_pool_tile(
     let max_text_w = (w - 6.0).max(40.0);
     let hero_bar_text = Color32::from_rgb(244, 243, 248);
     let mut name_size = 11.2_f32;
-    let longest_word = hero.name.split_whitespace().max_by_key(|s| s.len()).unwrap_or(hero.name);
+    let longest_word = hero_name.split_whitespace().max_by_key(|s| s.len()).unwrap_or(hero_name);
     while name_size > 9.0 {
         let test_w = p
             .layout_no_wrap(
@@ -3073,7 +3151,7 @@ pub fn draw_hero_pool_tile(
     }
 
     let mut job = egui::text::LayoutJob::simple(
-        hero.name.to_string(),
+        hero_name.to_string(),
         FontId::new(name_size, egui::FontFamily::Name("heading".into())),
         hero_bar_text,
         max_text_w,

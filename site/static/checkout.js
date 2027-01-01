@@ -1,4 +1,4 @@
-const THEMES = ["crimson", "midnight", "emerald", "void", "gold"];
+const THEMES = ["crimson", "midnight", "burgundy", "emerald", "void", "gold"];
 const params = new URLSearchParams(window.location.search);
 const requestedTheme = (params.get("theme") || "").toLowerCase();
 if (THEMES.includes(requestedTheme)) {
